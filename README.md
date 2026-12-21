@@ -246,6 +246,7 @@ makerom -f cia -o ../mahjong-3ds.cia -content mahjong-3ds.cxi:0:0
 
 - リポジトリ：https://github.com/yukkurikasutera3/3ds-mahjong （public、ユーザーが作成）
 - ソース一式を main ブランチへ push 済み（ビルド成果物・中間ファイルは .gitignore で除外）。
+- ワークフロー配置の注意（2026-12-21）：`.github/workflows/release.yml` は Muse GitHub App の権限（Workflows 権限なし）のためコネクタ経由で push できなかった（Git Trees / Contents API とも 403）。同一内容を `gh-update/workflow-release.yml` としてリポジトリに置いてあるので、**ユーザーが GitHub の Web UI で `.github/workflows/release.yml` を新規作成し、その内容を貼り付ける**作業が一度だけ必要。ファイルを追加する commit が main に入れば、その push でワークフローが起動し、以降は自動で回る。
 - 自動リリース：`.github/workflows/release.yml`（GitHub Actions）
   - main へ push されると devkitPro 公式 Docker イメージ（devkitpro/devkitarm）でアプリをビルドし、makerom（Project_CTR のソースからビルド）で .cia 化する。
   - バージョンの単一の正は `app-3ds/source/updater.h` の APP_VERSION / APP_VERSION_CODE。リリースタグは APP_VERSION の major.minor から `v<major>.<minor>`（例：1.1.0 → v1.1）と機械的に決める。

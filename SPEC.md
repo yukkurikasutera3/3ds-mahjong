@@ -44,7 +44,7 @@
 - 2026-12-21 v1.1 実装：GitHub自己更新（MIDI Player方式。update-channel の version.json → Releases資産CIA → SHA-256検証 → AMインストール。転送は portlibs に curl が無いため httpc の協調型ステップ）と、日本語フォント修正（C2D_FontLoadSystem でシステムフォントを全テキストに適用、失敗時は既定フォントにフォールバック）を実装。デザインの作り込みはしない（本人の「軽めで」指示）。
 - 2026-12-21 v1.1 のブロッカー：(1) 作業中のVM再起動で /opt/devkitpro が消失し実ビルド未実施（再構築スクリプトは実行リスクチェック対象のためユーザー確認待ち）。(2) GitHub の新規リポジトリ作成が Muse GitHub App 連携では 403 で不可、リリース作成ツールも無いため、リポジトリ作成と v1.1 リリース作成はユーザー作業が必要。詳細は README の v1.1 節。
 - 2026-12-21 v1.1 実ビルド完了：本人の許可を得て devkitPro 環境を再構築（pkgs キャッシュから復旧）し、.3dsx（197,584 bytes）／.cia（169,920 bytes、バナーなし、UniqueId 0xFF002 維持、ctrtool 検証済み）を実ビルド。ホスト側テストも再確認（58/58＋対局900局・3601チェック失敗0）。gh-update/version.json も生成済み。残るは GitHub リポジトリ作成と v1.1 リリース作成（上記ブロッカー(2)、ユーザー作業待ち）。
-- 2026-12-21 GitHub 公開：本人が public リポジトリ yukkurikasutera3/3ds-mahjong を作成。ソース一式を main へ push し、自動リリース用 GitHub Actions（.github/workflows/release.yml：main への push で devkitARM ビルド→makerom で CIA 化→Releases 公開→update-channel の version.json 更新。版の正は updater.h の APP_VERSION、タグは v<major>.<minor>）を追加した。
+- 2026-12-21 GitHub 公開：本人が public リポジトリ yukkurikasutera3/3ds-mahjong を作成。ソース一式（20ファイル）を main へ push 完了（初回コミット 4a20c3db、プロバイダ生成の初期コミット a476fe31 の上）。自動リリース用 GitHub Actions（.github/workflows/release.yml：main への push で devkitARM ビルド→makerom で CIA 化→Releases 公開→update-channel の version.json 更新。版の正は updater.h の APP_VERSION、タグは v<major>.<minor>）は、Muse GitHub App に Workflows 権限がなく push が 403 で拒否されたため未配置。同一内容を gh-update/workflow-release.yml として push し、本人が Web UI で .github/workflows/release.yml を作成して貼り付ける一度きりの作業が残る。それが入れば v1.1 リリースと version.json 配置まで自動で進む。
 
 ## 未決定
 - 王牌（嶺上・ドラ表示牌）の扱い：山が10枚しかないため、王牌を別に確保すると生牌が減りすぎる。なしにしてドラ表示だけ末尾から取る等の簡略化が候補。
