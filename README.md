@@ -466,3 +466,42 @@ core ではツモ牌も手牌 counts に含まれているため、表示側で�
   RomFS 内 `font.bcfnt`（528,284 bytes）の同梱を確認。
 - ホスト側テスト：58/58 パス、対局テスト 900局・3601チェック失敗0、
   CPUシミュレーション200局完走。
+
+## v1.7（2026-12-22、自己更新インストール失敗の再対策）
+
+v1.6（TitleVersion 1.6.0 (1120)）でも実機の自己更新は同じ
+`C8E083FC` で失敗した。自己更新が通る 3DS MIDI Player との差分を
+実測したところ、MIDI Player の CIA は makerom 一段ビルド
+（`-f cia -elf -icon -banner -major/-minor/-micro`）で TMD の
+content ID が非ゼロなのに対し、麻雀は二段ビルド
+（CXI→CIA、`-content cxi:0:0`）で content ID が 0 だった。
+v1.7 では一段ビルドに変更してこの差分を潰す（banner は
+bannertool 不在のため付けないまま）。
+
+### ビルド手順の変更
+
+`app-3ds/build-cia.sh` の makerom 実行を一段ビルドに変更：
+
+```
+makerom -f cia -o ../mahjong-3ds.cia -elf ../mahjong-3ds.elf \
+        -icon ../mahjong-3ds.smdh -rsf mahjong.rsf -target t -exefslogo \
+        -major "$MAJOR" -minor "$MINOR" -micro "$MICRO"
+```
+
+（`cia/` から実行する。RSF の RomFs RootPath `../romfs` が
+そのまま効き、font.bcfnt が RomFS に入ることを確認済み。）
+TitleVersion の書き換え（`cia/patch_title_version.py`）は従来どおり。
+
+### ビルドと検証（v1.7）
+
+- バージョン：`APP_VERSION "1.7.0"` / `APP_VERSION_CODE 10700`、
+  UniqueId 0xFF002 維持。本体機能は v1.6 と同じ。
+- `app-3ds/mahjong-3ds.cia`：**1,229,760 bytes**（バナーなし）、
+  SHA-256: 7811b507f4792fc3e10342351057987a4f41c92d65d7b95cd451da7c397c102a
+- ctrtool 検証済み：TitleId `000400000ff00200`、Product code CTR-P-MJ3D、
+  **ContentId 0x6ac3a19e（非ゼロ）**、
+  **TicketVersion / TitleVersion とも 1.7.0 (1136)**、
+  RomFS 内 `font.bcfnt`（528,284 bytes）の SHA-256 が同梱元と一致、
+  exefs 内に icon（SMDH 14,016 bytes）あり。
+- ホスト側テスト：58/58 パス、対局テスト 900局・3601チェック失敗0、
+  CPUシミュレーション200局完走。
