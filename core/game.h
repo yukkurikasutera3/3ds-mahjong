@@ -70,8 +70,6 @@ typedef struct {
     int last_discarder;
     int scores[MJG_PLAYERS];
     int riichi[MJG_PLAYERS];
-    int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
-    int any_call_made;              /* 鳴き (カン含む) が一度でもあれば 1 */
     int kyoutaku;
     MjgPhase phase;
     int ron_candidate;          /* 互換名。鳴き判断中の人 (= call_candidate) */
@@ -115,10 +113,6 @@ int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
 int mjg_can_riichi(const MjGame *g);
 int mjg_declare_riichi(MjGame *g, int *out_rank);
-/* リーチ宣言で切れる牌を out[rank]=1 で返す。戻り値は種類数 */
-int mjg_riichi_discards(const MjGame *g, int out[MJ_RANKS]);
-/* 指定牌を切ってリーチ宣言 (切れない牌なら 0) */
-int mjg_declare_riichi_with(MjGame *g, int rank);
 int mjg_discard(MjGame *g, int rank);
 int mjg_do_tsumo(MjGame *g);
 int mjg_do_ron(MjGame *g);

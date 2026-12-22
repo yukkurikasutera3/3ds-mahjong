@@ -87,8 +87,7 @@ enum {
     MJ_YAKU_CHUUREN   = 1u << 13,  /* 九蓮宝燈 (役満) */
     MJ_YAKU_RYUU      = 1u << 14,  /* 緑一色 (役満, 索子 2,3,4,6,8 のみ) */
     MJ_YAKU_KAZOE     = 1u << 15,  /* 数え役満 (13翻以上) */
-    MJ_YAKU_RINSHAN   = 1u << 16,  /* 嶺上開花 */
-    MJ_YAKU_DOUBLE_RIICHI = 1u << 17 /* ダブルリーチ (2翻、リーチとは排他) */
+    MJ_YAKU_RINSHAN   = 1u << 16   /* 嶺上開花 */
 };
 
 /* 和了評価の文脈 */
@@ -98,7 +97,6 @@ typedef struct {
     int is_tsumo;       /* 1=ツモ, 0=ロン */
     int is_dealer;      /* 1=親, 0=子 */
     int riichi;         /* リーチ宣言済みなら 1 (引数で受ける) */
-    int double_riichi;  /* ダブルリーチなら 1 (riichi=1 前提、2翻) */
     int dora_count;     /* ドラ枚数 (役ではない。役がある時だけ翻に加算) */
     int rinshan;        /* 嶺上ツモなら 1 */
 } MjEvalContext;
