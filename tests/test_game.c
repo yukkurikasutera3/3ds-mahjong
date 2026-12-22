@@ -389,6 +389,7 @@ int main(void)
         g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 0;
         CHECK(mjg_declare_riichi_with(&g, 0));
         CHECK(g.double_riichi[0] == 1);
+        CHECK(g.riichi_discard_index[0] == 0 && g.discards[0][0] == 0);
         if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
         /* 相手が待ち牌9を切ってロン */
         g.drawn_tile = 8; g.turn = 1;
@@ -414,6 +415,9 @@ int main(void)
         g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
         CHECK(mjg_declare_riichi(&g, &d));
         CHECK(g.double_riichi[1] == 1);
+        /* 相手 (CPU) の宣言牌も河の位置を保持する (横向き描画用) */
+        CHECK(g.riichi_discard_index[1] == 0);
+        CHECK(g.discards[1][g.riichi_discard_index[1]] == d);
     }
     {
         MjGame g;

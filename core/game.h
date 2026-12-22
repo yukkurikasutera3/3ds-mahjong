@@ -76,6 +76,7 @@ typedef struct {
     int scores[MJG_PLAYERS];
     int riichi[MJG_PLAYERS];
     int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
+    int riichi_discard_index[MJG_PLAYERS]; /* 河の中で宣言牌の位置。無ければ -1 */
     int any_call_made;              /* 鳴き (カン含む) が一度でもあれば 1 */
     int ippatsu[MJG_PLAYERS];       /* 一発の巡内なら 1 (鳴きで消滅) */
     int called_from[MJG_PLAYERS];   /* 自分の捨て牌が鳴かれたら 1 (流し満貫用) */

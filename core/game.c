@@ -240,6 +240,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->discard_count[0] = g->discard_count[1] = 0;
     g->riichi[0] = g->riichi[1] = 0;
     g->double_riichi[0] = g->double_riichi[1] = 0;
+    g->riichi_discard_index[0] = g->riichi_discard_index[1] = -1;
     g->any_call_made = 0;
     g->ippatsu[0] = g->ippatsu[1] = 0;
     g->called_from[0] = g->called_from[1] = 0;
@@ -430,6 +431,8 @@ static int do_discard(MjGame *g, int rank, int is_riichi_declaration)
         g->red_in_hand[me] = 0;
         g->red_discard_index[me] = g->discard_count[me];
     }
+    if (is_riichi_declaration)
+        g->riichi_discard_index[me] = g->discard_count[me];
     g->discards[me][g->discard_count[me]++] = rank;
     /* リーチ宣言後の自分の捨て牌で一発は終わる */
     if (g->riichi[me] && !is_riichi_declaration) g->ippatsu[me] = 0;

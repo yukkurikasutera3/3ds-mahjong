@@ -769,38 +769,75 @@ static void draw_rounded_rect(float x, float y, float w, float h, float r, u32 c
     C2D_DrawCircleSolid(x + w - r, y + h - r, 0.5f, r, col);
 }
 
+/* 席の向き (牌の頭が向く方向の回転角)。自分から反時計回りに
+ * 0=自分 1=下家(右) 2=対面 3=上家(左)。現行2人打ちは自分と対面のみ
+ * だが、4人化したら下家=-90度・上家=+90度回転の河になる。
+ * リーチ宣言牌はこの基準角に +90度 (その家の視点で横向き) するので、
+ * 上家・下家でもその家の向きに対して横になる。 */
+static float seat_base_angle(int seat_from_self)
+{
+    static const float angles[4] = {
+        0.0f, -1.5707963f, 3.14159265f, 1.5707963f
+    };
+    return angles[seat_from_self & 3];
+}
+
 /* 河を描く。player=0 は中央正方形の下、player=1 は上 (180度回転)。
- * 3列x6枚、3列目は6枚以上横へ伸びる。直近の捨て牌は tint+小さな印。 */
+ * 3列x6枚、3列目は6枚以上横へ伸びる。直近の捨て牌は tint+小さな印。
+ * リーチ宣言牌は横向き (自分の視点で90度)。横向き牌は幅が
+ * RIVER_TILE_H になるので、その行の後続牌をずらして隣と被らせない。
+ * 自分は少し上、相手は鏡写しで少し下へ寄せる (モック確定)。 */
 static void draw_river(const MjGame *g, int player)
 {
     int i;
+    /* 行ごとの横カーソル。自分は左端から、相手は右端から進む */
+    float cursor[3];
+    float right_edge = RIVER_X + 6 * RIVER_PITCH - 1;
+    for (i = 0; i < 3; i++)
+        cursor[i] = (player == 0) ? RIVER_X : right_edge;
     for (i = 0; i < g->discard_count[player]; i++) {
         int row = i < 6 ? 0 : (i < 12 ? 1 : 2);
-        int col = i < 6 ? i : (i < 12 ? i - 6 : i - 12);
         int last = (g->phase != MJG_PHASE_OVER && g->last_discarder == player &&
                     i == g->discard_count[player] - 1);
+        int sideways = (i == g->riichi_discard_index[player]);
+        float slot_w = sideways ? RIVER_TILE_H : RIVER_TILE_W;
+        /* player=0 は自分、player=1 は対面 (席2)。4人化時は席番号を渡す */
+        float base_angle = seat_base_angle(player == 0 ? 0 : 2);
         float x, y;
+        float angle = base_angle + (sideways ? 1.5707963f : 0.0f);
         if (player == 0) {
-            x = RIVER_X + col * RIVER_PITCH;
+            x = cursor[row];
+            cursor[row] += slot_w + 1;
             y = CENTER_Y + CENTER_SIZE + row * RIVER_TILE_H;
-            g_next_tile_red = (i == g->red_discard_index[player]);
-            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
-                          1, 0.0f, COL_ACCENT, last ? 0.45f : 0.0f);
-            if (last)
-                C2D_DrawCircleSolid(x + RIVER_TILE_W / 2.0f, y - 3, 0.6f, 2.5f,
-                                    COL_ACCENT);
         } else {
             /* 対面視点で左から右 = こちらからは右から左。1列目が中央に接する */
-            x = RIVER_X + (5 - col) * RIVER_PITCH;
+            cursor[row] -= slot_w;
+            x = cursor[row];
+            cursor[row] -= 1;
             y = CENTER_Y - (row + 1) * RIVER_TILE_H;
-            g_next_tile_red = (i == g->red_discard_index[player]);
-            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
-                          1, 3.14159265f, COL_ACCENT, last ? 0.45f : 0.0f);
-            if (last)
-                C2D_DrawCircleSolid(x + RIVER_TILE_W / 2.0f,
-                                    y + RIVER_TILE_H + 3, 0.6f, 2.5f,
-                                    COL_ACCENT);
         }
+        g_next_tile_red = (i == g->red_discard_index[player]);
+        if (sideways) {
+            /* draw_tile_tex は矩形 (W x H) の中心で回転するので、
+               横向きの占有矩形 (H x W) の中心に合わせる */
+            /* 少し寄せる方向はその家の「上」(自分=画面上、対面=画面下、
+               下家=画面左、上家=画面右) */
+            float up_x = sinf(base_angle), up_y = -cosf(base_angle);
+            float dy = (RIVER_TILE_H - RIVER_TILE_W) / 2.0f + 2.0f * up_y;
+            draw_tile_tex(x + (RIVER_TILE_H - RIVER_TILE_W) / 2.0f
+                            + 2.0f * up_x,
+                          y + dy - (RIVER_TILE_H - RIVER_TILE_W) / 2.0f,
+                          RIVER_TILE_W, g->discards[player][i], g->suit,
+                          1, angle, COL_ACCENT, last ? 0.45f : 0.0f);
+        } else {
+            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
+                          1, angle, COL_ACCENT, last ? 0.45f : 0.0f);
+        }
+        if (last)
+            C2D_DrawCircleSolid(x + slot_w / 2.0f,
+                                (player == 0) ? y - 3
+                                              : y + RIVER_TILE_H + 3,
+                                0.6f, 2.5f, COL_ACCENT);
     }
 }
 
