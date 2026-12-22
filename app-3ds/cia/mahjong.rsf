@@ -12,6 +12,12 @@ TitleInfo:
   UniqueId                : 0xFF002
   Category                : Application
 
+RomFs:
+  # makerom builds the RomFS (IVFC) from this directory when no -romfs
+  # binary is passed on the command line. Path is relative to the
+  # working directory makerom is run from (app-3ds/cia/).
+  RootPath                : "../romfs"
+
 CardInfo:
   MediaSize               : 128MB
   MediaType               : Card1

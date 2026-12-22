@@ -1,6 +1,6 @@
 #!/bin/sh
 # 使い方: ./make_version_json.sh <cia-file> <version> <version_code> <tag>
-# 例:     ./make_version_json.sh ../app-3ds/mahjong-3ds.cia 1.1.0 10100 v1.1
+# 例:     ./make_version_json.sh ../app-3ds/mahjong-3ds.cia 1.2.0 10200 v1.2
 # 出力する version.json を update-channel ブランチのルートに置くと、
 # アプリ内アップデータがそれを読んで GitHub Releases の CIA を取得する。
 set -eu

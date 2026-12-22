@@ -55,9 +55,14 @@
 
 static C3D_RenderTarget *g_top, *g_bottom;
 static C2D_TextBuf g_textbuf;
-/* システムフォント (日本語グリフ入り)。読み込みに失敗したら NULL のままにし、
- * 従来の既定フォントで描画する (起動だけはできるフォールバック)。 */
+/* 使用中のフォントと、その出どころ (タイトル画面の診断表示用)。
+ * 優先順: 同梱フォント (romfs の font.bcfnt) → システムフォント → 既定フォント。
+ * v1.1 のシステムフォント方式 (C2D_FontLoadSystem) は実機で日本語が
+ * 表示されなかったため、v1.2 からはアプリにフォントを持たせる方式を本命にした。
+ * どれも読めなければ g_font は NULL のままで、既定フォント描画に
+ * フォールバックする (英数字のみになるが起動だけはできる)。 */
 static C2D_Font g_font = NULL;
+static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
  * なければ従来の C2D_TextParse でパースする。 */
@@ -411,6 +416,7 @@ static void draw_title_top(void)
     draw_text_center(200, 92, 0.7f, COL_WHITE, "二人打ち・清一色・36枚の短期決戦");
     draw_text_center(200, 130, 0.6f, COL_ACCENT, "色を選んで A で開始");
     draw_text_center(200, 200, 0.5f, COL_WHITE, "v" APP_VERSION " / START: 終了");
+    draw_text_center(200, 220, 0.45f, COL_WHITE, "FONT: %s", g_font_source);
 }
 
 static void draw_title_bottom(void)
@@ -687,9 +693,17 @@ int main(int argc, char *argv[])
     g_top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     g_bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     g_textbuf = C2D_TextBufNew(32768);
-    /* 日本語を表示するためシステムフォントを読む。失敗したら g_font は
-     * NULL のままで、既定フォント描画にフォールバックする。 */
-    g_font = C2D_FontLoadSystem(CFG_REGION_JPN);
+    /* フォント読み込み (優先順: 同梱 → システム → 既定)。
+     * 同梱フォントは romfs の font.bcfnt (M PLUS Rounded 1c のサブセットを
+     * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
+    romfsInit();
+    g_font = C2D_FontLoad("romfs:/font.bcfnt");
+    if (g_font) {
+        g_font_source = "ROMFS";
+    } else {
+        g_font = C2D_FontLoadSystem(CFG_REGION_JPN);
+        if (g_font) g_font_source = "SYSTEM";
+    }
 
     while (aptMainLoop()) {
         touchPosition touch;
@@ -792,6 +806,7 @@ int main(int argc, char *argv[])
     }
 
     if (g_font) C2D_FontFree(g_font);
+    romfsExit();
     C2D_TextBufDelete(g_textbuf);
     C2D_Fini();
     C3D_Fini();

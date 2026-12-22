@@ -253,3 +253,44 @@ makerom -f cia -o ../mahjong-3ds.cia -content mahjong-3ds.cxi:0:0
   - その版のリリースがまだ無ければ GitHub Releases に `mahjong-3ds.cia` と `mahjong-3ds.3dsx` を資産として公開し、update-channel ブランチの `version.json`（アプリ内アップデータが読むマニフェスト）を新しい版に更新する。既存リリースがある場合はビルドを省略し、資産から version.json を再生成するだけにする。
   - 認証はワークフロー標準の GITHUB_TOKEN（contents: write）。
 - アプリ内アップデータの流れ：タイトル画面で SELECT → update-channel の version.json を確認 → 新しい版があれば Releases の CIA をダウンロードし SHA-256 を検証 → AM サービス経由でインストール。
+
+## v1.2 実装結果（2026-12-21 追記）日本語フォントの同梱化
+
+v1.1 のシステムフォント方式（`C2D_FontLoadSystem`）は実機で日本語が表示されなかった（ユーザー確認済み）。v1.2 では本体フォントに頼らず、アプリにフォントを持たせる方式に変更した。
+
+### フォント生成（gh-update/fontwork/ に作業物）
+
+- 文字セット（825文字）：`app-3ds/source/` の全ソースから使用文字を収集し、ひらがな・カタカナ全般、CJK 記号、全角/半角の英数・記号、麻雀用語の漢字（役名一式、東南西北白發中などの牌字、局・本場・供託・点数まわり）を追加（収集スクリプトは `gh-update/fontwork/collect_chars.py`、文字一覧は同 `chars.txt`）。
+- 元フォント：M PLUS Rounded 1c Regular（`~/workspace/ostplayer-v4/scratch/neon-3ds/materials/fonts-compare/MPLUSRounded1c-Regular.ttf`）。
+- `pyftsubset`（`python3 -m fontTools.subset --text-file=chars.txt --no-hinting --desubroutinize`）でサブセット化（796グリフ、234,696 bytes）→ `mkbcfnt -s 16` で BCFNT 化。セル寸法 31x30（本体フォントとほぼ同寸）、1シート、**528,284 bytes**。
+- 生成物を `app-3ds/romfs/font.bcfnt` に配置（.gitignore の対象外なので、ソース push 時にそのまま含められる）。
+
+### 組み込みと読み込み
+
+- `app-3ds/Makefile`：`ROMFS := romfs` を追加し、.3dsx へ romfs を同梱（`--romfs`）。
+- CIA 側：mkromfs3ds の出力は IVFC 形式でなく makerom に弾かれるため、`app-3ds/cia/mahjong.rsf` に `RomFs: RootPath: "../romfs"` を追加し、makerom 自身にディレクトリから RomFS（IVFC）を構築させる。**コマンドラインで `-romfs` を渡すと import 扱いになって失敗する**ので渡さないこと。CI ワークフローも同じ rsf を使うため、この変更だけで追随する。
+- `main.c`：起動時に `romfsInit()` → `C2D_FontLoad("romfs:/font.bcfnt")` → 失敗したら `C2D_FontLoadSystem` → それも失敗したら既定フォント、の順にフォールバック。タイトル画面下部に診断行 `FONT: ROMFS / SYSTEM / DEFAULT`（英字）を追加し、実機でどのフォントが使われたか分かるようにした。デザインの作り込みはしていない。
+
+### ビルドと検証
+
+```sh
+source /etc/profile.d/devkitpro.sh
+cd app-3ds && make        # .3dsx (romfs 同梱)
+export PATH=/opt/devkitpro/tools/bin:$PATH
+cd app-3ds/cia
+makerom -f cxi -o mahjong-3ds.cxi -rsf mahjong.rsf -target t -exefslogo \
+        -elf ../mahjong-3ds.elf -icon ../mahjong-3ds.smdh
+makerom -f cia -o ../mahjong-3ds.cia -content mahjong-3ds.cxi:0:0
+```
+
+- `app-3ds/mahjong-3ds.3dsx`：**727,276 bytes**、マジック `3DSX` 確認、SHA-256: c69b56c3090c1063834ca786bdeb9392cb60b0754be58c18e1dc0b51533b14da
+- `app-3ds/mahjong-3ds.cia`：**721,856 bytes**（バナーなし、UniqueId 0xFF002 維持）、SHA-256: 2ad65e417334888e28162c492d1303d2f05fa9a63a632966e4e73a5acc956a40
+- ctrtool 検証済み：TitleId `000400000ff00200`、Product code CTR-P-MJ3D、NCCH の RomFS（0x86000 bytes）を展開して `font.bcfnt`（528,284 bytes、SHA-256 が同梱元と一致）が入っていることを確認。
+- ホスト側テスト：既存 58/58 パス、対局テスト 900局・3601チェック失敗0、CPUシミュレーション完走（core/ は無変更）。
+- バージョン：`APP_VERSION "1.2.0"` / `APP_VERSION_CODE 10200`（updater.h が単一の正）。`gh-update/version.json` も v1.2 の CIA 実測値で再生成済み（ローカルのみ）。
+- **GitHub への push・リリースはまだ行っていない。** 実機で日本語表示（タイトル画面の診断行が `FONT: ROMFS` になること）を確認してから別途行う。
+
+### 実機で確認してほしいポイント（v1.2）
+
+- タイトル画面に日本語が表示されるか。あわせて診断行が `FONT: ROMFS` になっているか（`SYSTEM` / `DEFAULT` の場合は同梱フォントの読み込みに失敗している）。
+- 対局画面・結果画面・アップデート画面の日本語も読めるか。

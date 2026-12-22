@@ -2,8 +2,8 @@
 #include <stdbool.h>
 
 /* アプリの版 (GitHub 自己更新の比較に使う) */
-#define APP_VERSION "1.1.0"
-#define APP_VERSION_CODE 10100
+#define APP_VERSION "1.2.0"
+#define APP_VERSION_CODE 10200
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
