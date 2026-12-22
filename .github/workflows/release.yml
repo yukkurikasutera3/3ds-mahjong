@@ -11,7 +11,7 @@ name: build-and-release
 # バージョンの単一の正は app-3ds/source/updater.h の
 # APP_VERSION / APP_VERSION_CODE とする (ここでは直書きしない)。
 # リリースタグは APP_VERSION の major.minor から v<major>.<minor> と決める
-# (APP_VERSION 1.2.0 -> タグ v1.2)。版を上げたら updater.h だけを直して push する。
+# (APP_VERSION 1.1.0 -> タグ v1.1)。版を上げたら updater.h だけを直して push する。
 
 on:
   push:
