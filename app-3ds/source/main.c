@@ -882,12 +882,15 @@ static void draw_game_bottom(void)
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
-    /* リーチ選択中: 選択牌を切った場合の待ち表示 (1回目タップで表示) */
-    if (g_riichi_select && g_selected >= 0 && g_selected < n) {
-        int ok[MJ_RANKS];
+    /* 選択牌を切るとテンパイになる場合の待ち表示 (1回目タップで表示。
+     * 通常時・リーチ選択中とも) */
+    if (g_selected >= 0 && g_selected < n &&
+        g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int rank = list[g_selected];
-        mjg_riichi_discards(g, ok);
-        if (ok[rank]) {
+        int counts0[MJ_RANKS];
+        memcpy(counts0, g->hands[0], sizeof(counts0));
+        counts0[rank]--;
+        if (mj_shanten(counts0, g->meld_count[0]) == 0) {
             int counts[MJ_RANKS], waits[MJ_RANKS], visible[MJ_RANKS];
             int r, p, i2, x = 108, furiten = 0;
             memcpy(counts, g->hands[0], sizeof(counts));
