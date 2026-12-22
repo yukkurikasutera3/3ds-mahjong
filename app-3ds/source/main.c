@@ -50,24 +50,30 @@
 /* ---------- レイアウト (下画面 手牌) ---------- */
 /*
  * ツモ牌は理牌済み13枚の右に、空き1マスを挟んで置く。
- * 14枚＋空き1マス＝15マスを下画面320pxへ収めるため、牌幅は20px。
- * (15*20 + 14*1 = 314px、左右余白は各3px)
+ * 14枚＋空き1マス＝15マスを下画面320pxへ収める最大幅は21px
+ * (15*21 = 315px、牌間隙間なし、左右余白は計5px)。
+ * 判定は牌画像の矩形そのもの (隣の牌と辺を共有する)。
  */
-/* 牌画像 (paiga 21x29) の比率そのまま。判定もこの矩形と一致させる */
-#define TILE_IMG_W 21.0f
-#define TILE_IMG_H 29.0f
-#define HAND_TILE_W 20
-#define HAND_TILE_H 28          /* 20 * 29/21 = 27.6 */
-#define HAND_TILE_GAP 1
-#define HAND_Y 198
+/* 牌画像 (FluffyStuff 合成 42x56、比率3:4) の比率そのまま */
+#define TILE_IMG_W 42.0f
+#define TILE_IMG_H 56.0f
+#define HAND_TILE_W 21
+#define HAND_TILE_H 28          /* 21 * 4/3 = 28 */
+#define HAND_TILE_GAP 0
+#define HAND_Y 208
 #define HAND_LIFT 8             /* 選択牌の浮き上がり量 */
-/* 上画面: 中央正方形 + 上下の河 (河牌14px幅、読みやすさ優先で大きめ) */
-#define RIVER_TILE_W 14.0f
+/*
+ * 上画面: 中央正方形 + 上下の河。縦240pxの配分は隙間なしで
+ * 裏向き12 + 河3列58 + 正方形92 + 河3列58 + メッセージ帯20 = 240。
+ * 河牌14.5px幅 (高さ19.3、3列で58) が、正方形92px
+ * (= 河6枚分の幅 6*15.5-1) と両立する最大値。
+ */
+#define RIVER_TILE_W 14.5f
 #define RIVER_TILE_H (RIVER_TILE_W * TILE_IMG_H / TILE_IMG_W)  /* 19.3 */
-#define RIVER_PITCH 15.0f
-#define CENTER_SIZE 86.0f
+#define RIVER_PITCH 15.5f
+#define CENTER_SIZE 92.0f
 #define CENTER_X ((400.0f - CENTER_SIZE) / 2.0f)
-#define CENTER_Y 72.0f
+#define CENTER_Y 70.0f
 #define RIVER_X ((400.0f - (6 * RIVER_PITCH - 1)) / 2.0f)
 
 static C3D_RenderTarget *g_top, *g_bottom;
@@ -79,7 +85,7 @@ static C2D_TextBuf g_textbuf;
  * どれも読めなければ g_font は NULL のままで、既定フォント描画に
  * フォールバックする (英数字のみになるが起動だけはできる)。 */
 static C2D_Font g_font = NULL;
-static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (paiga 30種+裏) */
+static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (FluffyStuff 30種+裏) */
 static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
@@ -186,8 +192,8 @@ static void draw_tile_fallback(float x, float y, float w, float h, int rank0,
 
 
 /*
- * 牌テクスチャを描く。画像 (21x29) の外側デザインも含めてそのまま使い、
- * こちらの枠・余白は足さない。描画矩形 = 画像矩形 (w x w*29/21)。
+ * 牌テクスチャを描く。画像 (42x56) の外側デザインも含めてそのまま使い、
+ * こちらの枠・余白は足さない。描画矩形 = 画像矩形 (w x w*4/3)。
  * angle はラジアン (対面は M_PI)。tint_color/tint_blend で明るくする
  * (選択・直近マーカー用。枠は描かない)。
  * シート未読込時は文字描画フォールバックに落ちる。
@@ -584,7 +590,7 @@ static void draw_game_top(void)
     /* CPU の手牌 (裏向き、上端) */
     n = expand_hand(g->hands[1], backs);
     for (i = 0; i < n; i++)
-        draw_tile_tex(200.0f - (n * 11 - 1) / 2.0f + i * 11, 1, 10,
+        draw_tile_tex(200.0f - (n * 10 - 1) / 2.0f + i * 10, 0, 9,
                       0, g->suit, 0, 0.0f, COL_WHITE, 0.0f);
 
     /* 名前・点数は隅に小さく */
@@ -603,16 +609,16 @@ static void draw_game_top(void)
                       CENTER_SIZE + 3, CENTER_SIZE + 3, 12, COL_ACCENT);
     draw_rounded_rect(CENTER_X, CENTER_Y, CENTER_SIZE, CENTER_SIZE, 11,
                       COL_PANEL);
-    draw_text_center(200, CENTER_Y + 12, 0.75f, COL_WHITE, "%sの対局",
+    draw_text_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%sの対局",
                      suit_name_jp(g->suit));
-    draw_text_center(200, CENTER_Y + 40, 0.55f, COL_WHITE, "山 残り %d",
+    draw_text_center(200, CENTER_Y + 44, 0.55f, COL_WHITE, "山 残り %d",
                      mjg_wall_remaining(g));
-    draw_text_center(200, CENTER_Y + 60, 0.55f, COL_WHITE, "供託 %d 本",
+    draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE, "供託 %d 本",
                      g->kyoutaku);
 
     /* メッセージ帯 */
-    C2D_DrawRectSolid(0, 216, 0.5f, 400, 24, COL_PANEL);
-    draw_text(8, 220, 0.55f, COL_ACCENT, "%s", g_msg);
+    C2D_DrawRectSolid(0, 220, 0.5f, 400, 20, COL_PANEL);
+    draw_text(8, 222, 0.5f, COL_ACCENT, "%s", g_msg);
 }
 
 /* ---------- 描画: 対局 下画面 ---------- */
