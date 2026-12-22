@@ -1,9 +1,12 @@
 #pragma once
 #include <stdbool.h>
 
-/* アプリの版 (GitHub 自己更新の比較に使う) */
-#define APP_VERSION "1.5.0"
-#define APP_VERSION_CODE 10500
+/* アプリの版 (GitHub 自己更新の比較に使う)。
+ * CIA の TitleVersion もこの版に合わせて単調増加させること
+ * (同版数以下だと AM が上書きインストールを拒否する。
+ *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
+#define APP_VERSION "1.6.0"
+#define APP_VERSION_CODE 10600
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、

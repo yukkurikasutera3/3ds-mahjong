@@ -425,3 +425,44 @@ core ではツモ牌も手牌 counts に含まれているため、表示側で�
   タップ→再タップで正しく捨てられるか。
 - 相手のターンやロン確認中は、手牌が詰めて表示されるか。
 - リーチ中もツモ牌が右端に分離表示され、ツモ切りできるか。
+
+## v1.6（2026-12-22、自己更新インストール失敗の修正）
+
+実機で v1.4 から SELECT 自己更新したところ、ダウンロード後の
+インストール書き込みで `C8E083FC` が出た。原因は CIA の TitleVersion が
+全版 0.0.0 (0) だったこと。AM は同版数以下への上書きインストールを
+書き込み段階で拒否する（FBI 経由が通るのは FBI が既存タイトルを
+先に消すため）。
+
+### ビルド手順（今後の版もこれで）
+
+**CIA の TitleVersion はアプリ版数に合わせて単調増加させること**
+（3DS MIDI Player の慣例と同じ）。makerom v0.19.0 は `-minor`/`-micro`
+を TMD/チケットへ反映せず major だけが残る（実測：1.6.0 指定 →
+1.0.0 (1024)）ため、生成後にチケット/TMD の版数フィールド
+（u16 BE）を書き換える。
+
+`app-3ds/build-cia.sh` が一連の手順を自動で行う：
+
+1. `source/updater.h` の `APP_VERSION` から版数を読む
+2. `make` で .elf/.3dsx をビルド
+3. makerom で CXI → CIA（`-major/-minor/-micro` 付き）
+4. `cia/patch_title_version.py` でチケット（+0x1E6）と
+   TMD（+0x1DC）の TitleVersion を
+   `(major<<10)|(minor<<4)|micro` に書き換え
+5. ctrtool で TitleId / TicketVersion / TitleVersion を表示
+
+版を上げるときは `updater.h` の `APP_VERSION` / `APP_VERSION_CODE`
+を更新して `build-cia.sh` を実行するだけでよい。
+
+### ビルドと検証（v1.6）
+
+- バージョン：`APP_VERSION "1.6.0"` / `APP_VERSION_CODE 10600`、
+  UniqueId 0xFF002 維持。本体機能は v1.5 と同じ。
+- `app-3ds/mahjong-3ds.cia`：**1,229,760 bytes**（バナーなし）、
+  SHA-256: 6f79efce2bc21cb336aeb663c9a6896fc247feb905af9ff57f650084673b56b6
+- ctrtool 検証済み：TitleId `000400000ff00200`、Product code CTR-P-MJ3D、
+  **TicketVersion / TitleVersion とも 1.6.0 (1120)**、
+  RomFS 内 `font.bcfnt`（528,284 bytes）の同梱を確認。
+- ホスト側テスト：58/58 パス、対局テスト 900局・3601チェック失敗0、
+  CPUシミュレーション200局完走。
