@@ -87,7 +87,20 @@ enum {
     MJ_YAKU_CHUUREN   = 1u << 13,  /* 九蓮宝燈 (役満) */
     MJ_YAKU_RYUU      = 1u << 14,  /* 緑一色 (役満, 索子 2,3,4,6,8 のみ) */
     MJ_YAKU_KAZOE     = 1u << 15,  /* 数え役満 (13翻以上) */
-    MJ_YAKU_RINSHAN   = 1u << 16   /* 嶺上開花 */
+    MJ_YAKU_RINSHAN   = 1u << 16,  /* 嶺上開花 */
+    MJ_YAKU_DOUBLE_RIICHI = 1u << 17, /* ダブルリーチ (2翻、リーチとは排他) */
+    MJ_YAKU_IPPATSU   = 1u << 18,  /* 一発 */
+    MJ_YAKU_CHANKAN   = 1u << 19,  /* 槍槓 */
+    MJ_YAKU_HAITEI    = 1u << 20,  /* 海底摸月 */
+    MJ_YAKU_HOUTEI    = 1u << 21,  /* 河底撈魚 */
+    MJ_YAKU_IKKI      = 1u << 22,  /* 一気通貫 */
+    MJ_YAKU_SANKANTSU = 1u << 23,  /* 三槓子 */
+    MJ_YAKU_HONROUTOU = 1u << 24,  /* 混老頭 */
+    MJ_YAKU_TENHOU    = 1u << 25,  /* 天和 (役満) */
+    MJ_YAKU_CHIIHOU   = 1u << 26,  /* 地和 (役満) */
+    MJ_YAKU_SUUKANTSU = 1u << 27,  /* 四槓子 (役満) */
+    MJ_YAKU_SUUANKOU_TANKI = 1u << 28, /* 四暗刻単騎 (ダブル役満) */
+    MJ_YAKU_JUNSEI_CHUUREN = 1u << 29  /* 純正九蓮宝燈 (ダブル役満) */
 };
 
 /* 和了評価の文脈 */
@@ -97,8 +110,17 @@ typedef struct {
     int is_tsumo;       /* 1=ツモ, 0=ロン */
     int is_dealer;      /* 1=親, 0=子 */
     int riichi;         /* リーチ宣言済みなら 1 (引数で受ける) */
+    int double_riichi;  /* ダブルリーチなら 1 (riichi=1 前提、2翻) */
     int dora_count;     /* ドラ枚数 (役ではない。役がある時だけ翻に加算) */
+    int uradora_count;  /* 裏ドラ枚数 (リーチ和了時のみ呼び出し側で数える) */
+    int aka_count;      /* 赤ドラ枚数 */
     int rinshan;        /* 嶺上ツモなら 1 */
+    int ippatsu;        /* 一発の巡内なら 1 (鳴きで無効化は呼び出し側) */
+    int chankan;        /* 槍槓ロンなら 1 */
+    int haitei;         /* 海底ツモなら 1 */
+    int houtei;         /* 河底ロンなら 1 */
+    int tenhou;         /* 天和なら 1 */
+    int chiihou;        /* 地和なら 1 */
 } MjEvalContext;
 
 /* 和了評価の結果 */
@@ -107,8 +129,11 @@ typedef struct {
     unsigned yaku_mask; /* MJ_YAKU_* の OR。0 なら役なし (和了形でも不可) */
     int han;            /* 翻数 (役満は 13 として返す) */
     int fu;             /* 符 (七対子は 25) */
-    int is_yakuman;     /* 役満 (数え含む) なら 1。v0 は単独役満まで (ダブルは数えない) */
+    int is_yakuman;     /* 役満 (数え含む) なら 1 */
+    int yakuman_count;  /* 役満の倍数 (ダブル=2、複合は加算。数え役満は1で複合しない) */
     int dora_count;     /* 翻に含めたドラ枚数 (役満時は 0) */
+    int uradora_count;  /* 翻に含めた裏ドラ枚数 (役満時は 0) */
+    int aka_count;      /* 翻に含めた赤ドラ枚数 (役満時は 0) */
     /* 点数 */
     int ron_points;         /* ロン時の総点数 (is_tsumo=0 のとき有効) */
     int tsumo_all;          /* 親ツモ時のオール (各自支払い) */

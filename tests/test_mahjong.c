@@ -35,6 +35,7 @@ static void eval_str(const char *s, MjSuit suit, int win_tile_1based,
     MjHand hand;
     MjEvalContext ctx;
     memset(&hand, 0, sizeof(hand));
+    memset(&ctx, 0, sizeof(ctx));
     parse(s, hand.counts);
     ctx.suit = suit;
     ctx.win_tile = win_tile_1based - 1;
@@ -88,14 +89,14 @@ int main(void)
     check("win: chiitoi-only form", mj_is_win(c, 0) == 1);
 
     /* ---------- 役・点数 ---------- */
-    /* 九蓮宝燈: 11123455678999, 子ロン -> 役満 32000 */
+    /* 純正九蓮宝燈: 11123455678999, 子ロン -> ダブル役満 64000 */
     eval_str("11123455678999", MJ_SUIT_PIN, 5, 0, 0, 0, &r);
     check("chuuren: win", r.is_win == 1);
-    check("chuuren: yakuman flag", (r.yaku_mask & MJ_YAKU_CHUUREN) != 0 && r.is_yakuman == 1);
-    check("chuuren: child ron 32000", r.total_points == 32000);
-    /* 九蓮宝燈: 親ロン -> 48000 */
+    check("chuuren: junsei flag", (r.yaku_mask & MJ_YAKU_JUNSEI_CHUUREN) != 0 && r.yakuman_count == 2);
+    check("chuuren: child ron 64000", r.total_points == 64000);
+    /* 純正九蓮宝燈: 親ロン -> 96000 */
     eval_str("11123455678999", MJ_SUIT_MAN, 5, 0, 1, 0, &r);
-    check("chuuren: dealer ron 48000", r.total_points == 48000);
+    check("chuuren: dealer ron 96000", r.total_points == 96000);
 
     /* 緑一色: 索子 22333344666888 (234x2 + 666 + 888 + 33), 子ツモ -> 役満 32000 */
     eval_str("22333344666888", MJ_SUIT_SOU, 3, 1, 0, 0, &r);
@@ -116,16 +117,16 @@ int main(void)
     check("chiitoi: child ron 16000", r.total_points == 16000);
 
     /* 平和ツモ + リーチ: 12233445556789 (123,234,456,789 + 55雀頭, 和了牌2=両面)
-       リーチ1 + ツモ1 + 平和1 + 清一色6 = 9翻 倍満, 子ツモ 8000/4000 */
+       リーチ1 + ツモ1 + 平和1 + 一気通貫2 + 清一色6 = 11翻 三倍満, 子ツモ 12000/6000 */
     eval_str("12233445556789", MJ_SUIT_PIN, 2, 1, 0, 1, &r);
     check("pinfu tsumo: win", r.is_win == 1);
     check("pinfu: flag", (r.yaku_mask & MJ_YAKU_PINFU) != 0);
     check("pinfu tsumo: riichi+tsumo flags",
           (r.yaku_mask & MJ_YAKU_RIICHI) != 0 && (r.yaku_mask & MJ_YAKU_TSUMO) != 0);
-    check("pinfu tsumo: han 9", r.han == 9);
+    check("pinfu tsumo: han 11 (ikki)", r.han == 11 && (r.yaku_mask & MJ_YAKU_IKKI) != 0);
     check("pinfu tsumo: fu 20", r.fu == 20);
-    check("pinfu tsumo: child tsumo 8000/4000 total 16000",
-          r.tsumo_dealer_pay == 8000 && r.tsumo_child_pay == 4000 && r.total_points == 16000);
+    check("pinfu tsumo: child tsumo 12000/6000 total 24000",
+          r.tsumo_dealer_pay == 12000 && r.tsumo_child_pay == 6000 && r.total_points == 24000);
 
     /* 三暗刻+対々和: 11122233377755, 子ロン, 和了牌7 (刻子待ち -> その刻子は明刻)
        三暗刻2 + 対々和2 + 清一色6 = 10翻 倍満 16000
@@ -139,11 +140,23 @@ int main(void)
     check("sanankou ron: fu 50", r.fu == 50);
     check("sanankou ron: child ron 16000", r.total_points == 16000);
 
-    /* 四暗刻単騎: 11122233355577, 子ロン, 和了牌7 (雀頭単騎) -> 役満 32000 */
+    /* 四暗刻単騎: 11122233355577, 子ロン, 和了牌7 (雀頭単騎) -> ダブル役満 64000 */
     eval_str("11122233355577", MJ_SUIT_MAN, 7, 0, 0, 0, &r);
-    check("suuankou tanki: yakuman",
-          (r.yaku_mask & MJ_YAKU_SUUANKOU) != 0 && r.is_yakuman == 1);
-    check("suuankou tanki: child ron 32000", r.total_points == 32000);
+    check("suuankou tanki: double yakuman",
+          (r.yaku_mask & MJ_YAKU_SUUANKOU_TANKI) != 0 && r.yakuman_count == 2);
+    check("suuankou tanki: child ron 64000", r.total_points == 64000);
+
+    /* 純正九蓮宝燈: 1112345678999+5, 子ロン -> ダブル役満 64000 */
+    eval_str("11123455678999", MJ_SUIT_MAN, 5, 0, 0, 0, &r);
+    check("junsei chuuren: double yakuman",
+          (r.yaku_mask & MJ_YAKU_JUNSEI_CHUUREN) != 0 && r.yakuman_count == 2);
+    check("junsei chuuren: child ron 64000", r.total_points == 64000);
+
+    /* 通常九蓮宝燈: 11112345678999 (待ちが純正でない) -> 単独役満 32000 */
+    eval_str("11112345678999", MJ_SUIT_MAN, 9, 0, 0, 0, &r);
+    check("chuuren: single yakuman",
+          (r.yaku_mask & MJ_YAKU_CHUUREN) != 0 && r.yakuman_count == 1);
+    check("chuuren: child ron 32000", r.total_points == 32000);
 
     /* 純チャン+一盃口: 11112233789999 (123,123,789,999 + 11雀頭), 子ロン, 和了牌1 (単騎)
        純チャン3 + 一盃口1 + 清一色6 = 10翻 倍満 16000 */
@@ -156,12 +169,12 @@ int main(void)
     check("junchan: han 10", r.han == 10);
     check("junchan: child ron 16000", r.total_points == 16000);
 
-    /* 清一色のみの最低ライン: 順子手 子ロン 6翻 跳満 12000 / 親ロン 18000 */
+    /* 清一色+一気通貫: 順子手 子ロン 8翻 倍満 16000 / 親ロン 24000 */
     eval_str("12345678912333", MJ_SUIT_MAN, 3, 0, 0, 0, &r);
     check("chinitsu: flag", (r.yaku_mask & MJ_YAKU_CHINITSU) != 0);
-    check("chinitsu child ron 12000 (haneman)", r.total_points == 12000);
+    check("chinitsu+ikki child ron 16000 (baiman)", r.total_points == 16000 && (r.yaku_mask & MJ_YAKU_IKKI) != 0);
     eval_str("12345678912333", MJ_SUIT_MAN, 3, 0, 1, 0, &r);
-    check("chinitsu dealer ron 18000 (haneman)", r.total_points == 18000);
+    check("chinitsu+ikki dealer ron 24000 (baiman)", r.total_points == 24000);
 
     /* 非和了手の評価 */
     eval_str("12345678912457", MJ_SUIT_MAN, 7, 0, 0, 0, &r);

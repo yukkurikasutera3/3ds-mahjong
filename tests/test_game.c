@@ -23,8 +23,8 @@ static int checks = 0;
 
 static int tile_conservation(const MjGame *g)
 {
-    /* 生牌 + 王牌 (live_end..dead_pos) + 手牌 + 副露 + 河 = 36 */
-    int total = mjg_wall_remaining(g) + (g->dead_pos - g->live_end + 1);
+    /* 生牌 + 王牌4枚 + 手牌 + 副露 + 河 = 36 (嶺上は生牌末尾から取る) */
+    int total = mjg_wall_remaining(g) + MJG_DEAD_WALL;
     int p, r, m;
     for (p = 0; p < MJG_PLAYERS; p++) {
         for (r = 0; r < MJ_RANKS; r++) total += g->hands[p][r];
@@ -266,8 +266,8 @@ int main(void)
         g.dora_indicators[0] = 0; g.dora_indicator_count = 1;
         memset(g.hands, 0, sizeof(g.hands));
         /* 222 333 444 555 66 和了形 (ツモ6) */
-        g.hands[0][1] = 3; g.hands[0][2] = 3; g.hands[0][3] = 3;
-        g.hands[0][4] = 3; g.hands[0][5] = 2;
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 1; g.hands[0][4] = 3; g.hands[0][5] = 1;
         g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 5;
         CHECK(mjg_dora_count(&g, 0) == 3);
         CHECK(mjg_can_tsumo(&g, &r));
@@ -330,6 +330,290 @@ int main(void)
         /* ツモ番が来てもリーチ後フリテンは解けない */
         CHECK(g.turn == 1);
         CHECK(mjg_is_furiten(&g, 1));
+    }
+
+
+    /* --- ダブルリーチ --- */
+    {
+        MjGame g;
+        MjEvalResult r;
+        /* 成立: 親が第一打でリーチ宣言 → ロン和了で2翻・排他表示 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 4242u);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 1231234567899 (単騎9待ち) + 1 を切って宣言 */
+        g.hands[0][0] = 3; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 2;
+        g.hands[1][5] = 1; g.hands[1][6] = 4;
+        g.hands[1][7] = 4; g.hands[1][8] = 4;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 0;
+        CHECK(mjg_declare_riichi_with(&g, 0));
+        CHECK(g.double_riichi[0] == 1);
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        /* 相手が待ち牌9を切ってロン */
+        g.drawn_tile = 8; g.turn = 1;
+        g.phase = MJG_PHASE_DISCARD;
+        CHECK(mjg_discard(&g, 8));
+        CHECK(g.call_options & MJG_CALL_RON);
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_DOUBLE_RIICHI);
+        CHECK(!(r.yaku_mask & MJ_YAKU_RIICHI));
+        CHECK(r.han >= 6 + 2);                      /* 清一色+ダブルリーチ */
+    }
+    {
+        MjGame g;
+        int d = -1;
+        /* 成立: 子が第一打でリーチ (親の第一打を鳴いていない) */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 4343u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][3] = 3; g.hands[1][4] = 2;
+        g.hands[0][5] = 1; g.hands[0][6] = 4;
+        g.hands[0][7] = 4; g.hands[0][8] = 4;
+        g.discard_count[0] = 1;                     /* 親は既に1枚切った */
+        g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_declare_riichi(&g, &d));
+        CHECK(g.double_riichi[1] == 1);
+    }
+    {
+        MjGame g;
+        /* 不成立: 相手が鳴いた後のリーチ */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 4444u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 3; g.hands[0][4] = 2;
+        g.hands[1][4] = 2; g.hands[1][5] = 4;
+        g.hands[1][6] = 4; g.hands[1][7] = 3;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));                  /* 第一打 (宣言なし) */
+        CHECK(g.call_options & MJG_CALL_PON);
+        CHECK(mjg_do_pon(&g));                      /* 相手がポン */
+        CHECK(g.any_call_made == 1);
+        CHECK(mjg_discard(&g, 7));
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        g.hands[0][4]++; g.drawn_tile = 4; g.turn = 0;
+        g.phase = MJG_PHASE_DISCARD;
+        CHECK(mjg_declare_riichi_with(&g, 4));
+        CHECK(g.riichi[0] == 1 && g.double_riichi[0] == 0);
+    }
+    {
+        MjGame g;
+        /* 不成立: 第一打でも鳴き (カン等) が先にあれば通常リーチ */
+        mjg_setup(&g, MJ_SUIT_SOU, 0, 4545u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 3; g.hands[0][4] = 2;
+        g.hands[1][5] = 1; g.hands[1][6] = 4;
+        g.hands[1][7] = 4; g.hands[1][8] = 4;
+        g.any_call_made = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_declare_riichi_with(&g, 4));
+        CHECK(g.riichi[0] == 1 && g.double_riichi[0] == 0);
+    }
+
+
+    /* --- 雀魂ルール役: 一発・槍槓・海底・河底・三槓子・裏/赤・流し・天和地和 --- */
+    {
+        MjGame g; MjEvalResult r;
+        /* 一発ロン: リーチ宣言直後の相手の捨て牌でロン */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5001u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 2;
+        g.hands[1][5] = 1; g.hands[1][6] = 4; g.hands[1][7] = 4; g.hands[1][8] = 4;
+        g.discard_count[0] = 1;     /* ダブルリーチではない通常リーチ */
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 0;
+        CHECK(mjg_declare_riichi_with(&g, 0));
+        CHECK(g.ippatsu[0] == 1 && g.double_riichi[0] == 0);
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        g.drawn_tile = 8; g.turn = 1; g.phase = MJG_PHASE_DISCARD;
+        CHECK(mjg_discard(&g, 8));
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_IPPATSU);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 槍槓: 加槓牌でロン */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 5002u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.melds[0][0].kind = MJ_MELD_PON; g.melds[0][0].rank = 8;
+        g.meld_count[0] = 1;
+        g.hands[0][8] = 1; g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 2;
+        g.hands[1][0] = 2; g.hands[1][1] = 2; g.hands[1][2] = 2;
+        g.hands[1][3] = 1; g.hands[1][4] = 1; g.hands[1][5] = 1;
+        g.hands[1][6] = 1; g.hands[1][7] = 1; g.hands[1][8] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 8;
+        CHECK(mjg_do_kan_added(&g, 8));
+        CHECK(g.pending_chankan == 1);
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_CHANKAN);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 海底摸月: 最後のツモで和了 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5003u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 3;
+        g.wall_pos = g.live_end;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 2;
+        g.drawn_rinshan = 0;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_HAITEI);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 河底撈魚: 海底牌をツモった人の捨て牌でロン */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5004u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 2; g.hands[1][1] = 2; g.hands[1][2] = 2;
+        g.hands[1][3] = 1; g.hands[1][4] = 1; g.hands[1][5] = 1;
+        g.hands[1][6] = 1; g.hands[1][7] = 1; g.hands[1][8] = 2;
+        g.hands[0][8] = 2; g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.wall_pos = g.live_end; g.haitei_turn = 0;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 8;
+        CHECK(mjg_discard(&g, 8));
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_HOUTEI);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 三槓子 */
+        mjg_setup(&g, MJ_SUIT_SOU, 0, 5005u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.melds[0][0].kind = MJ_MELD_KAN_CLOSED; g.melds[0][0].rank = 0; g.melds[0][0].closed = 1;
+        g.melds[0][1].kind = MJ_MELD_KAN_OPEN;   g.melds[0][1].rank = 1;
+        g.melds[0][2].kind = MJ_MELD_KAN_CLOSED; g.melds[0][2].rank = 2; g.melds[0][2].closed = 1;
+        g.meld_count[0] = 3;
+        g.hands[0][3] = 3; g.hands[0][4] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_SANKANTSU);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 裏ドラ+赤ドラ: リーチ和了で裏表示のドラと赤5が翻に乗る */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5006u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 1; g.hands[0][4] = 3; g.hands[0][5] = 1;
+        g.riichi[0] = 1;
+        g.discard_count[0] = 1;     /* 天和回避 */
+        g.red_in_hand[0] = 1;
+        g.dora_indicators[0] = 6;   /* ドラ8は手に無い */
+        g.ura_indicators[0] = 2;    /* 裏ドラは4 (index3) x1 */
+        g.dora_indicator_count = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK(r.uradora_count == 1);
+        CHECK(r.aka_count == 1);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 赤5の捨て牌ロンでも赤ドラが付く */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 5007u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 2; g.hands[1][1] = 2; g.hands[1][2] = 2;
+        g.hands[1][3] = 1; g.hands[1][4] = 2; g.hands[1][5] = 1;
+        g.hands[1][6] = 1; g.hands[1][7] = 1; g.hands[1][8] = 1;
+        g.hands[0][4] = 1; g.hands[0][5] = 4; g.hands[0][6] = 4; g.hands[0][7] = 4;
+        g.dora_indicators[0] = 8;
+        g.red_in_hand[0] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.red_discard_index[0] == 0);
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.aka_count == 1);
+    }
+    {
+        MjGame g;
+        int s0, s1;
+        /* 流し満貫: 河が全てヤオ九・鳴かれていない */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5008u);
+        g.discards[0][0] = 0; g.discards[0][1] = 8; g.discards[0][2] = 0;
+        g.discard_count[0] = 3;
+        g.discards[1][0] = 4; g.discard_count[1] = 1;
+        g.wall_pos = g.live_end;
+        s0 = g.scores[0]; s1 = g.scores[1];
+        g.phase = MJG_PHASE_RON_CHECK; g.call_candidate = 0;
+        g.call_options = 0; g.pending_chankan = 0;
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.phase == MJG_PHASE_OVER && g.winner == -1);
+        CHECK(g.nagashi[0] == 1 && g.nagashi[1] == 0);
+        CHECK(g.scores[0] == s0 + 12000 && g.scores[1] == s1 - 12000);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 天和: 親の配牌和了 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5009u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 3;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 2;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK((r.yaku_mask & MJ_YAKU_TENHOU) && r.is_yakuman);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 地和: 子の第一ツモ和了 (鳴きなし) */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 5010u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 2; g.hands[1][1] = 2; g.hands[1][2] = 2;
+        g.hands[1][3] = 1; g.hands[1][4] = 1; g.hands[1][5] = 1;
+        g.hands[1][6] = 1; g.hands[1][7] = 1; g.hands[1][8] = 3;
+        g.discard_count[0] = 1;
+        g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 2;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK((r.yaku_mask & MJ_YAKU_CHIIHOU) && r.is_yakuman);
+    }
+    {
+        MjGame g;
+        /* カンドラ後乗り: 大明槓直後はめくれず、捨て牌後にめくれる */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5011u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4; g.hands[0][4] = 2;
+        g.hands[1][4] = 3; g.hands[1][5] = 4; g.hands[1][6] = 4; g.hands[1][7] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.call_options & MJG_CALL_KAN);
+        CHECK(mjg_do_kan_open(&g));
+        CHECK(g.dora_indicator_count == 1 && g.pending_kan_dora == 1);
+        CHECK(mjg_discard(&g, g.drawn_tile));
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        CHECK(g.dora_indicator_count == 2 && g.pending_kan_dora == 0);
+    }
+
+
+    {
+        MjGame g;
+        /* フリテン時は役満でもロン不可 (通常ルール維持) */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5012u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][4] = 3; g.hands[1][6] = 1;   /* 四暗刻単騎待ち7 */
+        g.discards[1][0] = 6; g.discard_count[1] = 1;  /* 河に7=フリテン */
+        g.hands[0][6] = 2; g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 6;
+        CHECK(mjg_is_furiten(&g, 1));
+        CHECK(mjg_discard(&g, 6));
+        CHECK(!(g.call_options & MJG_CALL_RON));
+        CHECK(mjg_can_ron(&g, NULL) == 0);
+    }
+    {
+        MjGame g; MjEvalResult r;
+        /* 役満複合: 天和+四暗刻単騎 = トリプル役満 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 5013u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][4] = 3; g.hands[0][6] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 6;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK((r.yaku_mask & MJ_YAKU_TENHOU) &&
+              (r.yaku_mask & MJ_YAKU_SUUANKOU_TANKI));
+        CHECK(r.yakuman_count == 3);
     }
 
     printf("test_game: %d checks, %d failures\n", checks, failures);

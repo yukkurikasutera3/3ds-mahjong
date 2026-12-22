@@ -86,6 +86,7 @@ static C2D_TextBuf g_textbuf;
  * フォールバックする (英数字のみになるが起動だけはできる)。 */
 static C2D_Font g_font = NULL;
 static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (FluffyStuff 30種+裏) */
+static C2D_SpriteSheet g_buttons = NULL; /* romfs:/buttons.t3x (Neonボタン11枚) */
 static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
@@ -198,17 +199,24 @@ static void draw_tile_fallback(float x, float y, float w, float h, int rank0,
  * (選択・直近マーカー用。枠は描かない)。
  * シート未読込時は文字描画フォールバックに落ちる。
  */
+static int g_next_tile_red = 0; /* 次に描く牌が赤5なら事前に立てる */
+
 static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
                           int face_up, float angle,
                           u32 tint_color, float tint_blend)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
+    int red = g_next_tile_red;
+    g_next_tile_red = 0;
     if (!g_tiles) {
         draw_tile_fallback(x, y, w, h, rank0, suit, face_up);
         return;
     }
     {
-        int idx = face_up ? (int)suit * 10 + (rank0 + 1) : 30;
+        /* 赤5は各色 index 0 (m0/p0/s0) */
+        int idx = !face_up ? 30
+                : red ? (int)suit * 10
+                : (int)suit * 10 + (rank0 + 1);
         C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
         C2D_ImageTint tint;
         float scale = w / TILE_IMG_W;
@@ -216,6 +224,91 @@ static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
         C2D_DrawImageAtRotated(img, x + w / 2.0f, y + h / 2.0f, 0.5f,
                                angle, &tint, scale, scale);
     }
+}
+
+
+/* ---------- Neonボタン (画像ボタン) ---------- */
+/* buttons.t3x の並び順 (gfx/build-buttons.sh と一致させること) */
+enum {
+    BTN_IMG_PON = 0, BTN_IMG_CHI, BTN_IMG_KAN, BTN_IMG_RON,
+    BTN_IMG_TSUMO, BTN_IMG_RIICHI, BTN_IMG_SKIP,
+    BTN_IMG_NAKI_OFF, BTN_IMG_NAKI_ON, BTN_IMG_AUTO_OFF, BTN_IMG_AUTO_ON
+};
+static const float btn_img_w[11] = { 84, 84, 84, 86, 86, 96, 96, 76, 76, 76, 76 };
+static const float btn_img_h[11] = { 42, 42, 42, 42, 42, 42, 42, 32, 32, 32, 32 };
+
+/* 画像ボタンを描く。判定矩形 = 画像矩形 (x,y,w*scale,h*scale)。
+ * 無効時はグレーの tint でグレーアウト。シート未読込なら 0 を返す
+ * (呼び出し側で従来のテキストボタンにフォールバック)。 */
+static int draw_img_button(float x, float y, int idx, int enabled, float scale)
+{
+    C2D_Image img;
+    C2D_ImageTint tint;
+    if (!g_buttons) return 0;
+    img = C2D_SpriteSheetGetImage(g_buttons, idx);
+    C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
+                       enabled ? 0.0f : 0.65f);
+    C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
+    return 1;
+}
+
+/* ロン/鳴き判断のボタン列。描画とタッチ判定で同じ配置を使う。
+ * 画像の自然幅の合計が下画面に収まらない時だけ一様に縮める。 */
+typedef struct {
+    int opt;            /* MJG_CALL_* / 100+chi_start / 0=見送る */
+    int img;            /* BTN_IMG_* */
+    const char *label;  /* フォールバック描画用 */
+    char chi_digits[8]; /* チーが複数ある時のみ "456" 等 */
+    float x, y, w, h;
+} CallBtn;
+
+static int build_call_buttons(MjGame *g, CallBtn *btns)
+{
+    int nb = 0, i;
+    float total = 0, scale, x;
+    if (g->call_options & MJG_CALL_RON) {
+        btns[nb].opt = MJG_CALL_RON; btns[nb].img = BTN_IMG_RON;
+        btns[nb].label = "ロン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    if (g->call_options & MJG_CALL_PON) {
+        btns[nb].opt = MJG_CALL_PON; btns[nb].img = BTN_IMG_PON;
+        btns[nb].label = "ポン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    if (g->call_options & MJG_CALL_CHI) {
+        for (i = 0; i < g->chi_count; i++) {
+            btns[nb].opt = 100 + g->chi_starts[i];
+            btns[nb].img = BTN_IMG_CHI;
+            btns[nb].label = "チー";
+            if (g->chi_count > 1) {
+                btns[nb].chi_digits[0] = '1' + g->chi_starts[i];
+                btns[nb].chi_digits[1] = '2' + g->chi_starts[i];
+                btns[nb].chi_digits[2] = '3' + g->chi_starts[i];
+                btns[nb].chi_digits[3] = '\0';
+            }
+            else
+                btns[nb].chi_digits[0] = '\0';
+            nb++;
+        }
+    }
+    if (g->call_options & MJG_CALL_KAN) {
+        btns[nb].opt = MJG_CALL_KAN; btns[nb].img = BTN_IMG_KAN;
+        btns[nb].label = "カン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    btns[nb].opt = 0; btns[nb].img = BTN_IMG_SKIP;
+    btns[nb].label = "見送る"; btns[nb].chi_digits[0] = '\0'; nb++;
+
+    for (i = 0; i < nb; i++) total += btn_img_w[btns[i].img];
+    total += 4.0f * (nb - 1);
+    scale = total > 304.0f ? 304.0f / total : 1.0f;
+    x = (320.0f - total * scale) / 2.0f;
+    for (i = 0; i < nb; i++) {
+        btns[i].w = btn_img_w[btns[i].img] * scale;
+        btns[i].h = btn_img_h[btns[i].img] * scale;
+        btns[i].x = x;
+        btns[i].y = 8.0f + (42.0f - btns[i].h) / 2.0f;
+        x += btns[i].w + 4.0f * scale;
+    }
+    return nb;
 }
 
 /* 手牌 counts を表示用リスト (rank の並び) に展開。戻り値は枚数 */
@@ -296,6 +389,7 @@ static char g_msg[128] = "";
 static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
+static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 
 static void set_msg(const char *fmt, ...)
 {
@@ -371,7 +465,9 @@ static void cpu_act(void)
     if (mjg_can_riichi(g)) {
         int d = -1;
         if (mjg_declare_riichi(g, &d)) {
-            set_msg("CPU がリーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
+            set_msg(g->double_riichi[1] ? "CPU がダブルリーチ！ %d%s を捨てた"
+                                    : "CPU がリーチ！ %d%s を捨てた",
+                    d + 1, suit_kanji(g->suit));
             return;
         }
     }
@@ -418,6 +514,22 @@ static void player_discard_selected(void)
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
     if (g_selected < 0 || g_selected >= n) return;
     rank = list[g_selected];
+    if (g_riichi_select) {
+        int ok[MJ_RANKS];
+        mjg_riichi_discards(g, ok);
+        if (!ok[rank]) {
+            set_msg("その牌ではリーチできません");
+            return;
+        }
+        if (mjg_declare_riichi_with(g, rank)) {
+            set_msg(g->double_riichi[0] ? "ダブルリーチ！ %d%s を捨てた"
+                                    : "リーチ！ %d%s を捨てた",
+                    rank + 1, suit_kanji(g->suit));
+            g_riichi_select = 0;
+            g_selected = -1;
+        }
+        return;
+    }
     if (g->riichi[0] && rank != g->drawn_tile) {
         set_msg("リーチ中はツモ切りだけです");
         return;
@@ -425,6 +537,17 @@ static void player_discard_selected(void)
     if (mjg_discard(g, rank)) {
         set_msg("%d%s を捨てた", rank + 1, suit_kanji(g->suit));
         g_selected = -1;
+    }
+}
+
+static void toggle_riichi_select(void)
+{
+    if (g_riichi_select) {
+        g_riichi_select = 0;
+        set_msg("リーチをやめた");
+    } else if (mjg_can_riichi(&g_game)) {
+        g_riichi_select = 1;
+        set_msg("リーチ！ 切る牌を選んでください (もう一度で取消)");
     }
 }
 
@@ -439,6 +562,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         g_cpu_timer = 0;
         if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
             int list[14], n = expand_player_hand(g, list);
+            g_riichi_select = 0;
             /* 分離表示ではツモ牌が末尾。初期選択も右端のツモ牌に合わせる。 */
             g_selected = n > 0 ? n - 1 : -1;
             if (mjg_can_tsumo(g, NULL))
@@ -482,31 +606,20 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             return;
         }
         if (touch_down) {
-            /* ボタン列 (draw_game_bottom と同じ並び) */
-            struct { int opt; const char *label; } btns[8];
-            int nb = 0, i;
-            float bw;
-            if (g->call_options & MJG_CALL_RON) { btns[nb].opt = MJG_CALL_RON; btns[nb++].label = "ロン"; }
-            if (g->call_options & MJG_CALL_PON) { btns[nb].opt = MJG_CALL_PON; btns[nb++].label = "ポン"; }
-            if (g->call_options & MJG_CALL_CHI) {
-                for (i = 0; i < g->chi_count; i++) {
-                    btns[nb].opt = 100 + g->chi_starts[i]; btns[nb++].label = "チー";
-                }
-            }
-            if (g->call_options & MJG_CALL_KAN) { btns[nb].opt = MJG_CALL_KAN; btns[nb++].label = "カン"; }
-            btns[nb].opt = 0; btns[nb++].label = "見送る";
-            bw = 304.0f / nb;
-            if (ty >= 8 && ty < 48 && tx >= 8 && tx < 312) {
-                int idx = (int)((tx - 8) / bw);
-                if (idx >= 0 && idx < nb) {
+            /* ボタン列 (描画と同じ配置、判定は画像矩形そのもの) */
+            CallBtn btns[8];
+            int nb = build_call_buttons(g, btns), idx;
+            for (idx = 0; idx < nb; idx++) {
+                if (tx >= btns[idx].x && tx < btns[idx].x + btns[idx].w &&
+                    ty >= btns[idx].y && ty < btns[idx].y + btns[idx].h) {
                     int opt = btns[idx].opt;
                     if (opt == MJG_CALL_RON) { mjg_do_ron(g); set_msg("ロン！"); }
                     else if (opt == MJG_CALL_PON) { mjg_do_pon(g); set_msg("ポン！ 捨ててください"); g_selected = -1; }
                     else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
                     else if (opt >= 100) { mjg_do_chi(g, opt - 100); set_msg("チー！ 捨ててください"); g_selected = -1; }
                     else { mjg_decline_call(g); set_msg("見送った"); }
+                    return;
                 }
-                return;
             }
         }
         return;
@@ -554,31 +667,25 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 return;
             }
         }
-        if ((down & KEY_Y) && mjg_can_riichi(g)) {
-            int d = -1;
-            if (mjg_declare_riichi(g, &d)) {
-                set_msg("リーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
-                g_selected = -1;
-            }
+        if (down & KEY_Y) { toggle_riichi_select(); return; }
+        if ((down & KEY_B) && g_riichi_select) {
+            g_riichi_select = 0;
+            set_msg("リーチをやめた");
             return;
         }
         if (touch_down) {
-            /* 上部のボタン */
-            if (ty >= 8 && ty < 48) {
-                if (tx >= 8 && tx < 108 && mjg_can_tsumo(g, NULL)) {
+            /* 上部のボタン (画像矩形: ツモ86x42 / リーチ96x42 / カン84x42) */
+            if (ty >= 8 && ty < 50) {
+                if (tx >= 8 && tx < 94 && mjg_can_tsumo(g, NULL)) {
                     mjg_do_tsumo(g);
                     set_msg("ツモ！");
                     return;
                 }
-                if (tx >= 116 && tx < 216 && mjg_can_riichi(g)) {
-                    int d = -1;
-                    if (mjg_declare_riichi(g, &d)) {
-                        set_msg("リーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
-                        g_selected = -1;
-                    }
+                if (tx >= 112 && tx < 208) {
+                    toggle_riichi_select();
                     return;
                 }
-                if (tx >= 224 && tx < 312) {
+                if (tx >= 224 && tx < 308) {
                     int kan_opts[MJ_RANKS];
                     if (mjg_kan_options(g, kan_opts) > 0) {
                         int r = kan_opts[0];
@@ -590,14 +697,14 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     }
                 }
             }
-            /* トグル: 鳴きなし / 自動和了 */
-            if (tx >= 8 && tx < 92 && ty >= 84 && ty < 112) {
+            /* トグル: 鳴きなし / 自動和了 (画像矩形 76x32) */
+            if (tx >= 8 && tx < 84 && ty >= 84 && ty < 116) {
                 g_naki_nashi = !g_naki_nashi;
                 g->call_enabled[0] = !g_naki_nashi;
                 set_msg(g_naki_nashi ? "鳴きなし ON" : "鳴きなし OFF");
                 return;
             }
-            if (tx >= 8 && tx < 92 && ty >= 118 && ty < 146) {
+            if (tx >= 8 && tx < 84 && ty >= 120 && ty < 152) {
                 g_auto_win = !g_auto_win;
                 set_msg(g_auto_win ? "自動和了 ON" : "自動和了 OFF");
                 return;
@@ -676,6 +783,7 @@ static void draw_river(const MjGame *g, int player)
         if (player == 0) {
             x = RIVER_X + col * RIVER_PITCH;
             y = CENTER_Y + CENTER_SIZE + row * RIVER_TILE_H;
+            g_next_tile_red = (i == g->red_discard_index[player]);
             draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
                           1, 0.0f, COL_ACCENT, last ? 0.45f : 0.0f);
             if (last)
@@ -685,6 +793,7 @@ static void draw_river(const MjGame *g, int player)
             /* 対面視点で左から右 = こちらからは右から左。1列目が中央に接する */
             x = RIVER_X + (5 - col) * RIVER_PITCH;
             y = CENTER_Y - (row + 1) * RIVER_TILE_H;
+            g_next_tile_red = (i == g->red_discard_index[player]);
             draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
                           1, 3.14159265f, COL_ACCENT, last ? 0.45f : 0.0f);
             if (last)
@@ -699,7 +808,7 @@ static void draw_river(const MjGame *g, int player)
  * カンは4枚 (明槓は1枚横向き、暗槓は両端裏向き)。
  * x,y は左上、w は牌幅。戻り値は消費した幅。 */
 static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
-                       int flip)
+                       int flip, int has_red)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
@@ -710,6 +819,11 @@ static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
     for (i = 0; i < count; i++) {
         int rank = (m->kind == MJ_MELD_CHI) ? m->rank + i : m->rank;
         int face = 1;
+        if (has_red && rank == 4 &&
+            !(m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3))) {
+            g_next_tile_red = 1;
+            has_red = 0;    /* 赤は1枚だけ */
+        }
         if (m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3)) face = 0;
         if (i == side_idx) {
             /* 横向き: 幅と高さが入れ替わる。底辺を揃える */
@@ -737,7 +851,7 @@ static void draw_melds(const MjGame *g, int player, float right_x, float y,
             : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 4);
         if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 4;
         x -= mw;
-        draw_meld(x, y, w, m, g->suit, flip);
+        draw_meld(x, y, w, m, g->suit, flip, g->red_meld_index[player] == i);
         x -= 6;
     }
 }
@@ -764,9 +878,11 @@ static void draw_game_top(void)
 
     /* ドラ表示牌 (左上) */
     draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
-    for (i = 0; i < g->dora_indicator_count; i++)
+    for (i = 0; i < g->dora_indicator_count; i++) {
+        g_next_tile_red = mjg_dora_indicator_is_red(g, i);
         draw_tile_tex(6 + i * 16, 42, 15, g->dora_indicators[i], g->suit,
                       1, 0.0f, COL_WHITE, 0.0f);
+    }
 
     /* CPU の副露 (右上) */
     draw_melds(g, 1, 394, 24, 13, 1);
@@ -800,6 +916,173 @@ static void draw_button(float x, float y, float w, float h, const char *label,
     draw_text_center(x + w / 2.0f, y + 9, 0.6f, COL_WHITE, "%s", label);
 }
 
+/*
+ * アシストパネル (待ち／受け入れ／おすすめ切り)。
+ * 配置は x92..312, y54..158 で、ボタン列 (y8..50)、トグル
+ * (x8..84, y84..152)、副露 (y168..)、手牌 (y200..) のどれとも
+ * 重ならない。描画は下画面の最後に行う。
+ * v1.12.2 までは「選択牌を切るとテンパイになる時だけ」表示していた
+ * ため、ほとんどの局面で何も出ず「出ない」と受け取られた。
+ * 自分の捨て牌フェーズでは常時出し、非テンパイ時は切った後の
+ * シャンテンと受け入れ (シャンテンが下がる牌) を示す。
+ * おすすめ切りはシャンテン最小→受け入れ残枚数 (見えている牌を
+ * 除く) 最大→孤立牌優先で、食い替え禁止牌とリーチ選択中の
+ * 不可牌は候補から外す。リーチ中はツモ切りだけが候補。
+ */
+static void draw_assist_panel(MjGame *g, const int *list, int n)
+{
+    int visible[MJ_RANKS], riichi_ok[MJ_RANKS];
+    int best_rank = -1, best_sh = 99, best_uke = -1, best_support = 99;
+    int rank, sh_after, selected, r, p, i2;
+    int counts[MJ_RANKS], tiles[MJ_RANKS], tile_kinds = 0, tile_total = 0;
+    int furiten = 0, x;
+
+    if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
+
+    memcpy(visible, g->hands[0], sizeof(visible));
+    for (p = 0; p < 2; p++)
+        for (i2 = 0; i2 < g->discard_count[p]; i2++)
+            visible[g->discards[p][i2]]++;
+    for (i2 = 0; i2 < g->dora_indicator_count; i2++)
+        visible[g->dora_indicators[i2]]++;
+    mjg_riichi_discards(g, riichi_ok);
+
+    for (r = 0; r < MJ_RANKS; r++) {
+        int c[MJ_RANKS], sh, uke = 0, support = 0, t;
+        if (g->hands[0][r] == 0) continue;
+        if (r == g->forbidden_discard) continue;
+        if (g_riichi_select && !riichi_ok[r]) continue;
+        if (g->riichi[0] && r != g->drawn_tile) continue;
+        memcpy(c, g->hands[0], sizeof(c));
+        c[r]--;
+        sh = mj_shanten(c, g->meld_count[0]);
+        for (t = 0; t < MJ_RANKS; t++) {
+            if (c[t] >= 4) continue;
+            c[t]++;
+            if (mj_shanten(c, g->meld_count[0]) < sh)
+                uke += mj_remaining_count(visible, t);
+            c[t]--;
+        }
+        for (t = r - 2; t <= r + 2; t++)
+            if (t >= 0 && t < MJ_RANKS && t != r) support += g->hands[0][t];
+        if (sh < best_sh ||
+            (sh == best_sh && uke > best_uke) ||
+            (sh == best_sh && uke == best_uke && support < best_support)) {
+            best_rank = r;
+            best_sh = sh;
+            best_uke = uke;
+            best_support = support;
+        }
+    }
+
+    selected = (g_selected >= 0 && g_selected < n);
+    rank = selected ? list[g_selected] : best_rank;
+    if (rank < 0 || g->hands[0][rank] == 0) return;
+
+    memcpy(counts, g->hands[0], sizeof(counts));
+    counts[rank]--;
+    sh_after = mj_shanten(counts, g->meld_count[0]);
+
+    memset(tiles, 0, sizeof(tiles));
+    if (sh_after == 0) {
+        mj_waits(counts, g->meld_count[0], tiles);
+        furiten = g->furiten_riichi[0] || g->furiten_same_turn[0];
+        for (r = 0; r < MJ_RANKS; r++) {
+            if (!tiles[r]) continue;
+            for (i2 = 0; i2 < g->discard_count[0]; i2++)
+                if (g->discards[0][i2] == r) furiten = 1;
+        }
+    } else {
+        for (r = 0; r < MJ_RANKS; r++) {
+            if (counts[r] >= 4) continue;
+            counts[r]++;
+            if (mj_shanten(counts, g->meld_count[0]) < sh_after)
+                tiles[r] = 1;
+            counts[r]--;
+        }
+    }
+    for (r = 0; r < MJ_RANKS; r++) {
+        if (!tiles[r]) continue;
+        tile_kinds++;
+        tile_total += mj_remaining_count(visible, r);
+    }
+
+    /* 外枠アクセント + 内側パネル */
+    C2D_DrawRectSolid(92, 54, 0.5f, 220, 104, COL_ACCENT);
+    C2D_DrawRectSolid(94, 56, 0.5f, 216, 100,
+                      C2D_Color32(0x0A, 0x1E, 0x12, 0xFF));
+
+    if (!selected) {
+        if (sh_after == 0)
+            draw_text(100, 60, 0.55f, COL_ACCENT,
+                      "おすすめ %d%s切り テンパイ",
+                      rank + 1, suit_kanji(g->suit));
+        else
+            draw_text(100, 60, 0.55f, COL_ACCENT,
+                      "おすすめ %d%s切り %dシャンテン",
+                      rank + 1, suit_kanji(g->suit), sh_after);
+    } else if (sh_after == 0) {
+        draw_text(100, 60, 0.55f, COL_ACCENT, "待ち (%d%s切り)",
+                  rank + 1, suit_kanji(g->suit));
+        if (furiten)
+            draw_text(204, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "フリテン (ツモのみ)");
+    } else {
+        draw_text(100, 60, 0.55f, COL_WHITE, "%d%s切ると %dシャンテン",
+                  rank + 1, suit_kanji(g->suit), sh_after);
+        if (rank == g->forbidden_discard)
+            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "食い替え不可");
+        else if (g_riichi_select && !riichi_ok[rank])
+            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "リーチ不可");
+    }
+
+    /* 待ち／受け入れ牌: 幅20・間隔22で9種すべて収まる */
+    x = 104;
+    if (tile_kinds == 0)
+        draw_text(100, 86, 0.55f, COL_WHITE, "受け入れなし");
+    for (r = 0; r < MJ_RANKS; r++) {
+        if (!tiles[r]) continue;
+        draw_tile_tex(x, 78, 20, r, g->suit, 1, 0.0f,
+                      C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
+        draw_text(x, 107, 0.45f, COL_WHITE, "残%d",
+                  mj_remaining_count(visible, r));
+        if (sh_after == 0) {
+            MjHand hand;
+            MjEvalContext ctx;
+            MjEvalResult res;
+            memset(&hand, 0, sizeof(hand));
+            memcpy(hand.counts, counts, sizeof(hand.counts));
+            hand.counts[r]++;
+            hand.meld_count = g->meld_count[0];
+            memset(&ctx, 0, sizeof(ctx));
+            ctx.suit = g->suit;
+            ctx.is_tsumo = 0;
+            ctx.win_tile = r;
+            ctx.is_dealer = g->dealer == 0;
+            if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0)
+                draw_text(x, 122, 0.4f, C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF),
+                          "役なし");
+        }
+        x += 22;
+    }
+    if (sh_after != 0 && tile_kinds > 0)
+        draw_text(100, 122, 0.5f, COL_WHITE, "受け入れ %d枚", tile_total);
+
+    if (!selected)
+        draw_text(100, 138, 0.5f, COL_WHITE, "牌を選んでください");
+    else if (best_rank == rank)
+        draw_text(100, 138, 0.5f, COL_ACCENT, "おすすめの切りです");
+    else if (best_rank >= 0 && best_sh == 0)
+        draw_text(100, 138, 0.5f, COL_WHITE, "おすすめ: %d%s切り (テンパイ)",
+                  best_rank + 1, suit_kanji(g->suit));
+    else if (best_rank >= 0)
+        draw_text(100, 138, 0.5f, COL_WHITE,
+                  "おすすめ: %d%s切り (%dシャンテン)",
+                  best_rank + 1, suit_kanji(g->suit), best_sh);
+}
+
 static void draw_game_bottom(void)
 {
     MjGame *g = &g_game;
@@ -808,37 +1091,47 @@ static void draw_game_bottom(void)
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
 
     if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
-        /* ロン/ポン/チー/カン/見送る (update_game と同じ並び) */
-        struct { const char *label; u32 col; } btns[8];
-        int nb = 0, bi;
-        float bw;
-        char chi_labels[3][32];
-        if (g->call_options & MJG_CALL_RON) { btns[nb].label = "ロン"; btns[nb++].col = COL_BTN_RON; }
-        if (g->call_options & MJG_CALL_PON) { btns[nb].label = "ポン"; btns[nb++].col = COL_BTN; }
-        if (g->call_options & MJG_CALL_CHI) {
-            for (bi = 0; bi < g->chi_count; bi++) {
-                snprintf(chi_labels[bi], sizeof(chi_labels[bi]), "チー%c%c%c",
-                         '1' + g->chi_starts[bi], '2' + g->chi_starts[bi],
-                         '3' + g->chi_starts[bi]);
-                btns[nb].label = chi_labels[bi]; btns[nb++].col = COL_BTN;
-            }
+        /* ロン/ポン/チー/カン/見送り (タッチ判定と同じ配置) */
+        CallBtn btns[8];
+        int nb = build_call_buttons(g, btns), bi;
+        for (bi = 0; bi < nb; bi++) {
+            float scale = btns[bi].w / btn_img_w[btns[bi].img];
+            if (!draw_img_button(btns[bi].x, btns[bi].y, btns[bi].img, 1, scale))
+                draw_button(btns[bi].x, btns[bi].y, btns[bi].w, btns[bi].h,
+                            btns[bi].label, 1,
+                            btns[bi].opt == MJG_CALL_RON ? COL_BTN_RON : COL_BTN);
+            if (btns[bi].chi_digits[0])
+                draw_text(btns[bi].x + btns[bi].w - 30, btns[bi].y + btns[bi].h - 18,
+                          0.5f, COL_ACCENT, "%s", btns[bi].chi_digits);
         }
-        if (g->call_options & MJG_CALL_KAN) { btns[nb].label = "カン"; btns[nb++].col = COL_BTN; }
-        btns[nb].label = "見送る"; btns[nb++].col = COL_BTN;
-        bw = 304.0f / nb;
-        for (bi = 0; bi < nb; bi++)
-            draw_button(8 + bi * bw, 8, bw - 4, 40, btns[bi].label, 1, btns[bi].col);
     } else if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int kan_opts[MJ_RANKS];
-        draw_button(8, 8, 100, 40, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
-        draw_button(116, 8, 100, 40, "リーチ", mjg_can_riichi(g), COL_BTN);
-        draw_button(224, 8, 88, 40, "カン",
-                    mjg_kan_options(g, kan_opts) > 0, COL_BTN);
+        if (!draw_img_button(8, 8, BTN_IMG_TSUMO, mjg_can_tsumo(g, NULL), 1.0f))
+            draw_button(8, 8, 86, 42, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
+        if (g_riichi_select) {
+            /* 素材にない文言なので、プレート色に寄せたテキストボタン */
+            C2D_DrawRectSolid(112, 8, 0.5f, 96, 42,
+                              C2D_Color32(0x12, 0x3A, 0x4A, 0xFF));
+            draw_text_center(160, 17, 0.6f, COL_ACCENT, "リーチ取消");
+        } else if (!draw_img_button(112, 8, BTN_IMG_RIICHI,
+                                    mjg_can_riichi(g), 1.0f)) {
+            draw_button(112, 8, 96, 42, "リーチ", mjg_can_riichi(g), COL_BTN);
+        }
+        if (!draw_img_button(224, 8, BTN_IMG_KAN,
+                             mjg_kan_options(g, kan_opts) > 0, 1.0f))
+            draw_button(224, 8, 84, 42, "カン",
+                        mjg_kan_options(g, kan_opts) > 0, COL_BTN);
     }
 
-    /* トグル: 鳴きなし / 自動和了 */
-    draw_button(8, 84, 84, 28, "鳴きなし", g_naki_nashi, COL_BTN);
-    draw_button(8, 118, 84, 28, "自動和了", g_auto_win, COL_BTN);
+    /* トグル: 鳴きなし / 自動和了 (ON/OFF 画像) */
+    if (!draw_img_button(8, 84,
+                         g_naki_nashi ? BTN_IMG_NAKI_ON : BTN_IMG_NAKI_OFF,
+                         1, 1.0f))
+        draw_button(8, 84, 76, 32, "鳴きなし", g_naki_nashi, COL_BTN);
+    if (!draw_img_button(8, 120,
+                         g_auto_win ? BTN_IMG_AUTO_ON : BTN_IMG_AUTO_OFF,
+                         1, 1.0f))
+        draw_button(8, 120, 76, 32, "自動和了", g_auto_win, COL_BTN);
 
     /* 自分の状態表示 */
     {
@@ -853,32 +1146,48 @@ static void draw_game_bottom(void)
             else
                 draw_text(8, 58, 0.55f, COL_WHITE, "シャンテン: %d", sh);
         }
+        /* リーチ中/フリテンはトグル下の左列へ。旧配置 (x200) は
+         * アシストパネルに覆われて読めなかった。 */
         if (g->riichi[0])
-            draw_text(200, 58, 0.55f, COL_ACCENT, "リーチ中 (自動ツモ切り)");
+            draw_text(8, 158, 0.55f, COL_ACCENT, "リーチ中");
         if (mjg_is_furiten(g, 0) && sh == 0)
-            draw_text(200, 84, 0.55f,
+            draw_text(8, 176, 0.55f,
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
-    draw_text(8, 160, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
     draw_melds(g, 0, 314, 168, 15, 0);
 
     /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
     {
         int separated = player_drawn_separated(g, n);
         int drawn_idx = separated ? n - 1 : -1;
+        int red_shown = 0;
         for (i = 0; i < n; i++) {
             int x = hand_tile_x(i, n, separated);
             int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
-            /* 選択は浮き上がり + tint。牌の周りに枠は描かない */
-            draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
-                          C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
-                          i == g_selected ? 0.35f : 0.0f);
+            /* 選択は浮き上がり + tint。牌の周りに枠は描かない。
+             * リーチ選択中は切れない牌をグレーアウトする */
+            {
+                int ok[MJ_RANKS];
+                int gray = g_riichi_select &&
+                           (!mjg_riichi_discards(g, ok) || !ok[list[i]]);
+                if (list[i] == 4 && g->red_in_hand[0] && !red_shown) {
+                    g_next_tile_red = 1;
+                    red_shown = 1;
+                }
+                draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
+                              gray ? C2D_Color32(0x40, 0x40, 0x40, 0xFF)
+                                   : C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
+                              gray ? 0.65f : (i == g_selected ? 0.35f : 0.0f));
+            }
             if (i == drawn_idx)
                 draw_text_center(x + HAND_TILE_W / 2.0f, HAND_Y - 16,
                                  0.4f, COL_ACCENT, "ツモ");
         }
     }
+
+    /* アシストパネルは最後に描く (配置上は他要素と重ならない) */
+    draw_assist_panel(g, list, n);
 }
 
 /* ---------- 描画: 結果 ---------- */
@@ -886,6 +1195,7 @@ static const char *yaku_name(unsigned bit)
 {
     switch (bit) {
         case MJ_YAKU_RIICHI:     return "リーチ";
+        case MJ_YAKU_DOUBLE_RIICHI: return "ダブルリーチ";
         case MJ_YAKU_TSUMO:      return "ツモ";
         case MJ_YAKU_PINFU:      return "平和";
         case MJ_YAKU_TANYAO:     return "断ヤオ";
@@ -902,6 +1212,18 @@ static const char *yaku_name(unsigned bit)
         case MJ_YAKU_RYUU:       return "緑一色";
         case MJ_YAKU_KAZOE:      return "数え役満";
         case MJ_YAKU_RINSHAN:    return "嶺上開花";
+        case MJ_YAKU_IPPATSU:    return "一発";
+        case MJ_YAKU_CHANKAN:    return "槍槓";
+        case MJ_YAKU_HAITEI:     return "海底摸月";
+        case MJ_YAKU_HOUTEI:     return "河底撈魚";
+        case MJ_YAKU_IKKI:       return "一気通貫";
+        case MJ_YAKU_SANKANTSU:  return "三槓子";
+        case MJ_YAKU_HONROUTOU:  return "混老頭";
+        case MJ_YAKU_TENHOU:     return "天和";
+        case MJ_YAKU_CHIIHOU:    return "地和";
+        case MJ_YAKU_SUUKANTSU:  return "四槓子";
+        case MJ_YAKU_SUUANKOU_TANKI: return "四暗刻単騎";
+        case MJ_YAKU_JUNSEI_CHUUREN: return "純正九蓮宝燈";
         default:                 return "";
     }
 }
@@ -916,8 +1238,16 @@ static void draw_result_top(void)
                          "あなた: %s / CPU: %s",
                          g->tenpai[0] ? "テンパイ" : "ノーテン",
                          g->tenpai[1] ? "テンパイ" : "ノーテン");
-        draw_text_center(200, 130, 0.55f, COL_WHITE,
-                         "供託 %d 本は次局へ持ち越し", g->kyoutaku);
+        if (g->nagashi[0] || g->nagashi[1]) {
+            draw_text_center(200, 118, 0.7f, COL_ACCENT, "流し満貫%s",
+                             g->nagashi[0] && g->nagashi[1] ? " (両者)"
+                             : g->nagashi[0] ? " (あなた)" : " (CPU)");
+            draw_text_center(200, 146, 0.55f, COL_WHITE,
+                             "供託 %d 本は次局へ持ち越し", g->kyoutaku);
+        } else {
+            draw_text_center(200, 130, 0.55f, COL_WHITE,
+                             "供託 %d 本は次局へ持ち越し", g->kyoutaku);
+        }
     } else {
         MjEvalResult *r = &g->win_result;
         unsigned bit;
@@ -932,7 +1262,7 @@ static void draw_result_top(void)
         /* 役一覧 (3つずつ改行) */
         {
             char line[128] = "";
-            for (bit = 1; bit <= MJ_YAKU_RINSHAN; bit <<= 1) {
+            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1) {
                 const char *nm;
                 if (!(r->yaku_mask & bit)) continue;
                 nm = yaku_name(bit);
@@ -951,13 +1281,30 @@ static void draw_result_top(void)
                 y += 26;
             }
         }
-        if (r->is_yakuman)
-            draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "役満 %d点", g->win_points);
-        else if (r->dora_count > 0)
+        if (r->is_yakuman) {
+            const char *prefix = r->yakuman_count >= 6 ? "六倍"
+                               : r->yakuman_count == 5 ? "五倍"
+                               : r->yakuman_count == 4 ? "四倍"
+                               : r->yakuman_count == 3 ? "トリプル"
+                               : r->yakuman_count == 2 ? "ダブル" : "";
+            draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%s役満 %d点",
+                             prefix, g->win_points);
+        } else if (r->dora_count > 0 || r->uradora_count > 0 ||
+                   r->aka_count > 0) {
+            char bonus[64] = "";
+            if (r->dora_count > 0)
+                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
+                         "ドラ%d ", r->dora_count);
+            if (r->uradora_count > 0)
+                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
+                         "裏ドラ%d ", r->uradora_count);
+            if (r->aka_count > 0)
+                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
+                         "赤ドラ%d ", r->aka_count);
             draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
-                             "%d翻 %d符 %d点 (ドラ%d)",
-                             r->han, r->fu, g->win_points, r->dora_count);
-        else
+                             "%d翻 %d符 %d点 (%s)",
+                             r->han, r->fu, g->win_points, bonus);
+        } else
             draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%d翻 %d符 %d点",
                              r->han, r->fu, g->win_points);
         if (g->kyoutaku_gained > 0)
@@ -1041,6 +1388,7 @@ int main(int argc, char *argv[])
      * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
     romfsInit();
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
+    g_buttons = C2D_SpriteSheetLoad("romfs:/buttons.t3x");
     g_font = C2D_FontLoad("romfs:/font.bcfnt");
     if (g_font) {
         g_font_source = "ROMFS";
@@ -1155,6 +1503,7 @@ int main(int argc, char *argv[])
     }
 
     if (g_tiles) C2D_SpriteSheetFree(g_tiles);
+    if (g_buttons) C2D_SpriteSheetFree(g_buttons);
     if (g_font) C2D_FontFree(g_font);
     romfsExit();
     C2D_TextBufDelete(g_textbuf);

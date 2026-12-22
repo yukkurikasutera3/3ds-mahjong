@@ -241,20 +241,21 @@ static int ceil100(int v)
     return (v + 99) / 100 * 100;
 }
 
-static void compute_score(int han, int fu, int is_yakuman,
+static void compute_score(int han, int fu, int yakuman_count,
                           int is_dealer, int is_tsumo, MjEvalResult *r)
 {
     int base;
     r->han = han;
     r->fu = fu;
-    r->is_yakuman = is_yakuman;
+    r->is_yakuman = yakuman_count > 0;
+    r->yakuman_count = yakuman_count;
     r->ron_points = 0;
     r->tsumo_all = 0;
     r->tsumo_dealer_pay = 0;
     r->tsumo_child_pay = 0;
     r->total_points = 0;
     if (han <= 0) return;
-    if (is_yakuman)   base = 8000;
+    if (yakuman_count > 0) base = 8000 * yakuman_count;
     else if (han >= 11) base = 6000;    /* 三倍満 */
     else if (han >= 8)  base = 4000;    /* 倍満 */
     else if (han >= 6)  base = 3000;    /* 跳満 */
@@ -299,6 +300,7 @@ static const MjEvalContext *ev_ctx;
 static int ev_is_menzen;
 static int ev_all_green;    /* 緑一色構成か (副露含む) */
 static int ev_chuuren;      /* 九蓮宝燈形か */
+static int ev_junsei_chuuren; /* 純正九蓮宝燈 (13面待ち) か */
 static MjEvalResult ev_best;
 static int ev_found;        /* 役あり候補が見つかったか */
 
@@ -317,7 +319,7 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     unsigned mask = 0;
     int han = 0;
     int fu;
-    int is_yakuman = 0;
+    int yakuman_count = 0;
     MjEvalResult r;
 
     for (i = 0; i < MJ_RANKS; i++) shuntsu_count_by_rank[i] = 0;
@@ -366,9 +368,18 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     for (i = 0; i < MJ_RANKS; i++) dup_pairs += shuntsu_count_by_rank[i] / 2;
 
     /* ---- 役 ---- */
-    if (ev_ctx->riichi && ev_is_menzen) { mask |= MJ_YAKU_RIICHI; han += 1; }
+    if (ev_ctx->riichi && ev_is_menzen) {
+        if (ev_ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
+        else { mask |= MJ_YAKU_RIICHI; han += 1; }
+    }
     if (ev_ctx->is_tsumo && ev_is_menzen) { mask |= MJ_YAKU_TSUMO; han += 1; }
     if (ev_ctx->is_tsumo && ev_ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
+    if (ev_ctx->ippatsu && ev_ctx->riichi && ev_is_menzen) { mask |= MJ_YAKU_IPPATSU; han += 1; }
+    if (ev_ctx->chankan && !ev_ctx->is_tsumo) { mask |= MJ_YAKU_CHANKAN; han += 1; }
+    if (ev_ctx->haitei && ev_ctx->is_tsumo && !ev_ctx->rinshan) { mask |= MJ_YAKU_HAITEI; han += 1; }
+    if (ev_ctx->houtei && !ev_ctx->is_tsumo) { mask |= MJ_YAKU_HOUTEI; han += 1; }
+    if (ev_ctx->tenhou) { mask |= MJ_YAKU_TENHOU; yakuman_count += 1; }
+    if (ev_ctx->chiihou) { mask |= MJ_YAKU_CHIIHOU; yakuman_count += 1; }
 
     /* 平和: 門前・全順子・両面待ち (役牌雀頭は字牌なしの本変種では不問) */
     if (ev_is_menzen && all_shuntsu && wait == WAIT_RYANMEN) {
@@ -379,8 +390,26 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     if (dup_pairs >= 2 && ev_is_menzen) { mask |= MJ_YAKU_RYANPEIKOU; han += 3; }
     else if (dup_pairs >= 2) { mask |= MJ_YAKU_IIPEIKOU; han += 1; }
     if (all_pon) { mask |= MJ_YAKU_TOITOI; han += 2; }
+    /* 一気通貫: 123・456・789 の順子が揃う */
+    if (shuntsu_count_by_rank[0] > 0 && shuntsu_count_by_rank[3] > 0 &&
+        shuntsu_count_by_rank[6] > 0) {
+        mask |= MJ_YAKU_IKKI; han += ev_is_menzen ? 2 : 1;
+    }
+    /* 三槓子 */
+    {
+        int kan_count = 0;
+        for (i = 0; i < ngroups; i++) if (groups[i].is_kan) kan_count++;
+        if (kan_count == 3) { mask |= MJ_YAKU_SANKANTSU; han += 2; }
+        if (kan_count == 4) { mask |= MJ_YAKU_SUUKANTSU; yakuman_count += 1; }
+    }
+    /* 混老頭: 全牌ヤオ九 (字牌なし本変種では対々形のみ) */
+    if (all_pon && all_groups_terminal) { mask |= MJ_YAKU_HONROUTOU; han += 2; }
     if (ankou == 3) { mask |= MJ_YAKU_SANANKOU; han += 2; }
-    if (ankou == 4) { mask |= MJ_YAKU_SUUANKOU; is_yakuman = 1; }
+    if (ankou == 4) {
+        /* 四暗刻単騎はダブル役満 (雀魂ルール) */
+        if (wait == WAIT_TANKI) { mask |= MJ_YAKU_SUUANKOU_TANKI; yakuman_count += 2; }
+        else { mask |= MJ_YAKU_SUUANKOU; yakuman_count += 1; }
+    }
     if (all_groups_terminal && has_shuntsu) {
         /* 字牌のない本変種では混全帯は発生せず、常に純全帯になる。
            将来字牌を入れたら honors_present で分岐する。 */
@@ -390,9 +419,12 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     }
     /* 清一色: 本変種の手は構成上つねに1色 */
     mask |= MJ_YAKU_CHINITSU; han += ev_is_menzen ? 6 : 5;
-    if (ev_chuuren) { mask |= MJ_YAKU_CHUUREN; is_yakuman = 1; }
-    if (ev_all_green) { mask |= MJ_YAKU_RYUU; is_yakuman = 1; }
-    if (!is_yakuman && han >= 13) { mask |= MJ_YAKU_KAZOE; is_yakuman = 1; }
+    if (ev_chuuren) {
+        /* 純正九蓮宝燈はダブル役満 (雀魂ルール) */
+        if (ev_junsei_chuuren) { mask |= MJ_YAKU_JUNSEI_CHUUREN; yakuman_count += 2; }
+        else { mask |= MJ_YAKU_CHUUREN; yakuman_count += 1; }
+    }
+    if (ev_all_green) { mask |= MJ_YAKU_RYUU; yakuman_count += 1; }
 
     /* ---- 符 ---- */
     if (mask & MJ_YAKU_PINFU) {
@@ -417,13 +449,17 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (!ev_ctx->is_tsumo && fu == 20) fu = 30;  /* 20符ロンは30符扱い */
     }
 
-    if (!is_yakuman && mask != 0 && ev_ctx->dora_count > 0) han += ev_ctx->dora_count;
-    if (!is_yakuman && han >= 13) { mask |= MJ_YAKU_KAZOE; is_yakuman = 1; }
-    if (is_yakuman) han = 13;
-    compute_score(han, fu, is_yakuman, ev_ctx->is_dealer, ev_ctx->is_tsumo, &r);
+    if (yakuman_count == 0 && mask != 0)
+        han += ev_ctx->dora_count + ev_ctx->uradora_count + ev_ctx->aka_count;
+    /* 数え役満は役満と複合しない */
+    if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
+    if (yakuman_count > 0) han = 13 * yakuman_count;
+    compute_score(han, fu, yakuman_count, ev_ctx->is_dealer, ev_ctx->is_tsumo, &r);
     r.is_win = 1;
     r.yaku_mask = mask;
-    r.dora_count = is_yakuman ? 0 : ev_ctx->dora_count;
+    r.dora_count = yakuman_count ? 0 : ev_ctx->dora_count;
+    r.uradora_count = yakuman_count ? 0 : ev_ctx->uradora_count;
+    r.aka_count = yakuman_count ? 0 : ev_ctx->aka_count;
 
     if (!ev_found ||
         r.total_points > ev_best.total_points ||
@@ -496,6 +532,10 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     result->han = 0;
     result->fu = 0;
     result->is_yakuman = 0;
+    result->yakuman_count = 0;
+    result->dora_count = 0;
+    result->uradora_count = 0;
+    result->aka_count = 0;
     result->ron_points = 0;
     result->tsumo_all = 0;
     result->tsumo_dealer_pay = 0;
@@ -534,13 +574,24 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
         ev_all_green = 0;
     }
     ev_chuuren = (hand->meld_count == 0) && mj_is_chuuren_form(hand->counts);
+    /* 純正: 和了牌を除くと 1112345678999 (13面待ち) */
+    ev_junsei_chuuren = 0;
+    if (ev_chuuren) {
+        static const int base[MJ_RANKS] = {3, 1, 1, 1, 1, 1, 1, 1, 3};
+        int ok = 1;
+        for (i = 0; i < MJ_RANKS; i++) {
+            int c = hand->counts[i] - (i == ctx->win_tile ? 1 : 0);
+            if (c != base[i]) ok = 0;
+        }
+        ev_junsei_chuuren = ok;
+    }
 
     ev_found = 0;
 
     /* 七対子候補 (門前のみ) */
     if (hand->meld_count == 0 && is_chiitoi_form(hand->counts)) {
         unsigned mask = MJ_YAKU_CHIITOI | MJ_YAKU_CHINITSU;
-        int is_yakuman = 0;
+        int yakuman_count = 0;
         int han = 2 + 6;
         int tanyao = 1;
         MjEvalResult r;
@@ -548,20 +599,40 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
             if (hand->counts[i] > 0 && (i == 0 || i == 8)) tanyao = 0;
         }
         if (tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
-        if (ctx->riichi) { mask |= MJ_YAKU_RIICHI; han += 1; }
+        if (ctx->riichi) {
+            if (ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
+            else { mask |= MJ_YAKU_RIICHI; han += 1; }
+        }
         if (ctx->is_tsumo) { mask |= MJ_YAKU_TSUMO; han += 1; }
         if (ctx->is_tsumo && ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
-        if (!ev_all_green && ctx->dora_count > 0) han += ctx->dora_count;
+        if (ctx->ippatsu && ctx->riichi) { mask |= MJ_YAKU_IPPATSU; han += 1; }
+        if (ctx->chankan && !ctx->is_tsumo) { mask |= MJ_YAKU_CHANKAN; han += 1; }
+        if (ctx->haitei && ctx->is_tsumo && !ctx->rinshan) { mask |= MJ_YAKU_HAITEI; han += 1; }
+        if (ctx->houtei && !ctx->is_tsumo) { mask |= MJ_YAKU_HOUTEI; han += 1; }
+        if (ctx->tenhou) { mask |= MJ_YAKU_TENHOU; }
+        if (ctx->chiihou) { mask |= MJ_YAKU_CHIIHOU; }
+        /* 混老頭 (七対子形): 全牌ヤオ九 */
+        {
+            int honroutou = 1;
+            for (i = 0; i < MJ_RANKS; i++)
+                if (hand->counts[i] > 0 && i != 0 && i != 8) honroutou = 0;
+            if (honroutou) { mask |= MJ_YAKU_HONROUTOU; han += 2; }
+        }
+        if (!ev_all_green)
+            han += ctx->dora_count + ctx->uradora_count + ctx->aka_count;
         if (ev_all_green) { mask |= MJ_YAKU_RYUU; }
         {
-            is_yakuman = ev_all_green ? 1 : 0;
-            if (!is_yakuman && han >= 13) { mask |= MJ_YAKU_KAZOE; is_yakuman = 1; }
-            if (is_yakuman) han = 13;
-            compute_score(han, 25, is_yakuman, ctx->is_dealer, ctx->is_tsumo, &r);
+            yakuman_count = (ev_all_green ? 1 : 0) +
+                            (ctx->tenhou ? 1 : 0) + (ctx->chiihou ? 1 : 0);
+            if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
+            if (yakuman_count > 0) han = 13 * yakuman_count;
+            compute_score(han, 25, yakuman_count, ctx->is_dealer, ctx->is_tsumo, &r);
         }
         r.is_win = 1;
         r.yaku_mask = mask;
-        r.dora_count = is_yakuman ? 0 : ctx->dora_count;
+        r.dora_count = yakuman_count ? 0 : ctx->dora_count;
+        r.uradora_count = yakuman_count ? 0 : ctx->uradora_count;
+        r.aka_count = yakuman_count ? 0 : ctx->aka_count;
         ev_best = r;
         ev_found = 1;
     }

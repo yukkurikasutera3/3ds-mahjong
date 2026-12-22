@@ -6,10 +6,13 @@
  * フリテン (捨て牌/同巡/リーチ後)、役なしロン不可、リーチ後自動ツモ切り
  * (自動化自体は UI 側。core はツモ切り制限を維持)。
  *
- * 王牌: 山の末尾4枚。ドラ表示は王牌先頭から、カンごとに次の表示をめくる
- * (カンドラ)。嶺上牌は王牌末尾から取り、3回目以降のカンは生牌末尾から
- * 嶺上を取る (カンドラは増えない)。生牌は 36-26-4=6枚。
- * 裏ドラ・赤牌なし。
+ * 王牌: 山の末尾4枚 = (ドラ表示,裏ドラ表示) の組が2組。
+ * カンドラは暗槓即乗り、大明槓・加槓は後乗り (捨て牌後)。
+ * 嶺上牌は生牌末尾から取る。生牌は 36-26-4=6枚。
+ * 赤ドラは各色5に1枚 (現行1色なので赤5が1枚)。
+ * 役は雀魂ルールに揃える (一発・槍槓・海底・河底・一気通貫・
+ * 三槓子・混老頭・流し満貫・天和・地和・ダブルリーチ含む)。
+ * ローカル役と字牌/多色が要る役は未実装 (SPEC.md 参照)。
  */
 #ifndef MJ_GAME_H
 #define MJ_GAME_H
@@ -58,7 +61,9 @@ typedef struct {
     int live_end;               /* 生牌の終端 (王牌の先頭)。通常 32 */
     int dead_pos;               /* 嶺上を取る位置 (末尾から戻る) */
     int dora_indicators[MJG_MAX_DORA_INDICATORS];
-    int dora_indicator_count;   /* めくれているドラ表示牌の数 */
+    int ura_indicators[MJG_MAX_DORA_INDICATORS];
+    int dora_indicator_count;   /* めくれているドラ表示牌の数 (最大2) */
+    int pending_kan_dora;       /* 後乗りでめくる予定のカンドラ数 */
     int hands[MJG_PLAYERS][MJ_RANKS];
     MjMeld melds[MJG_PLAYERS][4];
     int meld_count[MJG_PLAYERS];
@@ -70,6 +75,18 @@ typedef struct {
     int last_discarder;
     int scores[MJG_PLAYERS];
     int riichi[MJG_PLAYERS];
+    int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
+    int any_call_made;              /* 鳴き (カン含む) が一度でもあれば 1 */
+    int ippatsu[MJG_PLAYERS];       /* 一発の巡内なら 1 (鳴きで消滅) */
+    int called_from[MJG_PLAYERS];   /* 自分の捨て牌が鳴かれたら 1 (流し満貫用) */
+    int nagashi[MJG_PLAYERS];       /* 流局時に流し満貫成立なら 1 */
+    int haitei_turn;                /* 海底牌をツモった人。無ければ -1 */
+    /* 赤5 (1枚) の所在 */
+    int red_wall_index;             /* 山の中の位置 */
+    int red_in_hand[MJG_PLAYERS];
+    int red_meld_index[MJG_PLAYERS];    /* 赤を含む副露の番号。無ければ -1 */
+    int red_discard_index[MJG_PLAYERS]; /* 河の中で赤の位置。無ければ -1 */
+    int red_added_kan;              /* 加槓した牌が赤5なら 1 (槍槓ロン用) */
     int kyoutaku;
     MjgPhase phase;
     int ron_candidate;          /* 互換名。鳴き判断中の人 (= call_candidate) */
@@ -100,6 +117,15 @@ int mjg_dora_rank(int indicator_rank);
 /* player の手牌+副露に含まれるドラ枚数 */
 int mjg_dora_count(const MjGame *g, int player);
 
+/* 裏ドラ枚数 (めくれている表示牌ぶん) */
+int mjg_ura_count(const MjGame *g, int player);
+
+/* 赤ドラ枚数 (手牌+副露に赤5があれば 1) */
+int mjg_aka_count(const MjGame *g, int player);
+
+/* ドラ表示牌 i が赤5そのものか */
+int mjg_dora_indicator_is_red(const MjGame *g, int i);
+
 /* 門前か (副露なし、または暗槓のみ) */
 int mjg_is_menzen(const MjGame *g, int player);
 
@@ -113,6 +139,10 @@ int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
 int mjg_can_riichi(const MjGame *g);
 int mjg_declare_riichi(MjGame *g, int *out_rank);
+/* リーチ宣言で切れる牌を out[rank]=1 で返す。戻り値は種類数 */
+int mjg_riichi_discards(const MjGame *g, int out[MJ_RANKS]);
+/* 指定牌を切ってリーチ宣言 (切れない牌なら 0) */
+int mjg_declare_riichi_with(MjGame *g, int rank);
 int mjg_discard(MjGame *g, int rank);
 int mjg_do_tsumo(MjGame *g);
 int mjg_do_ron(MjGame *g);
