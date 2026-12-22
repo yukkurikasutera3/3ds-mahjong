@@ -163,6 +163,34 @@ static int is_chiitoi_form(const int counts[MJ_RANKS])
     return pairs == 7;
 }
 
+int mj_waits(const int counts[MJ_RANKS], int meld_count,
+             int out_waits[MJ_RANKS])
+{
+    int c[MJ_RANKS];
+    int r, n = 0;
+    for (r = 0; r < MJ_RANKS; r++) {
+        c[r] = counts[r];
+        out_waits[r] = 0;
+    }
+    if (mj_tile_total(counts) != 13 - 3 * meld_count) return 0;
+    for (r = 0; r < MJ_RANKS; r++) {
+        if (c[r] >= 4) continue;
+        c[r]++;
+        if (mj_is_win(c, meld_count)) {
+            out_waits[r] = 1;
+            n++;
+        }
+        c[r]--;
+    }
+    return n;
+}
+
+int mj_remaining_count(const int visible[MJ_RANKS], int rank)
+{
+    int left = 4 - visible[rank];
+    return left < 0 ? 0 : left;
+}
+
 int mj_is_chuuren_form(const int counts[MJ_RANKS])
 {
     static const int base[MJ_RANKS] = {3, 1, 1, 1, 1, 1, 1, 1, 3};
@@ -340,6 +368,7 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     /* ---- 役 ---- */
     if (ev_ctx->riichi && ev_is_menzen) { mask |= MJ_YAKU_RIICHI; han += 1; }
     if (ev_ctx->is_tsumo && ev_is_menzen) { mask |= MJ_YAKU_TSUMO; han += 1; }
+    if (ev_ctx->is_tsumo && ev_ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
 
     /* 平和: 門前・全順子・両面待ち (役牌雀頭は字牌なしの本変種では不問) */
     if (ev_is_menzen && all_shuntsu && wait == WAIT_RYANMEN) {
@@ -388,10 +417,13 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (!ev_ctx->is_tsumo && fu == 20) fu = 30;  /* 20符ロンは30符扱い */
     }
 
+    if (!is_yakuman && mask != 0 && ev_ctx->dora_count > 0) han += ev_ctx->dora_count;
+    if (!is_yakuman && han >= 13) { mask |= MJ_YAKU_KAZOE; is_yakuman = 1; }
     if (is_yakuman) han = 13;
     compute_score(han, fu, is_yakuman, ev_ctx->is_dealer, ev_ctx->is_tsumo, &r);
     r.is_win = 1;
     r.yaku_mask = mask;
+    r.dora_count = is_yakuman ? 0 : ev_ctx->dora_count;
 
     if (!ev_found ||
         r.total_points > ev_best.total_points ||
@@ -508,6 +540,7 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     /* 七対子候補 (門前のみ) */
     if (hand->meld_count == 0 && is_chiitoi_form(hand->counts)) {
         unsigned mask = MJ_YAKU_CHIITOI | MJ_YAKU_CHINITSU;
+        int is_yakuman = 0;
         int han = 2 + 6;
         int tanyao = 1;
         MjEvalResult r;
@@ -517,15 +550,18 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
         if (tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
         if (ctx->riichi) { mask |= MJ_YAKU_RIICHI; han += 1; }
         if (ctx->is_tsumo) { mask |= MJ_YAKU_TSUMO; han += 1; }
+        if (ctx->is_tsumo && ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
+        if (!ev_all_green && ctx->dora_count > 0) han += ctx->dora_count;
         if (ev_all_green) { mask |= MJ_YAKU_RYUU; }
         {
-            int is_yakuman = ev_all_green ? 1 : 0;
+            is_yakuman = ev_all_green ? 1 : 0;
             if (!is_yakuman && han >= 13) { mask |= MJ_YAKU_KAZOE; is_yakuman = 1; }
             if (is_yakuman) han = 13;
             compute_score(han, 25, is_yakuman, ctx->is_dealer, ctx->is_tsumo, &r);
         }
         r.is_win = 1;
         r.yaku_mask = mask;
+        r.dora_count = is_yakuman ? 0 : ctx->dora_count;
         ev_best = r;
         ev_found = 1;
     }

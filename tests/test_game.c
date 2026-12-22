@@ -23,14 +23,21 @@ static int checks = 0;
 
 static int tile_conservation(const MjGame *g)
 {
-    int total = mjg_wall_remaining(g);
-    int p, r;
+    /* 生牌 + 王牌 (live_end..dead_pos) + 手牌 + 副露 + 河 = 36 */
+    int total = mjg_wall_remaining(g) + (g->dead_pos - g->live_end + 1);
+    int p, r, m;
     for (p = 0; p < MJG_PLAYERS; p++) {
         for (r = 0; r < MJ_RANKS; r++) total += g->hands[p][r];
         total += g->discard_count[p];
+        for (m = 0; m < g->meld_count[p]; m++)
+            total += (g->melds[p][m].kind == MJ_MELD_CHI ||
+                      g->melds[p][m].kind == MJ_MELD_PON) ? 3 : 4;
     }
     return total == MJ_WALL_TILES;
 }
+
+static int calls_seen = 0;
+static int kan_seen = 0;
 
 static int score_conservation(const MjGame *g)
 {
@@ -59,12 +66,36 @@ static int autoplay(MjGame *g, int *riichi_seen)
             } else if (g->riichi[me]) {
                 if (!mjg_discard(g, g->drawn_tile)) return 0;
             } else {
+                int kan_rank = mjg_cpu_kan_decision(g);
                 int d, sh, uk;
-                if (!mj_best_discard(g->hands[me], 0, &d, &sh, &uk)) return 0;
+                if (kan_rank >= 0) {
+                    kan_seen++;
+                    if (g->hands[me][kan_rank] == 4) {
+                        if (!mjg_do_kan_closed(g, kan_rank)) return 0;
+                    } else {
+                        if (!mjg_do_kan_added(g, kan_rank)) return 0;
+                    }
+                    continue;
+                }
+                if (!mj_best_discard(g->hands[me], g->meld_count[me],
+                                     &d, &sh, &uk)) return 0;
+                if (d == g->forbidden_discard) {
+                    int r;
+                    for (r = 0; r < MJ_RANKS; r++)
+                        if (r != d && g->hands[me][r] > 0) { d = r; break; }
+                }
                 if (!mjg_discard(g, d)) return 0;
             }
         } else if (g->phase == MJG_PHASE_RON_CHECK) {
-            if (!mjg_do_ron(g)) return 0;
+            int chi_start = -1;
+            MjgCallAction act = mjg_cpu_call_decision(g, &chi_start);
+            switch (act) {
+            case MJG_ACT_RON: if (!mjg_do_ron(g)) return 0; break;
+            case MJG_ACT_PON: calls_seen++; if (!mjg_do_pon(g)) return 0; break;
+            case MJG_ACT_CHI: calls_seen++; if (!mjg_do_chi(g, chi_start)) return 0; break;
+            case MJG_ACT_KAN: calls_seen++; kan_seen++; if (!mjg_do_kan_open(g)) return 0; break;
+            default: if (!mjg_decline_call(g)) return 0; break;
+            }
         }
     }
     return tile_conservation(g) && score_conservation(g);
@@ -83,7 +114,7 @@ int main(void)
             int riichi_seen = 0;
             mjg_setup(&g, (MjSuit)suit_i, (int)(seed % 2), seed * 7919u + (unsigned)suit_i);
             CHECK(g.phase == MJG_PHASE_DISCARD);
-            CHECK(mjg_wall_remaining(&g) == MJ_WALL_TILES - 26 - 1);
+            CHECK(mjg_wall_remaining(&g) == MJ_WALL_TILES - 26 - MJG_DEAD_WALL - 1);
             if (!autoplay(&g, &riichi_seen)) {
                 checks++;
                 failures++;
@@ -110,6 +141,8 @@ int main(void)
     CHECK(tsumo > 0);
     CHECK(ron > 0);
     CHECK(riichi_games > 0);
+    printf("calls=%d kan=%d\n", calls_seen, kan_seen);
+    CHECK(calls_seen > 0);
 
     /* 再戦 (点数持ち越し) の確認 */
     {
@@ -157,15 +190,146 @@ int main(void)
                         CHECK(mjg_declare_riichi(&g, &d));
                     } else {
                         int dd, sh, uk;
-                        if (!mj_best_discard(g.hands[me], 0, &dd, &sh, &uk)) break;
+                        if (!mj_best_discard(g.hands[me], g.meld_count[me], &dd, &sh, &uk)) break;
+                        if (dd == g.forbidden_discard) { int r3; for (r3 = 0; r3 < MJ_RANKS; r3++) if (r3 != dd && g.hands[me][r3] > 0) { dd = r3; break; } }
                         if (!mjg_discard(&g, dd)) break;
                     }
                 } else if (g.phase == MJG_PHASE_RON_CHECK) {
-                    mjg_decline_ron(&g);
+                    mjg_decline_call(&g);
                 }
             }
         }
         CHECK(found);   /* ツモ切り制限を実際に試せる局面に到達すること */
+    }
+
+
+    /* --- v1.12 シナリオ: 鳴き・ドラ・フリテン --- */
+    {
+        MjGame g;
+        /* ポン: 相手が5を切り、自分に5が2枚 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 12345u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 13; g.hands[0][0] = 4; g.hands[0][1] = 4;
+        g.hands[0][2] = 4; g.hands[0][4] = 1;      /* 14枚、5を切る */
+        g.hands[1][4] = 2; g.hands[1][0] = 4; g.hands[1][1] = 4;
+        g.hands[1][2] = 3;                          /* 13枚 */
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.phase == MJG_PHASE_RON_CHECK);
+        CHECK(g.call_options & MJG_CALL_PON);
+        CHECK(mjg_do_pon(&g));
+        CHECK(g.meld_count[1] == 1 && g.melds[1][0].kind == MJ_MELD_PON);
+        CHECK(mj_tile_total(g.hands[1]) == 11);
+        CHECK(g.turn == 1 && g.drawn_tile == -1);
+        CHECK(mjg_discard(&g, 4) == 0);             /* 食い替え禁止 */
+        CHECK(mjg_discard(&g, 0));
+    }
+    {
+        MjGame g;
+        /* チー: 相手が5を切り、自分に4・6 */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 999u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][4] = 2;
+        g.hands[1][3] = 1; g.hands[1][5] = 1; g.hands[1][0] = 4;
+        g.hands[1][1] = 4; g.hands[1][2] = 3;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.call_options & MJG_CALL_CHI);
+        CHECK(mjg_do_chi(&g, 3));                   /* 456 */
+        CHECK(g.meld_count[1] == 1 && g.melds[1][0].kind == MJ_MELD_CHI);
+        CHECK(mj_tile_total(g.hands[1]) == 11);
+    }
+    {
+        MjGame g;
+        /* 暗槓: 嶺上ツモとカンドラ表示 */
+        mjg_setup(&g, MJ_SUIT_SOU, 0, 777u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][3] = 2;
+        g.hands[1][5] = 4; g.hands[1][6] = 4; g.hands[1][7] = 4;
+        g.hands[1][8] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        CHECK(g.dora_indicator_count == 1);
+        CHECK(mjg_do_kan_closed(&g, 0));
+        CHECK(g.meld_count[0] == 1);
+        CHECK(g.melds[0][0].kind == MJ_MELD_KAN_CLOSED);
+        CHECK(g.drawn_tile >= 0 && g.drawn_rinshan == 1);
+        CHECK(g.dora_indicator_count == 2);         /* カンドラ */
+        CHECK(mjg_is_menzen(&g, 0));                /* 暗槓は門前 */
+    }
+    {
+        MjGame g;
+        MjEvalResult r;
+        /* ドラ: 表示1萬→ドラ2萬。手に2萬が3枚あればドラ3 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 555u);
+        g.dora_indicators[0] = 0; g.dora_indicator_count = 1;
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 222 333 444 555 66 和了形 (ツモ6) */
+        g.hands[0][1] = 3; g.hands[0][2] = 3; g.hands[0][3] = 3;
+        g.hands[0][4] = 3; g.hands[0][5] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 5;
+        CHECK(mjg_dora_count(&g, 0) == 3);
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK(r.dora_count == 3 || r.is_yakuman);
+        CHECK(r.han >= 6 + 1 + 3);                  /* 清一色+ツモ+ドラ3 */
+    }
+    {
+        MjGame g;
+        /* 捨て牌フリテン: 待ち牌が自分の河にあるとロン不可 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 333u);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 1112223334445 テンパイ (待ち23456) */
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][3] = 3; g.hands[1][4] = 1;
+        g.discards[1][0] = 4; g.discard_count[1] = 1;   /* 河に5 */
+        CHECK(mjg_is_furiten(&g, 1));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][4] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));                  /* 5を切る */
+        CHECK(!(g.call_options & MJG_CALL_RON));    /* ロン不可 */
+    }
+    {
+        MjGame g;
+        /* 同巡フリテン: ロン見逃し後、自分のツモが来るまでロン不可 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 222u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][3] = 3; g.hands[1][4] = 1;       /* テンパイ待ち23456 */
+        g.hands[0][4] = 2; g.hands[0][5] = 4; g.hands[0][6] = 4;
+        g.hands[0][7] = 4;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.call_options & MJG_CALL_RON);
+        /* 見逃してポンした場合を模す: 同巡フリテンが立つ */
+        g.furiten_same_turn[1] = 1;
+        CHECK(mjg_is_furiten(&g, 1));
+        CHECK(mjg_can_ron(&g, NULL) == 0);
+        /* 自分のツモ番が来れば解ける */
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.turn == 1 && g.phase == MJG_PHASE_DISCARD);
+        CHECK(g.furiten_same_turn[1] == 0);
+    }
+    {
+        MjGame g;
+        /* リーチ後フリテン: 見逃したらその局ロン不可 (ツモは可) */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 111u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][3] = 3; g.hands[1][4] = 1;
+        g.riichi[1] = 1;
+        g.hands[0][4] = 2; g.hands[0][5] = 4; g.hands[0][6] = 4;
+        g.hands[0][7] = 4;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(g.call_options & MJG_CALL_RON);
+        CHECK(mjg_decline_call(&g));                /* 見逃し */
+        CHECK(g.furiten_riichi[1] == 1);
+        CHECK(mjg_is_furiten(&g, 1));
+        /* ツモ番が来てもリーチ後フリテンは解けない */
+        CHECK(g.turn == 1);
+        CHECK(mjg_is_furiten(&g, 1));
     }
 
     printf("test_game: %d checks, %d failures\n", checks, failures);

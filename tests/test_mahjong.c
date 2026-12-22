@@ -178,6 +178,42 @@ int main(void)
     check("best discard: shanten after == 0", sh == 0);
     check("best discard: ukeire == 11", uk == 11);
 
+
+    /* ---------- 待ち表示 (v1.12) ---------- */
+    {
+        int w[MJ_RANKS], vis[MJ_RANKS], i;
+        /* 1112223334445 は 23456 の5面待ち (刻子/順子の組み替え) */
+        parse("1112223334445", c);
+        check("waits 1112223334445 == {2,3,4,5,6}",
+              mj_waits(c, 0, w) == 5 && w[1] && w[2] && w[3] && w[4] && w[5]);
+        /* 1234567891233 は 12369 の5面待ち */
+        parse("1234567891233", c);
+        check("waits 1234567891233 == {1,2,3,6,9}",
+              mj_waits(c, 0, w) == 5 && w[0] && w[1] && w[2] && w[5] && w[8]);
+        /* 九蓮13面待ち: 1112345678999 は 1-9 全部 */
+        parse("1112345678999", c);
+        check("waits chuuren 13-wait == 9 kinds", mj_waits(c, 0, w) == 9);
+        /* 七対子テンパイ 1122334455667 は通常形でも 147 待ち */
+        parse("1122334455667", c);
+        check("waits chiitoi == {1,4,7}",
+              mj_waits(c, 0, w) == 3 && w[0] && w[3] && w[6]);
+        /* ノーテン: 待ちなし */
+        parse("2334466778889", c);
+        check("waits noten == 0", mj_waits(c, 0, w) == 0);
+        /* 4枚持ちは待ちにしない: 1111... の 1 は出ない */
+        parse("1111222333444", c);
+        mj_waits(c, 0, w);
+        check("waits excludes 4-held rank", w[0] == 0);
+        /* 残り枚数: 見えている分だけ引く */
+        for (i = 0; i < MJ_RANKS; i++) vis[i] = 0;
+        vis[4] = 1; /* 自分の手牌に5が1枚 */
+        check("remaining 4-1 == 3", mj_remaining_count(vis, 4) == 3);
+        vis[4] = 3; /* 河に2枚追加で見えた */
+        check("remaining 4-3 == 1", mj_remaining_count(vis, 4) == 1);
+        vis[4] = 4;
+        check("remaining 4-4 == 0", mj_remaining_count(vis, 4) == 0);
+    }
+
     printf("\n%d/%d passed\n", g_pass, g_run);
     return (g_pass == g_run) ? 0 : 1;
 }

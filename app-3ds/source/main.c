@@ -236,7 +236,8 @@ static int expand_hand(const int counts[MJ_RANKS], int *out)
 static int player_drawn_separated(const MjGame *g, int n)
 {
     return g->phase == MJG_PHASE_DISCARD && g->turn == 0 &&
-           g->drawn_tile >= 0 && g->drawn_tile < MJ_RANKS && n == 14 &&
+           g->drawn_tile >= 0 && g->drawn_tile < MJ_RANKS &&
+           n == 14 - 3 * g->meld_count[0] &&
            g->hands[0][g->drawn_tile] > 0;
 }
 
@@ -292,6 +293,9 @@ static int g_result_timer = 0;
 static int g_last_phase = -1;
 static int g_last_turn = -1;
 static char g_msg[128] = "";
+static int g_naki_nashi = 0;    /* 鳴きなしトグル */
+static int g_auto_win = 0;      /* 自動和了トグル */
+static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 
 static void set_msg(const char *fmt, ...)
 {
@@ -310,6 +314,7 @@ static unsigned next_seed(void)
 static void start_game(void)
 {
     mjg_setup(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed());
+    g_game.call_enabled[0] = !g_naki_nashi;
     g_ui = UI_GAME;
     g_selected = -1;
     g_cpu_timer = 0;
@@ -326,6 +331,7 @@ static void rematch(void)
     else if (g_game.winner < 0)
         g_dealer = 1 - g_game.dealer;
     mjg_next_round(&g_game, g_dealer, next_seed());
+    g_game.call_enabled[0] = !g_naki_nashi;
     g_ui = UI_GAME;
     g_selected = -1;
     g_cpu_timer = 0;
@@ -339,9 +345,21 @@ static void cpu_act(void)
 {
     MjGame *g = &g_game;
     MjEvalResult r;
-    if (g->phase == MJG_PHASE_RON_CHECK && g->ron_candidate == 1) {
-        mjg_do_ron(g);
-        set_msg("CPU のロン！");
+    if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 1) {
+        int chi_start = -1;
+        MjgCallAction act = mjg_cpu_call_decision(g, &chi_start);
+        switch (act) {
+        case MJG_ACT_RON:
+            mjg_do_ron(g); set_msg("CPU のロン！"); break;
+        case MJG_ACT_PON:
+            mjg_do_pon(g); set_msg("CPU がポン！"); break;
+        case MJG_ACT_CHI:
+            mjg_do_chi(g, chi_start); set_msg("CPU がチー！"); break;
+        case MJG_ACT_KAN:
+            mjg_do_kan_open(g); set_msg("CPU がカン！"); break;
+        default:
+            mjg_decline_call(g); break;
+        }
         return;
     }
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 1) return;
@@ -358,15 +376,37 @@ static void cpu_act(void)
         }
     }
     if (g->riichi[1]) {
-        int d = g->drawn_tile;
-        if (mjg_discard(g, d))
-            set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+        int kan_rank = mjg_cpu_kan_decision(g);
+        if (kan_rank >= 0 && g->hands[1][kan_rank] == 4 &&
+            mjg_do_kan_closed(g, kan_rank)) {
+            set_msg("CPU がカン！");
+            return;
+        }
+        {
+            int d = g->drawn_tile;
+            if (mjg_discard(g, d))
+                set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+        }
         return;
     }
     {
+        int kan_rank = mjg_cpu_kan_decision(g);
         int d, sh, uk;
-        if (mj_best_discard(g->hands[1], 0, &d, &sh, &uk) && mjg_discard(g, d))
-            set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+        if (kan_rank >= 0) {
+            int ok = (g->hands[1][kan_rank] == 4)
+                ? mjg_do_kan_closed(g, kan_rank)
+                : mjg_do_kan_added(g, kan_rank);
+            if (ok) { set_msg("CPU がカン！"); return; }
+        }
+        if (mj_best_discard(g->hands[1], g->meld_count[1], &d, &sh, &uk)) {
+            if (d == g->forbidden_discard) {
+                int rr;
+                for (rr = 0; rr < MJ_RANKS; rr++)
+                    if (rr != d && g->hands[1][rr] > 0) { d = rr; break; }
+            }
+            if (mjg_discard(g, d))
+                set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+        }
     }
 }
 
@@ -405,8 +445,11 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 set_msg("ツモできます！ X かツモボタン");
             else
                 set_msg("あなたの番です。牌を選んで捨ててください");
-        } else if (g->phase == MJG_PHASE_RON_CHECK && g->ron_candidate == 0) {
-            set_msg("ロンできます！ A かロンボタン / B で見逃し");
+        } else if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
+            if (g->call_options & MJG_CALL_RON)
+                set_msg("ロンできます！");
+            else
+                set_msg("鳴けます！ ボタンで選んでください");
         }
     }
 
@@ -417,7 +460,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
 
     /* CPU の手番・CPU のロンは少し間を置いてから */
     if ((g->phase == MJG_PHASE_DISCARD && g->turn == 1) ||
-        (g->phase == MJG_PHASE_RON_CHECK && g->ron_candidate == 1)) {
+        (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 1)) {
         if (++g_cpu_timer > 50) {
             g_cpu_timer = 0;
             cpu_act();
@@ -425,27 +468,44 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         return;
     }
 
-    /* プレイヤーのロン判断 */
-    if (g->phase == MJG_PHASE_RON_CHECK && g->ron_candidate == 0) {
-        if ((down & KEY_A) || (down & KEY_X)) {
+    /* プレイヤーのロン/鳴き判断 */
+    if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
+        /* 自動和了: ロンできるなら即ロン */
+        if (g_auto_win && (g->call_options & MJG_CALL_RON)) {
             mjg_do_ron(g);
-            set_msg("ロン！");
+            set_msg("ロン！ (自動和了)");
             return;
         }
         if (down & KEY_B) {
-            mjg_decline_ron(g);
-            set_msg("見逃した");
+            mjg_decline_call(g);
+            set_msg("見送った");
             return;
         }
         if (touch_down) {
-            if (tx >= 8 && tx < 148 && ty >= 8 && ty < 48) {   /* RON */
-                mjg_do_ron(g);
-                set_msg("ロン！");
-                return;
+            /* ボタン列 (draw_game_bottom と同じ並び) */
+            struct { int opt; const char *label; } btns[8];
+            int nb = 0, i;
+            float bw;
+            if (g->call_options & MJG_CALL_RON) { btns[nb].opt = MJG_CALL_RON; btns[nb++].label = "ロン"; }
+            if (g->call_options & MJG_CALL_PON) { btns[nb].opt = MJG_CALL_PON; btns[nb++].label = "ポン"; }
+            if (g->call_options & MJG_CALL_CHI) {
+                for (i = 0; i < g->chi_count; i++) {
+                    btns[nb].opt = 100 + g->chi_starts[i]; btns[nb++].label = "チー";
+                }
             }
-            if (tx >= 164 && tx < 304 && ty >= 8 && ty < 48) { /* PASS */
-                mjg_decline_ron(g);
-                set_msg("見逃した");
+            if (g->call_options & MJG_CALL_KAN) { btns[nb].opt = MJG_CALL_KAN; btns[nb++].label = "カン"; }
+            btns[nb].opt = 0; btns[nb++].label = "見送る";
+            bw = 304.0f / nb;
+            if (ty >= 8 && ty < 48 && tx >= 8 && tx < 312) {
+                int idx = (int)((tx - 8) / bw);
+                if (idx >= 0 && idx < nb) {
+                    int opt = btns[idx].opt;
+                    if (opt == MJG_CALL_RON) { mjg_do_ron(g); set_msg("ロン！"); }
+                    else if (opt == MJG_CALL_PON) { mjg_do_pon(g); set_msg("ポン！ 捨ててください"); g_selected = -1; }
+                    else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                    else if (opt >= 100) { mjg_do_chi(g, opt - 100); set_msg("チー！ 捨ててください"); g_selected = -1; }
+                    else { mjg_decline_call(g); set_msg("見送った"); }
+                }
                 return;
             }
         }
@@ -455,6 +515,27 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
     /* プレイヤーの捨て牌フェーズ */
     if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int list[14], n = expand_player_hand(g, list);
+        /* 自動和了 */
+        if (g_auto_win && mjg_can_tsumo(g, NULL)) {
+            mjg_do_tsumo(g);
+            set_msg("ツモ！ (自動和了)");
+            return;
+        }
+        /* リーチ後は自動ツモ切り (ツモ和了できる時は止まる) */
+        if (g->riichi[0] && g->drawn_tile >= 0 && !mjg_can_tsumo(g, NULL)) {
+            int kan_opts[MJ_RANKS];
+            if (mjg_kan_options(g, kan_opts) == 0) {
+                if (++g_auto_timer > 40) {
+                    int d = g->drawn_tile;
+                    g_auto_timer = 0;
+                    if (mjg_discard(g, d))
+                        set_msg("ツモ切り: %d%s", d + 1, suit_kanji(g->suit));
+                    return;
+                }
+            }
+        } else {
+            g_auto_timer = 0;
+        }
         if (down & KEY_DLEFT)  { if (g_selected > 0) g_selected--; }
         if (down & KEY_DRIGHT) { if (g_selected < n - 1) g_selected++; }
         if (down & KEY_A) { player_discard_selected(); return; }
@@ -462,6 +543,16 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             mjg_do_tsumo(g);
             set_msg("ツモ！");
             return;
+        }
+        if (down & KEY_L) {
+            int kan_opts[MJ_RANKS];
+            if (mjg_kan_options(g, kan_opts) > 0) {
+                int r = kan_opts[0];
+                int ok = (g->hands[0][r] == 4) ? mjg_do_kan_closed(g, r)
+                                               : mjg_do_kan_added(g, r);
+                if (ok) { set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                return;
+            }
         }
         if ((down & KEY_Y) && mjg_can_riichi(g)) {
             int d = -1;
@@ -487,6 +578,29 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     }
                     return;
                 }
+                if (tx >= 224 && tx < 312) {
+                    int kan_opts[MJ_RANKS];
+                    if (mjg_kan_options(g, kan_opts) > 0) {
+                        int r = kan_opts[0];
+                        int ok = (g->hands[0][r] == 4)
+                            ? mjg_do_kan_closed(g, r)
+                            : mjg_do_kan_added(g, r);
+                        if (ok) { set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                        return;
+                    }
+                }
+            }
+            /* トグル: 鳴きなし / 自動和了 */
+            if (tx >= 8 && tx < 92 && ty >= 84 && ty < 112) {
+                g_naki_nashi = !g_naki_nashi;
+                g->call_enabled[0] = !g_naki_nashi;
+                set_msg(g_naki_nashi ? "鳴きなし ON" : "鳴きなし OFF");
+                return;
+            }
+            if (tx >= 8 && tx < 92 && ty >= 118 && ty < 146) {
+                g_auto_win = !g_auto_win;
+                set_msg(g_auto_win ? "自動和了 ON" : "自動和了 OFF");
+                return;
             }
             /* 手牌タップ: 判定は牌画像の矩形そのもの (余白なし)。
              * 選択牌は浮き上がった位置の矩形で判定する。 */
@@ -581,6 +695,53 @@ static void draw_river(const MjGame *g, int player)
     }
 }
 
+/* 副露を描く。ポンは真ん中横向き、チーは左端横向き (頭が左)、
+ * カンは4枚 (明槓は1枚横向き、暗槓は両端裏向き)。
+ * x,y は左上、w は牌幅。戻り値は消費した幅。 */
+static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
+                       int flip)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    float cx = x;
+    int i, count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
+    int side_idx = (m->kind == MJ_MELD_CHI) ? 0 :
+                   (m->kind == MJ_MELD_PON) ? 1 :
+                   (m->kind == MJ_MELD_KAN_OPEN) ? 1 : -1;
+    for (i = 0; i < count; i++) {
+        int rank = (m->kind == MJ_MELD_CHI) ? m->rank + i : m->rank;
+        int face = 1;
+        if (m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3)) face = 0;
+        if (i == side_idx) {
+            /* 横向き: 幅と高さが入れ替わる。底辺を揃える */
+            draw_tile_tex(cx, y + h - w, w, rank, suit, face,
+                          flip ? -1.5707963f : 1.5707963f, COL_WHITE, 0.0f);
+            cx += h + 1;
+        } else {
+            draw_tile_tex(cx, y, w, rank, suit, face,
+                          flip ? 3.14159265f : 0.0f, COL_WHITE, 0.0f);
+            cx += w + 1;
+        }
+    }
+    return cx - x;
+}
+
+static void draw_melds(const MjGame *g, int player, float right_x, float y,
+                       float w, int flip)
+{
+    int i;
+    float x = right_x;
+    for (i = g->meld_count[player] - 1; i >= 0; i--) {
+        const MjMeld *m = &g->melds[player][i];
+        float mw = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON)
+            ? (2 * w + w * TILE_IMG_H / TILE_IMG_W + 3)
+            : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 4);
+        if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 4;
+        x -= mw;
+        draw_meld(x, y, w, m, g->suit, flip);
+        x -= 6;
+    }
+}
+
 static void draw_game_top(void)
 {
     MjGame *g = &g_game;
@@ -600,6 +761,15 @@ static void draw_game_top(void)
     draw_text(6, 196, 0.5f, COL_WHITE, "東 あなた %d%s", g->scores[0],
               g->riichi[0] ? " [リーチ]" : "");
     draw_text(330, 2, 0.5f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
+
+    /* ドラ表示牌 (左上) */
+    draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
+    for (i = 0; i < g->dora_indicator_count; i++)
+        draw_tile_tex(6 + i * 16, 42, 15, g->dora_indicators[i], g->suit,
+                      1, 0.0f, COL_WHITE, 0.0f);
+
+    /* CPU の副露 (右上) */
+    draw_melds(g, 1, 394, 24, 13, 1);
 
     /* 河 (中央正方形の上下にぴったり沿わせる) */
     draw_river(g, 1);
@@ -637,19 +807,45 @@ static void draw_game_bottom(void)
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
 
-    if (g->phase == MJG_PHASE_RON_CHECK && g->ron_candidate == 0) {
-        draw_button(8, 8, 140, 40, "ロン", 1, COL_BTN_RON);
-        draw_button(164, 8, 140, 40, "見逃す", 1, COL_BTN);
+    if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
+        /* ロン/ポン/チー/カン/見送る (update_game と同じ並び) */
+        struct { const char *label; u32 col; } btns[8];
+        int nb = 0, bi;
+        float bw;
+        char chi_labels[3][32];
+        if (g->call_options & MJG_CALL_RON) { btns[nb].label = "ロン"; btns[nb++].col = COL_BTN_RON; }
+        if (g->call_options & MJG_CALL_PON) { btns[nb].label = "ポン"; btns[nb++].col = COL_BTN; }
+        if (g->call_options & MJG_CALL_CHI) {
+            for (bi = 0; bi < g->chi_count; bi++) {
+                snprintf(chi_labels[bi], sizeof(chi_labels[bi]), "チー%c%c%c",
+                         '1' + g->chi_starts[bi], '2' + g->chi_starts[bi],
+                         '3' + g->chi_starts[bi]);
+                btns[nb].label = chi_labels[bi]; btns[nb++].col = COL_BTN;
+            }
+        }
+        if (g->call_options & MJG_CALL_KAN) { btns[nb].label = "カン"; btns[nb++].col = COL_BTN; }
+        btns[nb].label = "見送る"; btns[nb++].col = COL_BTN;
+        bw = 304.0f / nb;
+        for (bi = 0; bi < nb; bi++)
+            draw_button(8 + bi * bw, 8, bw - 4, 40, btns[bi].label, 1, btns[bi].col);
     } else if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
+        int kan_opts[MJ_RANKS];
         draw_button(8, 8, 100, 40, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
         draw_button(116, 8, 100, 40, "リーチ", mjg_can_riichi(g), COL_BTN);
+        draw_button(224, 8, 88, 40, "カン",
+                    mjg_kan_options(g, kan_opts) > 0, COL_BTN);
     }
+
+    /* トグル: 鳴きなし / 自動和了 */
+    draw_button(8, 84, 84, 28, "鳴きなし", g_naki_nashi, COL_BTN);
+    draw_button(8, 118, 84, 28, "自動和了", g_auto_win, COL_BTN);
 
     /* 自分の状態表示 */
     {
         int total = mj_tile_total(g->hands[0]);
-        int sh = mj_shanten(g->hands[0], 0);
-        if (total == 13 || total == 14) {
+        int sh = mj_shanten(g->hands[0], g->meld_count[0]);
+        if (total == 13 - 3 * g->meld_count[0] ||
+            total == 14 - 3 * g->meld_count[0]) {
             if (sh == -1)
                 draw_text(8, 58, 0.55f, COL_ACCENT, "和了形です");
             else if (sh == 0)
@@ -658,10 +854,14 @@ static void draw_game_bottom(void)
                 draw_text(8, 58, 0.55f, COL_WHITE, "シャンテン: %d", sh);
         }
         if (g->riichi[0])
-            draw_text(200, 58, 0.55f, COL_ACCENT, "リーチ中 (ツモ切り)");
+            draw_text(200, 58, 0.55f, COL_ACCENT, "リーチ中 (自動ツモ切り)");
+        if (mjg_is_furiten(g, 0) && sh == 0)
+            draw_text(200, 84, 0.55f,
+                      C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
     draw_text(8, 160, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
+    draw_melds(g, 0, 314, 168, 15, 0);
 
     /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
     {
@@ -701,6 +901,7 @@ static const char *yaku_name(unsigned bit)
         case MJ_YAKU_CHUUREN:    return "九蓮宝燈";
         case MJ_YAKU_RYUU:       return "緑一色";
         case MJ_YAKU_KAZOE:      return "数え役満";
+        case MJ_YAKU_RINSHAN:    return "嶺上開花";
         default:                 return "";
     }
 }
@@ -731,7 +932,7 @@ static void draw_result_top(void)
         /* 役一覧 (3つずつ改行) */
         {
             char line[128] = "";
-            for (bit = 1; bit <= MJ_YAKU_KAZOE; bit <<= 1) {
+            for (bit = 1; bit <= MJ_YAKU_RINSHAN; bit <<= 1) {
                 const char *nm;
                 if (!(r->yaku_mask & bit)) continue;
                 nm = yaku_name(bit);
@@ -752,6 +953,10 @@ static void draw_result_top(void)
         }
         if (r->is_yakuman)
             draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "役満 %d点", g->win_points);
+        else if (r->dora_count > 0)
+            draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
+                             "%d翻 %d符 %d点 (ドラ%d)",
+                             r->han, r->fu, g->win_points, r->dora_count);
         else
             draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%d翻 %d符 %d点",
                              r->han, r->fu, g->win_points);

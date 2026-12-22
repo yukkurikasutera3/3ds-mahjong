@@ -1,10 +1,9 @@
 /*
- * game.c - 対局進行モジュール 実装
+ * game.c - 対局進行モジュール 実装 (v1.12: 鳴き・ドラ・フリテン)
  */
 #include <string.h>
 #include "game.h"
 
-/* 決定的LCG (sim.c と同じ系列) */
 static unsigned long rng_state;
 static unsigned rng_next(void)
 {
@@ -14,22 +13,92 @@ static unsigned rng_next(void)
 
 int mjg_wall_remaining(const MjGame *g)
 {
-    return MJ_WALL_TILES - g->wall_pos;
+    int n = g->live_end - g->wall_pos;
+    return n < 0 ? 0 : n;
 }
 
-static int eval_counts(const MjGame *g, const int counts[MJ_RANKS], int player,
-                       int win_tile, int is_tsumo, MjEvalResult *out)
+int mjg_dora_rank(int indicator_rank)
+{
+    return (indicator_rank + 1) % MJ_RANKS;
+}
+
+int mjg_is_menzen(const MjGame *g, int player)
+{
+    int i;
+    for (i = 0; i < g->meld_count[player]; i++)
+        if (g->melds[player][i].kind != MJ_MELD_KAN_CLOSED) return 0;
+    return 1;
+}
+
+int mjg_dora_count(const MjGame *g, int player)
+{
+    int total = 0, i, r;
+    for (i = 0; i < g->dora_indicator_count; i++) {
+        r = mjg_dora_rank(g->dora_indicators[i]);
+        total += g->hands[player][r];
+        {
+            int m;
+            for (m = 0; m < g->meld_count[player]; m++) {
+                const MjMeld *meld = &g->melds[player][m];
+                if (meld->kind == MJ_MELD_CHI) {
+                    if (r >= meld->rank && r <= meld->rank + 2) total += 1;
+                } else if (meld->rank == r) {
+                    total += (meld->kind == MJ_MELD_PON) ? 3 : 4;
+                }
+            }
+        }
+    }
+    return total;
+}
+
+static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
+                     int win_tile, int is_tsumo, MjEvalResult *out)
 {
     MjHand h;
     MjEvalContext ctx;
     memset(&h, 0, sizeof(h));
     memcpy(h.counts, counts, sizeof(h.counts));
+    memcpy(h.melds, g->melds[player], sizeof(h.melds));
+    h.meld_count = g->meld_count[player];
+    memset(&ctx, 0, sizeof(ctx));
     ctx.suit = g->suit;
     ctx.win_tile = win_tile;
     ctx.is_tsumo = is_tsumo;
     ctx.is_dealer = (player == g->dealer);
     ctx.riichi = g->riichi[player];
+    /* ドラ枚数: counts が手牌と異なる場合 (ロン牌追加) も数える */
+    {
+        int dc = mjg_dora_count(g, player);
+        if (!is_tsumo && counts[win_tile] > g->hands[player][win_tile]) {
+            int i;
+            for (i = 0; i < g->dora_indicator_count; i++)
+                if (mjg_dora_rank(g->dora_indicators[i]) == win_tile) dc++;
+        }
+        ctx.dora_count = dc;
+    }
+    ctx.rinshan = (is_tsumo && g->turn == player && g->drawn_rinshan);
     return mj_evaluate(&h, &ctx, out) && out->yaku_mask != 0;
+}
+
+/* 捨て牌フリテン: テンパイで、待ち牌が自分の河にある */
+static int discard_furiten(const MjGame *g, int player)
+{
+    int waits[MJ_RANKS];
+    int i;
+    if (mj_tile_total(g->hands[player]) != 13 - 3 * g->meld_count[player])
+        return 0;
+    if (mj_waits(g->hands[player], g->meld_count[player], waits) == 0)
+        return 0;
+    for (i = 0; i < g->discard_count[player]; i++)
+        if (waits[g->discards[player][i]]) return 1;
+    return 0;
+}
+
+int mjg_is_furiten(const MjGame *g, int player)
+{
+    if (g->furiten_riichi[player]) return 1;
+    if (g->furiten_same_turn[player]) return 1;
+    return discard_furiten(g, player);
 }
 
 static void finish_ryuukyoku(MjGame *g)
@@ -41,20 +110,24 @@ static void finish_ryuukyoku(MjGame *g)
     g->win_points = 0;
     g->kyoutaku_gained = 0;
     for (p = 0; p < MJG_PLAYERS; p++)
-        g->tenpai[p] = (mj_shanten(g->hands[p], 0) == 0);
+        g->tenpai[p] = (mj_shanten(g->hands[p], g->meld_count[p]) == 0);
 }
 
-/* 手番の人のツモを開始する。山が尽きていれば流局にする */
+/* 手番の人のツモを開始する。生牌が尽きていれば流局 */
 static void begin_turn(MjGame *g)
 {
     int drawn;
-    if (g->wall_pos >= MJ_WALL_TILES) {
+    if (g->wall_pos >= g->live_end) {
         finish_ryuukyoku(g);
         return;
     }
     drawn = g->wall[g->wall_pos++];
     g->hands[g->turn][drawn]++;
     g->drawn_tile = drawn;
+    g->drawn_rinshan = 0;
+    g->forbidden_discard = -1;
+    /* 自分のツモが来たら同巡フリテンは解ける */
+    g->furiten_same_turn[g->turn] = 0;
     g->phase = MJG_PHASE_DISCARD;
 }
 
@@ -62,6 +135,8 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
 {
     int wall[MJ_WALL_TILES];
     int i, n = 0;
+    int call_enabled0 = g->call_enabled[0];
+    int call_enabled1 = g->call_enabled[1];
 
     g->dealer = dealer;
     g->turn = dealer;
@@ -76,13 +151,25 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     }
     memcpy(g->wall, wall, sizeof(wall));
     memset(g->hands, 0, sizeof(g->hands));
+    memset(g->melds, 0, sizeof(g->melds));
+    g->meld_count[0] = g->meld_count[1] = 0;
     memset(g->discards, 0, sizeof(g->discards));
     g->discard_count[0] = g->discard_count[1] = 0;
     g->riichi[0] = g->riichi[1] = 0;
+    g->furiten_same_turn[0] = g->furiten_same_turn[1] = 0;
+    g->furiten_riichi[0] = g->furiten_riichi[1] = 0;
+    g->call_enabled[0] = call_enabled0;
+    g->call_enabled[1] = call_enabled1;
     g->drawn_tile = -1;
+    g->drawn_rinshan = 0;
     g->last_discard = -1;
     g->last_discarder = -1;
     g->ron_candidate = -1;
+    g->call_candidate = -1;
+    g->call_options = 0;
+    g->chi_count = 0;
+    g->forbidden_discard = -1;
+    g->pending_chankan = 0;
     g->winner = -1;
     g->win_by_tsumo = 0;
     g->win_tile = -1;
@@ -91,6 +178,10 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
+    g->live_end = MJ_WALL_TILES - MJG_DEAD_WALL;
+    g->dead_pos = MJ_WALL_TILES - 1;
+    g->dora_indicators[0] = g->wall[g->live_end];
+    g->dora_indicator_count = 1;
     for (i = 0; i < 13; i++) {
         g->hands[0][g->wall[g->wall_pos++]]++;
         g->hands[1][g->wall[g->wall_pos++]]++;
@@ -105,12 +196,13 @@ void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed)
     g->scores[0] = MJG_START_SCORE;
     g->scores[1] = MJG_START_SCORE;
     g->kyoutaku = 0;
+    g->call_enabled[0] = 1;
+    g->call_enabled[1] = 1;
     start_round(g, dealer, seed);
 }
 
 void mjg_next_round(MjGame *g, int dealer, unsigned seed)
 {
-    /* 点数と供託は保持したまま新しい局を始める */
     start_round(g, dealer, seed);
 }
 
@@ -118,73 +210,118 @@ int mjg_can_tsumo(const MjGame *g, MjEvalResult *out)
 {
     MjEvalResult tmp;
     if (g->phase != MJG_PHASE_DISCARD) return 0;
-    if (!eval_counts(g, g->hands[g->turn], g->turn, g->drawn_tile, 1, &tmp))
+    if (g->drawn_tile < 0) return 0;    /* 鳴き直後はツモ和了不可 */
+    if (!eval_hand(g, g->turn, g->hands[g->turn], g->drawn_tile, 1, &tmp))
         return 0;
+    if (out) *out = tmp;
+    return 1;
+}
+
+/* ロン可能か (役あり・フリテンでない)。phase は問わない内部版 */
+static int ron_possible(const MjGame *g, int player, int tile,
+                        MjEvalResult *out)
+{
+    MjEvalResult tmp;
+    int counts[MJ_RANKS];
+    if (mjg_is_furiten(g, player)) return 0;
+    memcpy(counts, g->hands[player], sizeof(counts));
+    counts[tile]++;
+    if (!eval_hand(g, player, counts, tile, 0, &tmp)) return 0;
     if (out) *out = tmp;
     return 1;
 }
 
 int mjg_can_ron(const MjGame *g, MjEvalResult *out)
 {
-    MjEvalResult tmp;
-    int counts[MJ_RANKS];
     if (g->phase != MJG_PHASE_RON_CHECK) return 0;
-    memcpy(counts, g->hands[g->ron_candidate], sizeof(counts));
-    counts[g->last_discard]++;
-    if (!eval_counts(g, counts, g->ron_candidate, g->last_discard, 0, &tmp))
-        return 0;
-    if (out) *out = tmp;
-    return 1;
+    if (!(g->call_options & MJG_CALL_RON)) return 0;
+    return ron_possible(g, g->call_candidate, g->last_discard, out);
 }
 
 int mjg_can_riichi(const MjGame *g)
 {
-    int r;
+    int r, me = g->turn;
     if (g->phase != MJG_PHASE_DISCARD) return 0;
-    if (g->riichi[g->turn]) return 0;
-    if (g->scores[g->turn] < 1000) return 0;
+    if (g->drawn_tile < 0) return 0;
+    if (g->riichi[me]) return 0;
+    if (!mjg_is_menzen(g, me)) return 0;
+    if (g->scores[me] < 1000) return 0;
     if (mjg_wall_remaining(g) < 1) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS];
-        if (g->hands[g->turn][r] == 0) continue;
-        memcpy(counts, g->hands[g->turn], sizeof(counts));
+        if (g->hands[me][r] == 0) continue;
+        memcpy(counts, g->hands[me], sizeof(counts));
         counts[r]--;
-        if (mj_shanten(counts, 0) == 0) return 1;
+        if (mj_shanten(counts, g->meld_count[me]) == 0) return 1;
     }
     return 0;
 }
 
-/* 捨て牌の実処理。is_riichi_declaration の時はツモ切り制限を適用しない */
+/* 捨て牌に対する相手の選択肢を計算し、あれば RON_CHECK へ */
+static void after_discard(MjGame *g, int discarder, int rank)
+{
+    int opp = 1 - discarder;
+    int options = 0;
+    int i;
+
+    g->chi_count = 0;
+    if (ron_possible(g, opp, rank, NULL)) options |= MJG_CALL_RON;
+    if (!g->riichi[opp] && g->call_enabled[opp] &&
+        g->meld_count[opp] < 4) {
+        if (g->hands[opp][rank] >= 2) options |= MJG_CALL_PON;
+        if (g->hands[opp][rank] >= 3) options |= MJG_CALL_KAN;
+        for (i = rank - 2; i <= rank; i++) {
+            if (i < 0 || i > 6) continue;
+            {
+                int ok = 1, k;
+                for (k = 0; k < 3; k++) {
+                    if (i + k == rank) continue;
+                    if (g->hands[opp][i + k] == 0) ok = 0;
+                }
+                if (ok) {
+                    options |= MJG_CALL_CHI;
+                    g->chi_starts[g->chi_count++] = i;
+                }
+            }
+        }
+    }
+    if (options) {
+        g->call_candidate = opp;
+        g->ron_candidate = opp;
+        g->call_options = options;
+        g->phase = MJG_PHASE_RON_CHECK;
+        return;
+    }
+    g->turn = opp;
+    begin_turn(g);
+}
+
 static int do_discard(MjGame *g, int rank, int is_riichi_declaration)
 {
-    int me = g->turn, opp = 1 - me;
-    MjEvalResult r;
+    int me = g->turn;
 
     if (g->phase != MJG_PHASE_DISCARD) return 0;
     if (rank < 0 || rank >= MJ_RANKS) return 0;
     if (g->hands[me][rank] == 0) return 0;
     if (g->riichi[me] && !is_riichi_declaration && rank != g->drawn_tile)
         return 0;   /* リーチ後はツモ切り固定 */
+    if (rank == g->forbidden_discard) {
+        /* 食い替え禁止。ただし他に切れる牌が無い場合は許可 */
+        int r, other = 0;
+        for (r = 0; r < MJ_RANKS; r++)
+            if (r != rank && g->hands[me][r] > 0) other = 1;
+        if (other) return 0;
+    }
 
     g->hands[me][rank]--;
     g->discards[me][g->discard_count[me]++] = rank;
     g->last_discard = rank;
     g->last_discarder = me;
     g->drawn_tile = -1;
-
-    /* 相手のロン確認 */
-    {
-        int counts[MJ_RANKS];
-        memcpy(counts, g->hands[opp], sizeof(counts));
-        counts[rank]++;
-        if (eval_counts(g, counts, opp, rank, 0, &r)) {
-            g->ron_candidate = opp;
-            g->phase = MJG_PHASE_RON_CHECK;
-            return 1;
-        }
-    }
-    g->turn = opp;
-    begin_turn(g);
+    g->drawn_rinshan = 0;
+    g->forbidden_discard = -1;
+    g->pending_chankan = 0;
+    after_discard(g, me, rank);
     return 1;
 }
 
@@ -197,8 +334,9 @@ int mjg_declare_riichi(MjGame *g, int *out_rank)
 {
     int discard, sh, uk, me = g->turn;
     if (!mjg_can_riichi(g)) return 0;
-    if (!mj_best_discard(g->hands[me], 0, &discard, &sh, &uk)) return 0;
-    if (sh != 0) return 0;  /* 最善手でもテンパイにならない場合は宣言不可 */
+    if (!mj_best_discard(g->hands[me], g->meld_count[me], &discard, &sh, &uk))
+        return 0;
+    if (sh != 0) return 0;
     g->scores[me] -= 1000;
     g->kyoutaku++;
     g->riichi[me] = 1;
@@ -212,15 +350,12 @@ static void apply_win(MjGame *g, int winner, int is_tsumo, int win_tile,
     int loser = 1 - winner;
     int pay;
     if (is_tsumo) {
-        /* 二人打ち: 支払うのは相手1人だけ (core は4人前提の値を返す) */
         pay = (winner == g->dealer) ? r->tsumo_all : r->tsumo_dealer_pay;
-        g->scores[winner] += pay;
-        g->scores[loser] -= pay;
     } else {
         pay = r->ron_points;
-        g->scores[winner] += pay;
-        g->scores[loser] -= pay;
     }
+    g->scores[winner] += pay;
+    g->scores[loser] -= pay;
     g->win_points = pay;
     g->kyoutaku_gained = g->kyoutaku * 1000;
     g->scores[winner] += g->kyoutaku_gained;
@@ -244,15 +379,329 @@ int mjg_do_ron(MjGame *g)
 {
     MjEvalResult r;
     if (!mjg_can_ron(g, &r)) return 0;
-    apply_win(g, g->ron_candidate, 0, g->last_discard, &r);
+    apply_win(g, g->call_candidate, 0, g->last_discard, &r);
+    return 1;
+}
+
+/* 河の末尾 (鳴いた牌) を取り除く */
+static void take_last_discard(MjGame *g)
+{
+    int d = g->last_discarder;
+    if (g->discard_count[d] > 0 &&
+        g->discards[d][g->discard_count[d] - 1] == g->last_discard)
+        g->discard_count[d]--;
+}
+
+/* カン後の嶺上ツモ＋カンドラ表示 */
+static void kan_rinshan(MjGame *g, int player)
+{
+    int tile;
+    if (g->dora_indicator_count < MJG_MAX_DORA_INDICATORS &&
+        g->live_end + g->dora_indicator_count < g->dead_pos) {
+        g->dora_indicators[g->dora_indicator_count] =
+            g->wall[g->live_end + g->dora_indicator_count];
+        g->dora_indicator_count++;
+    }
+    if (g->dead_pos > g->live_end) {
+        tile = g->wall[g->dead_pos--];
+    } else if (g->wall_pos < g->live_end) {
+        tile = g->wall[--g->live_end];
+    } else {
+        finish_ryuukyoku(g);
+        return;
+    }
+    g->hands[player][tile]++;
+    g->turn = player;
+    g->drawn_tile = tile;
+    g->drawn_rinshan = 1;
+    g->forbidden_discard = -1;
+    g->furiten_same_turn[player] = 0;
+    g->phase = MJG_PHASE_DISCARD;
+}
+
+static void add_meld(MjGame *g, int player, MjMeldKind kind, int rank)
+{
+    MjMeld *m = &g->melds[player][g->meld_count[player]++];
+    m->kind = kind;
+    m->rank = rank;
+    m->closed = (kind == MJ_MELD_KAN_CLOSED);
+}
+
+int mjg_do_pon(MjGame *g)
+{
+    int me, rank;
+    if (g->phase != MJG_PHASE_RON_CHECK) return 0;
+    if (!(g->call_options & MJG_CALL_PON)) return 0;
+    me = g->call_candidate;
+    rank = g->last_discard;
+    /* ロンできる牌を鳴いた場合も同巡フリテンになる */
+    if (g->call_options & MJG_CALL_RON) {
+        g->furiten_same_turn[me] = 1;
+        if (g->riichi[me]) g->furiten_riichi[me] = 1;
+    }
+    g->hands[me][rank] -= 2;
+    add_meld(g, me, MJ_MELD_PON, rank);
+    take_last_discard(g);
+    g->turn = me;
+    g->drawn_tile = -1;
+    g->drawn_rinshan = 0;
+    g->forbidden_discard = rank;
+    g->call_options = 0;
+    g->phase = MJG_PHASE_DISCARD;
+    return 1;
+}
+
+int mjg_do_chi(MjGame *g, int start_rank)
+{
+    int me, rank, i, ok = 0;
+    if (g->phase != MJG_PHASE_RON_CHECK) return 0;
+    if (!(g->call_options & MJG_CALL_CHI)) return 0;
+    for (i = 0; i < g->chi_count; i++)
+        if (g->chi_starts[i] == start_rank) ok = 1;
+    if (!ok) return 0;
+    me = g->call_candidate;
+    rank = g->last_discard;
+    if (g->call_options & MJG_CALL_RON) {
+        g->furiten_same_turn[me] = 1;
+        if (g->riichi[me]) g->furiten_riichi[me] = 1;
+    }
+    for (i = 0; i < 3; i++) {
+        if (start_rank + i == rank) continue;
+        g->hands[me][start_rank + i]--;
+    }
+    add_meld(g, me, MJ_MELD_CHI, start_rank);
+    take_last_discard(g);
+    g->turn = me;
+    g->drawn_tile = -1;
+    g->drawn_rinshan = 0;
+    g->forbidden_discard = rank;
+    g->call_options = 0;
+    g->phase = MJG_PHASE_DISCARD;
+    return 1;
+}
+
+int mjg_do_kan_open(MjGame *g)
+{
+    int me, rank;
+    if (g->phase != MJG_PHASE_RON_CHECK) return 0;
+    if (!(g->call_options & MJG_CALL_KAN)) return 0;
+    me = g->call_candidate;
+    rank = g->last_discard;
+    if (g->call_options & MJG_CALL_RON) {
+        g->furiten_same_turn[me] = 1;
+        if (g->riichi[me]) g->furiten_riichi[me] = 1;
+    }
+    g->hands[me][rank] -= 3;
+    add_meld(g, me, MJ_MELD_KAN_OPEN, rank);
+    take_last_discard(g);
+    g->call_options = 0;
+    kan_rinshan(g, me);
+    return 1;
+}
+
+int mjg_decline_call(MjGame *g)
+{
+    int me;
+    if (g->phase != MJG_PHASE_RON_CHECK) return 0;
+    me = g->call_candidate;
+    if (g->call_options & MJG_CALL_RON) {
+        /* ロン見逃し: 同巡フリテン。リーチ後はその局ずっとフリテン */
+        g->furiten_same_turn[me] = 1;
+        if (g->riichi[me]) g->furiten_riichi[me] = 1;
+    }
+    g->call_options = 0;
+    g->call_candidate = -1;
+    g->ron_candidate = -1;
+    if (g->pending_chankan) {
+        /* 槍槓見逃し: 加槓した人の嶺上ツモへ */
+        int kan_player = 1 - me;
+        g->pending_chankan = 0;
+        kan_rinshan(g, kan_player);
+        return 1;
+    }
+    g->turn = me;
+    begin_turn(g);
     return 1;
 }
 
 int mjg_decline_ron(MjGame *g)
 {
-    if (g->phase != MJG_PHASE_RON_CHECK) return 0;
-    g->turn = g->ron_candidate;
-    g->ron_candidate = -1;
-    begin_turn(g);
+    return mjg_decline_call(g);
+}
+
+int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS])
+{
+    int me = g->turn, r, n = 0;
+    if (g->phase != MJG_PHASE_DISCARD) return 0;
+    if (g->drawn_tile < 0) return 0;
+    for (r = 0; r < MJ_RANKS; r++) {
+        int added = 0, i;
+        if (g->hands[me][r] == 4) {
+            /* 暗槓。リーチ中は待ちが変わらない場合のみ */
+            if (g->riichi[me]) {
+                int before[MJ_RANKS], after_counts[MJ_RANKS], after[MJ_RANKS];
+                int wb, wa, same = 1;
+                memcpy(after_counts, g->hands[me], sizeof(after_counts));
+                /* 待ちは13枚形で比較: ツモ牌を除いた形と、カン後の形 */
+                after_counts[g->drawn_tile]--;
+                wb = mj_waits(after_counts, g->meld_count[me], before);
+                memcpy(after_counts, g->hands[me], sizeof(after_counts));
+                after_counts[r] -= 4;
+                wa = mj_waits(after_counts, g->meld_count[me] + 1, after);
+                if (wb != wa) same = 0;
+                for (i = 0; i < MJ_RANKS; i++)
+                    if (before[i] != after[i]) same = 0;
+                if (!same) continue;
+            }
+            out_ranks[n++] = r;
+            continue;
+        }
+        if (g->riichi[me]) continue;
+        for (i = 0; i < g->meld_count[me]; i++)
+            if (g->melds[me][i].kind == MJ_MELD_PON &&
+                g->melds[me][i].rank == r && g->hands[me][r] >= 1)
+                added = 1;
+        if (added) out_ranks[n++] = r;
+    }
+    return n;
+}
+
+int mjg_do_kan_closed(MjGame *g, int rank)
+{
+    int me = g->turn, opts[MJ_RANKS], n, i, ok = 0;
+    n = mjg_kan_options(g, opts);
+    for (i = 0; i < n; i++) if (opts[i] == rank) ok = 1;
+    if (!ok || g->hands[me][rank] != 4) return 0;
+    g->hands[me][rank] -= 4;
+    add_meld(g, me, MJ_MELD_KAN_CLOSED, rank);
+    kan_rinshan(g, me);
     return 1;
+}
+
+int mjg_do_kan_added(MjGame *g, int rank)
+{
+    int me = g->turn, opp, i;
+    if (g->phase != MJG_PHASE_DISCARD || g->drawn_tile < 0) return 0;
+    if (g->riichi[me]) return 0;
+    if (g->hands[me][rank] < 1) return 0;
+    for (i = 0; i < g->meld_count[me]; i++) {
+        if (g->melds[me][i].kind == MJ_MELD_PON &&
+            g->melds[me][i].rank == rank) {
+            g->melds[me][i].kind = MJ_MELD_KAN_OPEN;
+            g->hands[me][rank]--;
+            g->drawn_tile = -1;
+            g->drawn_rinshan = 0;
+            /* 槍槓: 相手がロンできれば判断フェーズへ */
+            opp = 1 - me;
+            g->last_discard = rank;
+            g->last_discarder = me;
+            if (ron_possible(g, opp, rank, NULL)) {
+                g->call_candidate = opp;
+                g->ron_candidate = opp;
+                g->call_options = MJG_CALL_RON;
+                g->pending_chankan = 1;
+                g->phase = MJG_PHASE_RON_CHECK;
+            } else {
+                kan_rinshan(g, me);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 鳴いた後の最善シャンテン (鳴いて1枚切った後) */
+static int shanten_after_call(const MjGame *g, int me, int remove1, int remove2)
+{
+    int counts[MJ_RANKS], r, best = 99;
+    memcpy(counts, g->hands[me], sizeof(counts));
+    if (remove1 >= 0) counts[remove1]--;
+    if (remove2 >= 0) counts[remove2]--;
+    for (r = 0; r < MJ_RANKS; r++) {
+        int sh;
+        if (counts[r] == 0) continue;
+        if (r == g->last_discard) continue;   /* 食い替え不可 */
+        counts[r]--;
+        sh = mj_shanten(counts, g->meld_count[me] + 1);
+        counts[r]++;
+        if (sh < best) best = sh;
+    }
+    return best;
+}
+
+MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
+{
+    int me, cur_sh, best_sh;
+    MjgCallAction best_act = MJG_ACT_PASS;
+    int best_chi = -1, i;
+    if (g->phase != MJG_PHASE_RON_CHECK) return MJG_ACT_PASS;
+    if (g->call_options & MJG_CALL_RON) return MJG_ACT_RON;
+    me = g->call_candidate;
+    cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);
+    best_sh = cur_sh;
+    if (g->call_options & MJG_CALL_KAN) {
+        int counts[MJ_RANKS];
+        memcpy(counts, g->hands[me], sizeof(counts));
+        counts[g->last_discard] -= 3;
+        if (mj_shanten(counts, g->meld_count[me] + 1) <= cur_sh)
+            return MJG_ACT_KAN;
+    }
+    if (g->call_options & MJG_CALL_PON) {
+        int sh = shanten_after_call(g, me, g->last_discard, g->last_discard);
+        if (sh < best_sh) { best_sh = sh; best_act = MJG_ACT_PON; }
+    }
+    if (g->call_options & MJG_CALL_CHI) {
+        for (i = 0; i < g->chi_count; i++) {
+            int s = g->chi_starts[i], a = -1, b = -1, k;
+            for (k = 0; k < 3; k++) {
+                if (s + k == g->last_discard) continue;
+                if (a < 0) a = s + k; else b = s + k;
+            }
+            {
+                int sh = shanten_after_call(g, me, a, b);
+                if (sh < best_sh) {
+                    best_sh = sh; best_act = MJG_ACT_CHI; best_chi = s;
+                }
+            }
+        }
+    }
+    /* テンパイ維持の鳴きもする (門前テンパイを崩さない場合) */
+    if (best_act == MJG_ACT_PASS && cur_sh == 0) {
+        if (g->call_options & MJG_CALL_PON) {
+            if (shanten_after_call(g, me, g->last_discard, g->last_discard) == 0)
+                best_act = MJG_ACT_PON;
+        }
+        if (best_act == MJG_ACT_PASS && (g->call_options & MJG_CALL_CHI)) {
+            for (i = 0; i < g->chi_count; i++) {
+                int s = g->chi_starts[i], a = -1, b = -1, k;
+                for (k = 0; k < 3; k++) {
+                    if (s + k == g->last_discard) continue;
+                    if (a < 0) a = s + k; else b = s + k;
+                }
+                if (shanten_after_call(g, me, a, b) == 0) {
+                    best_act = MJG_ACT_CHI; best_chi = s; break;
+                }
+            }
+        }
+    }
+    if (out_chi_start) *out_chi_start = best_chi;
+    return best_act;
+}
+
+int mjg_cpu_kan_decision(const MjGame *g)
+{
+    int opts[MJ_RANKS], n, i, me = g->turn;
+    int cur_sh;
+    n = mjg_kan_options(g, opts);
+    if (n == 0) return -1;
+    cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);
+    for (i = 0; i < n; i++) {
+        int counts[MJ_RANKS];
+        memcpy(counts, g->hands[me], sizeof(counts));
+        if (counts[opts[i]] == 4) counts[opts[i]] -= 4;
+        else counts[opts[i]] -= 1;
+        if (mj_shanten(counts, g->meld_count[me] + 1) <= cur_sh)
+            return opts[i];
+    }
+    return -1;
 }

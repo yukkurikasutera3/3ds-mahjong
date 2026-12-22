@@ -86,7 +86,8 @@ enum {
     MJ_YAKU_SUUANKOU  = 1u << 12,  /* 四暗刻 (役満) */
     MJ_YAKU_CHUUREN   = 1u << 13,  /* 九蓮宝燈 (役満) */
     MJ_YAKU_RYUU      = 1u << 14,  /* 緑一色 (役満, 索子 2,3,4,6,8 のみ) */
-    MJ_YAKU_KAZOE     = 1u << 15   /* 数え役満 (13翻以上) */
+    MJ_YAKU_KAZOE     = 1u << 15,  /* 数え役満 (13翻以上) */
+    MJ_YAKU_RINSHAN   = 1u << 16   /* 嶺上開花 */
 };
 
 /* 和了評価の文脈 */
@@ -96,6 +97,8 @@ typedef struct {
     int is_tsumo;       /* 1=ツモ, 0=ロン */
     int is_dealer;      /* 1=親, 0=子 */
     int riichi;         /* リーチ宣言済みなら 1 (引数で受ける) */
+    int dora_count;     /* ドラ枚数 (役ではない。役がある時だけ翻に加算) */
+    int rinshan;        /* 嶺上ツモなら 1 */
 } MjEvalContext;
 
 /* 和了評価の結果 */
@@ -105,6 +108,7 @@ typedef struct {
     int han;            /* 翻数 (役満は 13 として返す) */
     int fu;             /* 符 (七対子は 25) */
     int is_yakuman;     /* 役満 (数え含む) なら 1。v0 は単独役満まで (ダブルは数えない) */
+    int dora_count;     /* 翻に含めたドラ枚数 (役満時は 0) */
     /* 点数 */
     int ron_points;         /* ロン時の総点数 (is_tsumo=0 のとき有効) */
     int tsumo_all;          /* 親ツモ時のオール (各自支払い) */
@@ -137,6 +141,22 @@ int mj_shanten_normal(const int counts[MJ_RANKS], int meld_count);
  * 門前部分は (14 - 3*meld_count) 枚であること。
  */
 int mj_is_win(const int counts[MJ_RANKS], int meld_count);
+
+/*
+ * テンパイ時の待ち牌。counts は門前部分 (14-3*meld_count-1 枚)。
+ * out_waits[r] に rank r (0..8) が待ちなら 1、そうでなければ 0 を書く。
+ * 既に4枚持っている牌は待ちにしない。戻り値は待ちの種類数
+ * (0 ならテンパイしていない)。
+ */
+int mj_waits(const int counts[MJ_RANKS], int meld_count,
+             int out_waits[MJ_RANKS]);
+
+/*
+ * 待ち牌の残り枚数。visible は見えている枚数
+ * (自分の手牌＋両者の河＋ドラ表示など)。相手の手牌は見えないので
+ * 含めない。戻り値は 4 - visible[rank] (0未満にはしない)。
+ */
+int mj_remaining_count(const int visible[MJ_RANKS], int rank);
 
 /* 九蓮宝燈形かどうか (門前部分14枚、meld_count==0 前提) */
 int mj_is_chuuren_form(const int counts[MJ_RANKS]);

@@ -57,10 +57,11 @@
 - 2026-12-21 GitHub 公開：本人が public リポジトリ yukkurikasutera3/3ds-mahjong を作成。ソース一式（20ファイル）を main へ push 完了（初回コミット 4a20c3db、プロバイダ生成の初期コミット a476fe31 の上）。自動リリース用 GitHub Actions（.github/workflows/release.yml：main への push で devkitARM ビルド→makerom で CIA 化→Releases 公開→update-channel の version.json 更新。版の正は updater.h の APP_VERSION、タグは v<major>.<minor>）は、Muse GitHub App に Workflows 権限がなく push が 403 で拒否されたため未配置。同一内容を gh-update/workflow-release.yml として push し、本人が Web UI で .github/workflows/release.yml を作成して貼り付ける一度きりの作業が残る。それが入れば v1.1 リリースと version.json 配置まで自動で進む。
 
 ## 未決定
-- 王牌（嶺上・ドラ表示牌）の扱い：山が10枚しかないため、王牌を別に確保すると生牌が減りすぎる。なしにしてドラ表示だけ末尾から取る等の簡略化が候補。
-- ドラ・赤牌の有無。
-- リーチの扱い（供託、裏ドラ）。
+- 王牌・ドラ（2026-12-22 v1.12 実装）：王牌4枚・生牌6枚、カンドラあり、裏ドラ・赤牌なし。
+- リーチ後は自動ツモ切り（2026-12-22 本人確定）。供託・裏ドラは未決定。
 - 流局の条件と罰符／ノーテン扱い、連荘。
 - 対局の長さ（東風／半荘／1局のみ）。
 - 色の決め方（対局ごとに選択画面で選ぶ／設定で固定）。
 - 緑一色と清一色が重なった時の数え方（シングル役満／ダブル役満）。
+
+- アシスト設定（後で追加、2026-12-22 本人）：何を目指すかでおすすめ切り牌の基準が変わる。高打点設定の場合は枚数に関係なく高い手が狙いやすい切りを優先する。

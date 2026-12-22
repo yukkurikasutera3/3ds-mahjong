@@ -2,18 +2,14 @@
  * game.h - 3DS麻雀 対局進行モジュール (C99, 3DS非依存 / portable)
  *
  * 二人打ち・清一色のみ (36枚) の1局の状態遷移を司る。
- * 描画・入力は持たず、3DS側 (app-3ds) とホスト側テストの両方から使う。
+ * v1.12: 鳴き (ポン/チー/カン)、ドラ (王牌4枚・カンドラ)、
+ * フリテン (捨て牌/同巡/リーチ後)、役なしロン不可、リーチ後自動ツモ切り
+ * (自動化自体は UI 側。core はツモ切り制限を維持)。
  *
- * v1 の範囲:
- *   - 配牌13枚x2、ツモ→捨て牌の交互進行、山が尽きたら流局
- *   - ツモ / ロン (相手の捨て牌) の判定と点数移動 (二人打ちの支払い)
- *   - リーチ宣言 (宣言時の捨て牌は最善手を自動選択。リーチ後はツモ切り固定)
- *   - 供託 (リーチ棒) は和了者が回収。流局時は次局へ持ち越し
- *   - 副露 (ポン/チー/カン) は対象外。フリテンも見ない (v1 の割り切り)
- *
- * 点数について: core/mahjong.c の MjEvalResult はツモ支払いが4人前提
- * (親ツモ total = all x 3 等) なので、本モジュールでは二人打ち用に
- * 「相手1人分だけ」の支払いへ直して適用する。ロンは ron_points をそのまま使う。
+ * 王牌: 山の末尾4枚。ドラ表示は王牌先頭から、カンごとに次の表示をめくる
+ * (カンドラ)。嶺上牌は王牌末尾から取り、3回目以降のカンは生牌末尾から
+ * 嶺上を取る (カンドラは増えない)。生牌は 36-26-4=6枚。
+ * 裏ドラ・赤牌なし。
  */
 #ifndef MJ_GAME_H
 #define MJ_GAME_H
@@ -27,88 +23,117 @@ extern "C" {
 #define MJG_PLAYERS 2
 #define MJG_START_SCORE 25000
 #define MJG_MAX_DISCARDS MJ_WALL_TILES
+#define MJG_DEAD_WALL 4
+#define MJG_MAX_DORA_INDICATORS 3
 
 typedef enum {
-    MJG_PHASE_DISCARD = 0,  /* turn の人が14枚を持ち、捨て牌待ち (ツモ/リーチ可) */
-    MJG_PHASE_RON_CHECK,    /* 捨て牌が出て、ron_candidate がロンできる状態 */
+    MJG_PHASE_DISCARD = 0,  /* turn の人が捨て牌待ち (ツモ/リーチ/暗槓可) */
+    MJG_PHASE_RON_CHECK,    /* 捨て牌が出て、call_candidate がロン/鳴き判断中 */
     MJG_PHASE_OVER          /* 和了または流局で終了 */
 } MjgPhase;
 
+/* 鳴き判断の選択肢ビット */
+enum {
+    MJG_CALL_RON  = 1 << 0,
+    MJG_CALL_PON  = 1 << 1,
+    MJG_CALL_CHI  = 1 << 2,
+    MJG_CALL_KAN  = 1 << 3    /* 大明槓 */
+};
+
+/* CPU の鳴き判断結果 */
+typedef enum {
+    MJG_ACT_PASS = 0,
+    MJG_ACT_RON,
+    MJG_ACT_PON,
+    MJG_ACT_CHI,
+    MJG_ACT_KAN
+} MjgCallAction;
+
 typedef struct {
     MjSuit suit;
-    int dealer;                 /* 親 (0/1) */
-    int turn;                   /* 手番 (0/1)。OVER 時は意味なし */
+    int dealer;
+    int turn;
     int wall[MJ_WALL_TILES];
-    int wall_pos;               /* 次にツモる位置 */
+    int wall_pos;               /* 次にツモる位置 (生牌) */
+    int live_end;               /* 生牌の終端 (王牌の先頭)。通常 32 */
+    int dead_pos;               /* 嶺上を取る位置 (末尾から戻る) */
+    int dora_indicators[MJG_MAX_DORA_INDICATORS];
+    int dora_indicator_count;   /* めくれているドラ表示牌の数 */
     int hands[MJG_PLAYERS][MJ_RANKS];
+    MjMeld melds[MJG_PLAYERS][4];
+    int meld_count[MJG_PLAYERS];
     int discards[MJG_PLAYERS][MJG_MAX_DISCARDS];
     int discard_count[MJG_PLAYERS];
-    int drawn_tile;             /* 手番の人が今ツモった牌 (0..8)。無い時は -1 */
-    int last_discard;           /* 直近の捨て牌 (0..8)。無い時は -1 */
-    int last_discarder;         /* 直近の捨て牌を切った人 */
+    int drawn_tile;             /* 手番の人が今ツモった牌。無い時は -1 (鳴き直後) */
+    int drawn_rinshan;          /* drawn_tile が嶺上牌なら 1 */
+    int last_discard;
+    int last_discarder;
     int scores[MJG_PLAYERS];
     int riichi[MJG_PLAYERS];
-    int kyoutaku;               /* 場に出ているリーチ棒の本数 (1本=1000点) */
+    int kyoutaku;
     MjgPhase phase;
-    int ron_candidate;          /* RON_CHECK 中にロンできる人 */
-    /* 終了情報 (phase == OVER) */
-    int winner;                 /* 和了者 (0/1)。流局は -1 */
-    int win_by_tsumo;           /* 1=ツモ, 0=ロン */
-    int win_tile;               /* 和了牌 */
-    MjEvalResult win_result;    /* 和了評価 (winner >= 0 の時) */
-    int win_points;             /* 和了者が点棒で得た点数 (供託分は含まない) */
-    int kyoutaku_gained;        /* 和了者が回収した供託 (点数) */
-    int tenpai[MJG_PLAYERS];    /* 流局時のテンパイか (shanten==0 なら 1) */
+    int ron_candidate;          /* 互換名。鳴き判断中の人 (= call_candidate) */
+    int call_candidate;
+    int call_options;           /* MJG_CALL_* の OR */
+    int chi_starts[3];          /* チー可能な順子の先頭 (0-based) */
+    int chi_count;
+    int call_enabled[MJG_PLAYERS];  /* 0 ならポン/チー/カン不可 (鳴きなし) */
+    int furiten_same_turn[MJG_PLAYERS];
+    int furiten_riichi[MJG_PLAYERS];
+    int forbidden_discard;      /* 鳴き直後の食い替え禁止牌。無ければ -1 */
+    int pending_chankan;        /* 加槓へのロン判断中なら 1 */
+    int winner;
+    int win_by_tsumo;
+    int win_tile;
+    MjEvalResult win_result;
+    int win_points;
+    int kyoutaku_gained;
+    int tenpai[MJG_PLAYERS];
 } MjGame;
 
-/* 山の残り枚数 */
+/* 生牌の残り枚数 (王牌は含まない) */
 int mjg_wall_remaining(const MjGame *g);
 
-/*
- * 対局開始 (点数は MJG_START_SCORE から)。
- * seed は乱数シード (決定的LCG)。dealer は 0/1。
- */
-void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed);
+/* ドラ表示牌 rank からドラ rank */
+int mjg_dora_rank(int indicator_rank);
 
-/*
- * 次局開始 (点数と供託を持ち越す)。dealer と seed を新しく指定する。
- */
+/* player の手牌+副露に含まれるドラ枚数 */
+int mjg_dora_count(const MjGame *g, int player);
+
+/* 門前か (副露なし、または暗槓のみ) */
+int mjg_is_menzen(const MjGame *g, int player);
+
+/* フリテンか (捨て牌フリテン/同巡/リーチ後) */
+int mjg_is_furiten(const MjGame *g, int player);
+
+void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed);
 void mjg_next_round(MjGame *g, int dealer, unsigned seed);
 
-/* 現在の手番の人がツモ和了できるか。できる場合は out に評価を書く */
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
-
-/* RON_CHECK 中、ron_candidate がロンできるか。できる場合は out に評価を書く */
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
-
-/*
- * 現在の手番の人がリーチ宣言できるか。
- * 条件: 未リーチ、1000点以上、切るとテンパイになる牌がある、山が1枚以上残る。
- */
 int mjg_can_riichi(const MjGame *g);
-
-/*
- * リーチ宣言する。捨て牌は mj_best_discard の最善手 (テンパイになる牌) を
- * 自動で切る。1000点を供託に出す。成功で 1、宣言中の捨て牌を out_rank に返す。
- * 宣言後は通常の捨て牌と同じく、相手のロン確認へ進む。
- */
 int mjg_declare_riichi(MjGame *g, int *out_rank);
-
-/*
- * 牌を切る。成功で 1。
- * リーチ後はツモ切り (drawn_tile と同じ牌) しか切れない。
- * 切った後、相手がロンできれば RON_CHECK、できなければ相手の手番になる。
- */
 int mjg_discard(MjGame *g, int rank);
-
-/* ツモ和了を確定し、点数を移動する。成功で 1 */
 int mjg_do_tsumo(MjGame *g);
-
-/* ロンを確定し、点数を移動する (RON_CHECK 中のみ)。成功で 1 */
 int mjg_do_ron(MjGame *g);
 
-/* ロンを見逃し、次の手番へ進める (RON_CHECK 中のみ)。成功で 1 */
-int mjg_decline_ron(MjGame *g);
+/* 鳴き判断 (RON_CHECK 中) */
+int mjg_do_pon(MjGame *g);
+int mjg_do_chi(MjGame *g, int start_rank);
+int mjg_do_kan_open(MjGame *g);          /* 大明槓 */
+int mjg_decline_call(MjGame *g);         /* 見送り (ロン見逃し含む) */
+int mjg_decline_ron(MjGame *g);          /* 互換名 */
+
+/* 自分の捨て牌フェーズでのカン。可能な rank を out_ranks に書き個数を返す */
+int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS]);
+int mjg_do_kan_closed(MjGame *g, int rank);  /* 暗槓 */
+int mjg_do_kan_added(MjGame *g, int rank);   /* 加槓 (槍槓ロン判断あり) */
+
+/* CPU の鳴き判断。CHI の時は *out_chi_start に順子の先頭を返す */
+MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start);
+
+/* CPU が暗槓/加槓すべき rank。無ければ -1 */
+int mjg_cpu_kan_decision(const MjGame *g);
 
 #ifdef __cplusplus
 }
