@@ -330,6 +330,32 @@ int mjg_discard(MjGame *g, int rank)
     return do_discard(g, rank, 0);
 }
 
+int mjg_riichi_discards(const MjGame *g, int out[MJ_RANKS])
+{
+    int r, n = 0, me = g->turn;
+    for (r = 0; r < MJ_RANKS; r++) out[r] = 0;
+    if (!mjg_can_riichi(g)) return 0;
+    for (r = 0; r < MJ_RANKS; r++) {
+        int counts[MJ_RANKS];
+        if (g->hands[me][r] == 0) continue;
+        memcpy(counts, g->hands[me], sizeof(counts));
+        counts[r]--;
+        if (mj_shanten(counts, g->meld_count[me]) == 0) { out[r] = 1; n++; }
+    }
+    return n;
+}
+
+int mjg_declare_riichi_with(MjGame *g, int rank)
+{
+    int ok[MJ_RANKS], me = g->turn;
+    if (rank < 0 || rank >= MJ_RANKS) return 0;
+    if (!mjg_riichi_discards(g, ok) || !ok[rank]) return 0;
+    g->scores[me] -= 1000;
+    g->kyoutaku++;
+    g->riichi[me] = 1;
+    return do_discard(g, rank, 1);
+}
+
 int mjg_declare_riichi(MjGame *g, int *out_rank)
 {
     int discard, sh, uk, me = g->turn;

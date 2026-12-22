@@ -296,6 +296,7 @@ static char g_msg[128] = "";
 static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
+static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 
 static void set_msg(const char *fmt, ...)
 {
@@ -418,6 +419,20 @@ static void player_discard_selected(void)
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
     if (g_selected < 0 || g_selected >= n) return;
     rank = list[g_selected];
+    if (g_riichi_select) {
+        int ok[MJ_RANKS];
+        mjg_riichi_discards(g, ok);
+        if (!ok[rank]) {
+            set_msg("その牌ではリーチできません");
+            return;
+        }
+        if (mjg_declare_riichi_with(g, rank)) {
+            set_msg("リーチ！ %d%s を捨てた", rank + 1, suit_kanji(g->suit));
+            g_riichi_select = 0;
+            g_selected = -1;
+        }
+        return;
+    }
     if (g->riichi[0] && rank != g->drawn_tile) {
         set_msg("リーチ中はツモ切りだけです");
         return;
@@ -425,6 +440,17 @@ static void player_discard_selected(void)
     if (mjg_discard(g, rank)) {
         set_msg("%d%s を捨てた", rank + 1, suit_kanji(g->suit));
         g_selected = -1;
+    }
+}
+
+static void toggle_riichi_select(void)
+{
+    if (g_riichi_select) {
+        g_riichi_select = 0;
+        set_msg("リーチをやめた");
+    } else if (mjg_can_riichi(&g_game)) {
+        g_riichi_select = 1;
+        set_msg("リーチ！ 切る牌を選んでください (もう一度で取消)");
     }
 }
 
@@ -439,6 +465,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         g_cpu_timer = 0;
         if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
             int list[14], n = expand_player_hand(g, list);
+            g_riichi_select = 0;
             /* 分離表示ではツモ牌が末尾。初期選択も右端のツモ牌に合わせる。 */
             g_selected = n > 0 ? n - 1 : -1;
             if (mjg_can_tsumo(g, NULL))
@@ -554,12 +581,10 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 return;
             }
         }
-        if ((down & KEY_Y) && mjg_can_riichi(g)) {
-            int d = -1;
-            if (mjg_declare_riichi(g, &d)) {
-                set_msg("リーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
-                g_selected = -1;
-            }
+        if (down & KEY_Y) { toggle_riichi_select(); return; }
+        if ((down & KEY_B) && g_riichi_select) {
+            g_riichi_select = 0;
+            set_msg("リーチをやめた");
             return;
         }
         if (touch_down) {
@@ -570,12 +595,8 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     set_msg("ツモ！");
                     return;
                 }
-                if (tx >= 116 && tx < 216 && mjg_can_riichi(g)) {
-                    int d = -1;
-                    if (mjg_declare_riichi(g, &d)) {
-                        set_msg("リーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
-                        g_selected = -1;
-                    }
+                if (tx >= 116 && tx < 216) {
+                    toggle_riichi_select();
                     return;
                 }
                 if (tx >= 224 && tx < 312) {
@@ -831,7 +852,8 @@ static void draw_game_bottom(void)
     } else if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int kan_opts[MJ_RANKS];
         draw_button(8, 8, 100, 40, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
-        draw_button(116, 8, 100, 40, "リーチ", mjg_can_riichi(g), COL_BTN);
+        draw_button(116, 8, 100, 40, g_riichi_select ? "リーチ取消" : "リーチ",
+                    g_riichi_select || mjg_can_riichi(g), COL_BTN);
         draw_button(224, 8, 88, 40, "カン",
                     mjg_kan_options(g, kan_opts) > 0, COL_BTN);
     }
@@ -860,6 +882,62 @@ static void draw_game_bottom(void)
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
+    /* リーチ選択中: 選択牌を切った場合の待ち表示 (1回目タップで表示) */
+    if (g_riichi_select && g_selected >= 0 && g_selected < n) {
+        int ok[MJ_RANKS];
+        int rank = list[g_selected];
+        mjg_riichi_discards(g, ok);
+        if (ok[rank]) {
+            int counts[MJ_RANKS], waits[MJ_RANKS], visible[MJ_RANKS];
+            int r, p, i2, x = 108, furiten = 0;
+            memcpy(counts, g->hands[0], sizeof(counts));
+            counts[rank]--;
+            mj_waits(counts, g->meld_count[0], waits);
+            memcpy(visible, g->hands[0], sizeof(visible));
+            for (p = 0; p < 2; p++)
+                for (i2 = 0; i2 < g->discard_count[p]; i2++)
+                    visible[g->discards[p][i2]]++;
+            for (i2 = 0; i2 < g->dora_indicator_count; i2++)
+                visible[g->dora_indicators[i2]]++;
+            for (r = 0; r < MJ_RANKS; r++) {
+                int i3;
+                if (!waits[r]) continue;
+                for (i3 = 0; i3 < g->discard_count[0]; i3++)
+                    if (g->discards[0][i3] == r) furiten = 1;
+            }
+            C2D_DrawRectSolid(100, 52, 0.5f, 212, 100,
+                              C2D_Color32(0x0A, 0x1E, 0x12, 0xF0));
+            draw_text(108, 56, 0.55f, COL_ACCENT, "待ち");
+            if (furiten)
+                draw_text(150, 56, 0.55f,
+                          C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                          "フリテン (ツモのみ)");
+            for (r = 0; r < MJ_RANKS; r++) {
+                MjHand hand;
+                MjEvalContext ctx;
+                MjEvalResult res;
+                if (!waits[r] || x > 290) continue;
+                draw_tile_tex(x, 78, 21, r, g->suit, 1, 0.0f,
+                              C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
+                draw_text(x, 108, 0.45f, COL_WHITE, "残%d",
+                          mj_remaining_count(visible, r));
+                memset(&hand, 0, sizeof(hand));
+                memcpy(hand.counts, counts, sizeof(hand.counts));
+                hand.counts[r]++;
+                hand.meld_count = g->meld_count[0];
+                memset(&ctx, 0, sizeof(ctx));
+                ctx.suit = g->suit;
+                ctx.is_tsumo = 0;
+                ctx.win_tile = r;
+                ctx.is_dealer = g->dealer == 0;
+                if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0)
+                    draw_text(x, 126, 0.4f,
+                              C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF), "役なし");
+                x += 24;
+            }
+        }
+    }
+
     draw_text(8, 160, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
     draw_melds(g, 0, 314, 168, 15, 0);
 
@@ -870,10 +948,17 @@ static void draw_game_bottom(void)
         for (i = 0; i < n; i++) {
             int x = hand_tile_x(i, n, separated);
             int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
-            /* 選択は浮き上がり + tint。牌の周りに枠は描かない */
-            draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
-                          C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
-                          i == g_selected ? 0.35f : 0.0f);
+            /* 選択は浮き上がり + tint。牌の周りに枠は描かない。
+             * リーチ選択中は切れない牌をグレーアウトする */
+            {
+                int ok[MJ_RANKS];
+                int gray = g_riichi_select &&
+                           (!mjg_riichi_discards(g, ok) || !ok[list[i]]);
+                draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
+                              gray ? C2D_Color32(0x40, 0x40, 0x40, 0xFF)
+                                   : C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
+                              gray ? 0.65f : (i == g_selected ? 0.35f : 0.0f));
+            }
             if (i == drawn_idx)
                 draw_text_center(x + HAND_TILE_W / 2.0f, HAND_Y - 16,
                                  0.4f, COL_ACCENT, "ツモ");

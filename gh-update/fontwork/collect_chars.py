@@ -7,7 +7,7 @@ import glob, sys
 chars = set()
 
 # 1) ソース中の全文字 (文字列リテラルもコメントも含め、使われている字は全部拾う)
-for path in glob.glob('/home/hatch/workspace/mahjong-3ds/app-3ds/source/*'):
+for path in glob.glob('/home/hatch/workspace/mahjong-3ds/app-3ds/source/*') + glob.glob('/home/hatch/workspace/mahjong-3ds/core/*'):
     with open(path, encoding='utf-8') as f:
         for ch in f.read():
             if ch not in '\r\n\t':
@@ -45,7 +45,7 @@ mahjong_kanji = (
 for ch in mahjong_kanji:
     chars.add(ch)
 
-chars.discard(' ')
+chars.discard('\u3000')  # 全角スペースは使わない(半角スペースは必須: 除外すると ? に化ける)
 out = ''.join(sorted(chars))
 with open('/home/hatch/workspace/mahjong-3ds/gh-update/fontwork/chars.txt', 'w', encoding='utf-8') as f:
     f.write(out)

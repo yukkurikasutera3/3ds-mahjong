@@ -113,6 +113,10 @@ int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
 int mjg_can_riichi(const MjGame *g);
 int mjg_declare_riichi(MjGame *g, int *out_rank);
+/* リーチ宣言で切れる牌を out[rank]=1 で返す。戻り値は種類数 */
+int mjg_riichi_discards(const MjGame *g, int out[MJ_RANKS]);
+/* 指定牌を切ってリーチ宣言 (切れない牌なら 0) */
+int mjg_declare_riichi_with(MjGame *g, int rank);
 int mjg_discard(MjGame *g, int rank);
 int mjg_do_tsumo(MjGame *g);
 int mjg_do_ron(MjGame *g);
