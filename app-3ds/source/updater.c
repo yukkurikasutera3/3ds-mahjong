@@ -8,27 +8,30 @@
  *      sdmc:/cias/ へ .part としてダウンロードし、サイズと SHA-256 を検証する
  *   4. AM サービス経由でそのままインストールする (FBI 不要)
  *
- * MIDI Player との違い: あちらは libcurl + ワーカースレッドだが、本アプリの
- * ビルド環境 (devkitPro portlibs) には curl が無いため、転送には libctru 標準の
- * httpc を使い、処理は updaterStep() を毎フレーム呼ぶ協調型で少しずつ進める。
- * TLS の証明書検証は MIDI Player と同様に無効化し、改ざん・破損の検出は
- * マニフェストの SHA-256 照合で行う。
+ * 転送は MIDI Player と同じ libcurl + mbedtls + ワーカースレッド方式。
+ * v1.3 までは libctru 標準の httpc を協調型で使っていたが、実機で
+ * 更新確認が「更新情報が取得できません (HTTP 2115098112)」と
+ * あり得ないステータス値で失敗したため、実機実績のある方式へ置換した (v1.4)。
+ * TLS の証明書検証は MIDI Player と同様に無効化し (portlibs に現行の
+ * CA バンドルが無いため)、改ざん・破損の検出はマニフェストの
+ * SHA-256 照合で行う。
  */
 #include "updater.h"
 #include <3ds.h>
+#include <3ds/services/ac.h>
 #include <3ds/services/am.h>
-#include <3ds/services/httpc.h>
-#include <3ds/services/sslc.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <malloc.h>
+#include <curl/curl.h>
 
+#define MAX_REDIRECTS 8
 #define MANIFEST_CAP 16384
 #define IO_CHUNK 32768
-#define MAX_REDIRECTS 8
 
 /* ---------- SHA-256 (MIDI Player の updater.c から流用) ---------- */
 typedef struct { u32 h[8]; u64 bits; u8 buf[64]; u32 used; } Sha256;
@@ -57,36 +60,14 @@ static UpdaterState g_state = UPDATER_IDLE;
 static char g_message[160] = "";
 static char g_remote_version[24] = "-";
 static int g_progress = 0;
-static volatile bool g_cancel = false;
+static volatile bool g_busy = false;
+static volatile bool g_cancel_requested = false;
 
 /* 確認フェーズから適用フェーズへ引き継ぐマニフェスト情報 */
 static char g_dl_url[1024] = "";
 static char g_dl_hash[80] = "";
 static u64 g_dl_size = 0;
 static char g_new_version[24] = "-";
-
-/* 協調型ステップの内部フェーズ */
-enum {
-    PH_NONE = 0,
-    PH_MANIFEST_OPEN, PH_MANIFEST_READ,
-    PH_DL_OPEN, PH_DL_READ, PH_DL_VERIFY,
-    PH_INST_OPEN, PH_INST_WRITE
-};
-static int g_phase = PH_NONE;
-static bool g_httpc_ready = false;
-static httpcContext g_ctx;
-static bool g_ctx_open = false;
-static u32 g_http_status = 0;
-static u32 g_content_total = 0;
-static char g_manifest[MANIFEST_CAP];
-static size_t g_manifest_used = 0;
-static FILE *g_file = NULL;
-static Sha256 g_sha;
-static u64 g_written = 0;
-static u8 g_io[IO_CHUNK];
-static Handle g_cia_handle = 0;
-static bool g_am_ready = false;
-static u64 g_inst_offset = 0;
 
 static void set_message(const char *fmt, ...)
 {
@@ -96,395 +77,561 @@ static void set_message(const char *fmt, ...)
     va_end(ap);
 }
 
-static void httpc_cleanup(void)
+/* ---------- libcurl 転送 (MIDI Player の updater.c を踏襲) ---------- */
+typedef struct {
+    char *data;
+    size_t cap;
+    size_t used;
+    bool overflow;
+} MemorySink;
+
+typedef struct {
+    FILE *file;
+    Sha256 sha;
+    u64 written;
+    u64 expected;
+    bool write_failed;
+} FileSink;
+
+static u32 *g_soc_buffer = NULL;
+
+static size_t memory_write(void *ptr, size_t size, size_t count, void *userdata)
 {
-    if (g_ctx_open) {
-        httpcCloseContext(&g_ctx);
-        g_ctx_open = false;
+    MemorySink *sink = (MemorySink *)userdata;
+    size_t bytes = size * count;
+    if (!bytes) return 0;
+    if (sink->used + bytes >= sink->cap) {
+        sink->overflow = true;
+        return 0;
     }
-    if (g_httpc_ready) {
-        httpcExit();
-        g_httpc_ready = false;
-    }
+    memcpy(sink->data + sink->used, ptr, bytes);
+    sink->used += bytes;
+    sink->data[sink->used] = 0;
+    return bytes;
 }
 
-static bool httpc_begin(void)
+static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
 {
-    if (g_httpc_ready) return true;
-    Result res = httpcInit(0x100000);
-    if (R_FAILED(res)) res = httpcInit(0);
-    if (R_FAILED(res)) {
-        set_message("通信の初期化に失敗しました (%08lX)", (unsigned long)res);
+    FileSink *sink = (FileSink *)userdata;
+    size_t bytes = size * count;
+    if (!bytes) return 0;
+    if (fwrite(ptr, 1, bytes, sink->file) != bytes) {
+        sink->write_failed = true;
+        return 0;
+    }
+    sha_update(&sink->sha, (const u8 *)ptr, bytes);
+    sink->written += bytes;
+    if (sink->expected) {
+        g_progress = (int)((sink->written * 100ULL) / sink->expected);
+        if (g_progress > 100) g_progress = 100;
+    }
+    return bytes;
+}
+
+/* キャンセル判定はメインスレッドが立てるフラグだけを見る
+ * (入力はメイン側が一元管理する。MIDI Player と同じ)。 */
+static int transfer_progress(void *userdata, curl_off_t total, curl_off_t now,
+                             curl_off_t upload_total, curl_off_t upload_now)
+{
+    (void)userdata;
+    (void)upload_total;
+    (void)upload_now;
+    if (g_cancel_requested) return 1;
+    if (total > 0 && now >= 0) {
+        g_progress = (int)((now * 100) / total);
+        if (g_progress > 100) g_progress = 100;
+    }
+    return 0;
+}
+
+static void configure_curl(CURL *curl, const char *url)
+{
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, (long)MAX_REDIRECTS);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "3DS-Mahjong-Updater/" APP_VERSION);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    /* 3DS portlibs には現行の CA バンドルが無いため証明書検証は無効化する
+     * (MIDI Player と同じ。TLS 自体は暗号化される。改ざん・破損の検出は
+     * マニフェストの SHA-256 照合で行う)。 */
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+}
+
+static CURLcode fetch_manifest(char *out, size_t cap, size_t *got, long *status,
+                               bool *overflow)
+{
+    CURL *curl = curl_easy_init();
+    if (!curl) return CURLE_FAILED_INIT;
+    MemorySink sink = { out, cap, 0, false };
+    out[0] = 0;
+    configure_curl(curl, APP_UPDATE_MANIFEST_URL);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, memory_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, transfer_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &sink);
+    CURLcode code = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status);
+    curl_easy_cleanup(curl);
+    *got = sink.used;
+    *overflow = sink.overflow;
+    return code;
+}
+
+/* CIA を .part へダウンロードして検証し、確定名へ rename する。
+ * 戻り値: 0=成功 / 負値=失敗種別 (MIDI Player と同じ割り当て)。
+ *   -20 HTTPステータス異常 / -21 ファイルopen失敗 / -22 curl初期化失敗
+ *   -23 キャンセル / -24 転送・書き込み失敗 / -25 サイズ不一致
+ *   -26 SHA-256不一致 / -27 rename失敗 */
+static int download_cia(const char *url, u64 expected, const char *hash,
+                        CURLcode *curl_error, long *http_status, bool *write_failed)
+{
+    FILE *file = fopen(APP_UPDATE_PART_PATH, "wb");
+    if (!file) return -21;
+
+    FileSink sink;
+    memset(&sink, 0, sizeof(sink));
+    sink.file = file;
+    sink.expected = expected;
+    sha_init(&sink.sha);
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        fclose(file);
+        remove(APP_UPDATE_PART_PATH);
+        *curl_error = CURLE_FAILED_INIT;
+        return -22;
+    }
+
+    configure_curl(curl, url);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, file_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, transfer_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &sink);
+
+    *curl_error = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, http_status);
+    curl_easy_cleanup(curl);
+    fclose(file);
+    *write_failed = sink.write_failed;
+
+    if (g_cancel_requested) {
+        remove(APP_UPDATE_PART_PATH);
+        return -23;
+    }
+    if (*curl_error != CURLE_OK || sink.write_failed) {
+        remove(APP_UPDATE_PART_PATH);
+        return -24;
+    }
+    if (*http_status != 200) {
+        remove(APP_UPDATE_PART_PATH);
+        return -20;
+    }
+
+    u8 digest[32];
+    char actual[65];
+    sha_final(&sink.sha, digest);
+    hex32(digest, actual);
+    if (expected && sink.written != expected) {
+        remove(APP_UPDATE_PART_PATH);
+        return -25;
+    }
+    if (strlen(hash) != 64 || strcasecmp(actual, hash) != 0) {
+        remove(APP_UPDATE_PART_PATH);
+        return -26;
+    }
+    remove(APP_UPDATE_CIA_PATH);
+    if (rename(APP_UPDATE_PART_PATH, APP_UPDATE_CIA_PATH) != 0) {
+        remove(APP_UPDATE_PART_PATH);
+        return -27;
+    }
+    g_progress = 100;
+    return 0;
+}
+
+static bool network_start(Result *soc_result, CURLcode *curl_result)
+{
+    g_soc_buffer = (u32 *)memalign(0x1000, 1024 * 1024);
+    if (!g_soc_buffer) {
+        *soc_result = -1;
         return false;
     }
-    g_httpc_ready = true;
+    *soc_result = socInit(g_soc_buffer, 1024 * 1024);
+    if (R_FAILED(*soc_result)) {
+        free(g_soc_buffer);
+        g_soc_buffer = NULL;
+        return false;
+    }
+    *curl_result = curl_global_init(CURL_GLOBAL_DEFAULT);
+    if (*curl_result != CURLE_OK) {
+        socExit();
+        free(g_soc_buffer);
+        g_soc_buffer = NULL;
+        return false;
+    }
     return true;
 }
 
-/* URL を開いてリダイレクトを追い、最終応答 (200) の読み取り準備をする。
- * 成功で true。g_http_status に最終ステータスが入る。 */
-static bool http_open_follow(const char *url)
+static void network_stop(void)
 {
-    char cur[1024];
-    snprintf(cur, sizeof(cur), "%s", url);
-    for (int redir = 0; redir <= MAX_REDIRECTS; redir++) {
-        Result res = httpcOpenContext(&g_ctx, HTTPC_METHOD_GET, cur, 0);
-        if (R_FAILED(res)) {
-            set_message("接続に失敗しました (%08lX)", (unsigned long)res);
-            return false;
-        }
-        g_ctx_open = true;
-        httpcSetSSLOpt(&g_ctx, SSLCOPT_DisableVerify);
-        httpcAddRequestHeaderField(&g_ctx, "User-Agent", "3DS-Mahjong-Updater/" APP_VERSION);
-        httpcAddRequestHeaderField(&g_ctx, "Accept", "*/*");
-        res = httpcBeginRequest(&g_ctx);
-        if (R_FAILED(res)) {
-            set_message("要求に失敗しました (%08lX)", (unsigned long)res);
-            httpc_cleanup();
-            return false;
-        }
-        u32 status = 0;
-        httpcGetResponseStatusCode(&g_ctx, &status);
-        if (status >= 300 && status < 400) {
-            char loc[1024];
-            loc[0] = 0;
-            httpcGetResponseHeader(&g_ctx, "Location", loc, sizeof(loc));
-            httpcCloseContext(&g_ctx);
-            g_ctx_open = false;
-            if (!loc[0]) {
-                g_http_status = status;
-                set_message("転送先が分かりません (HTTP %lu)", (unsigned long)status);
-                httpc_cleanup();
-                return false;
+    curl_global_cleanup();
+    socExit();
+    free(g_soc_buffer);
+    g_soc_buffer = NULL;
+}
+
+/* ---------- CIAの自動インストール（AMサービス経由） ---------- */
+/* ダウンロード＋検証が済んだCIAをそのまま自力でインストールする（FBI不要）。
+ * 戻り値: 0=成功 / -31 ファイルopen失敗 / -32 amInit失敗 / -33 開始失敗 /
+ *         -34 メモリ不足 / -35 キャンセル / -36 書込失敗 / -37 確定失敗 */
+static Result g_install_result = 0;
+
+static int install_cia(const char *path, u64 total_size)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return -31;
+    g_install_result = amInit();
+    if (R_FAILED(g_install_result)) {
+        fclose(file);
+        return -32;
+    }
+    int ret = 0;
+    g_install_result = 0;
+    Handle ciaHandle = 0;
+    g_install_result = AM_StartCiaInstall(MEDIATYPE_SD, &ciaHandle);
+    if (R_FAILED(g_install_result)) {
+        ret = -33;
+    } else {
+        u8 *buf = (u8 *)malloc(IO_CHUNK);
+        if (!buf) {
+            AM_CancelCIAInstall(ciaHandle);
+            ret = -34;
+        } else {
+            u64 offset = 0;
+            bool failed = false;
+            for (;;) {
+                if (g_cancel_requested) {
+                    failed = true;
+                    break;
+                }
+                size_t n = fread(buf, 1, IO_CHUNK, file);
+                if (n == 0) break;
+                u32 written = 0;
+                g_install_result = FSFILE_Write(ciaHandle, &written, offset, buf,
+                                                (u32)n, FS_WRITE_FLUSH);
+                if (R_FAILED(g_install_result) || written != n) {
+                    failed = true;
+                    break;
+                }
+                offset += written;
+                if (total_size) {
+                    g_progress = (int)((offset * 100ULL) / total_size);
+                    if (g_progress > 100) g_progress = 100;
+                }
             }
-            snprintf(cur, sizeof(cur), "%s", loc);
-            continue;
-        }
-        g_http_status = status;
-        u32 dl = 0, total = 0;
-        httpcGetDownloadSizeState(&g_ctx, &dl, &total);
-        g_content_total = total;
-        return true;
-    }
-    set_message("転送が多すぎます");
-    httpc_cleanup();
-    return false;
-}
-
-/* 1ステップ分の受信。戻り値: 1=データが来た / 0=完了 / -1=エラー。
- * 受信したバイトは g_io に入り、長さは *out_len。 */
-static int http_read_chunk(u32 *out_len)
-{
-    u32 before = 0, after = 0, total = 0;
-    httpcGetDownloadSizeState(&g_ctx, &before, &total);
-    Result res = httpcReceiveData(&g_ctx, g_io, IO_CHUNK);
-    httpcGetDownloadSizeState(&g_ctx, &after, &total);
-    if (total) g_content_total = total;
-    *out_len = (after >= before) ? (after - before) : 0;
-    if (res == (Result)HTTPC_RESULTCODE_DOWNLOADPENDING) return 1;
-    if (R_FAILED(res)) {
-        set_message("受信に失敗しました (%08lX)", (unsigned long)res);
-        return -1;
-    }
-    return 0; /* 完了 (最後のチャンクを含む) */
-}
-
-static void fail_with_message(void)
-{
-    httpc_cleanup();
-    if (g_file) { fclose(g_file); g_file = NULL; }
-    if (g_phase == PH_DL_OPEN || g_phase == PH_DL_READ || g_phase == PH_DL_VERIFY)
-        remove(APP_UPDATE_PART_PATH);
-    g_phase = PH_NONE;
-    g_state = UPDATER_ERROR;
-}
-
-static void do_cancel(void)
-{
-    httpc_cleanup();
-    if (g_file) { fclose(g_file); g_file = NULL; }
-    remove(APP_UPDATE_PART_PATH);
-    if (g_am_ready) {
-        if (g_cia_handle) AM_CancelCIAInstall(g_cia_handle);
-        amExit();
-        g_am_ready = false;
-        g_cia_handle = 0;
-    }
-    g_phase = PH_NONE;
-    g_state = UPDATER_CANCELLED;
-    set_message("キャンセルしました。今の版は無事です");
-}
-
-/* ---------- 確認フェーズ ---------- */
-static void step_check(void)
-{
-    if (g_cancel) { do_cancel(); return; }
-    if (g_phase == PH_MANIFEST_OPEN) {
-        if (!http_open_follow(APP_UPDATE_MANIFEST_URL)) { fail_with_message(); return; }
-        if (g_http_status != 200) {
-            set_message("更新情報が取得できません (HTTP %lu)", (unsigned long)g_http_status);
-            fail_with_message();
-            return;
-        }
-        g_manifest_used = 0;
-        g_manifest[0] = 0;
-        g_phase = PH_MANIFEST_READ;
-        return;
-    }
-    if (g_phase == PH_MANIFEST_READ) {
-        u32 len = 0;
-        int r = http_read_chunk(&len);
-        if (r < 0) { fail_with_message(); return; }
-        if (len > 0) {
-            if (g_manifest_used + len >= MANIFEST_CAP) {
-                set_message("更新情報が大きすぎます");
-                fail_with_message();
-                return;
+            free(buf);
+            if (!failed && ferror(file)) failed = true;
+            if (failed) {
+                AM_CancelCIAInstall(ciaHandle);
+                ret = g_cancel_requested ? -35 : -36;
+            } else {
+                g_install_result = AM_FinishCiaInstall(ciaHandle);
+                if (R_FAILED(g_install_result)) ret = -37;
             }
-            memcpy(g_manifest + g_manifest_used, g_io, len);
-            g_manifest_used += len;
-            g_manifest[g_manifest_used] = 0;
         }
-        if (r == 1) return; /* 継続 */
-        /* 完了: パースして比較 */
-        httpc_cleanup();
-        g_phase = PH_NONE;
-        char version[24], url[1024], hash[80];
-        u64 code = 0, size = 0;
-        bool ok = json_string(g_manifest, "version", version, sizeof(version)) &&
-                  json_u64(g_manifest, "version_code", &code) &&
-                  json_string(g_manifest, "cia_url", url, sizeof(url)) &&
-                  json_u64(g_manifest, "cia_size", &size) &&
-                  json_string(g_manifest, "cia_sha256", hash, sizeof(hash));
-        if (!ok || size == 0 || size > 256ULL * 1024 * 1024) {
-            g_state = UPDATER_ERROR;
-            set_message("更新情報の形式が不正です");
-            return;
-        }
-        snprintf(g_remote_version, sizeof(g_remote_version), "%s", version);
-        if (code <= (u64)APP_VERSION_CODE) {
-            g_state = UPDATER_CURRENT;
-            set_message("最新です (v%s)", APP_VERSION);
-            return;
-        }
-        snprintf(g_dl_url, sizeof(g_dl_url), "%s", url);
-        snprintf(g_dl_hash, sizeof(g_dl_hash), "%s", hash);
-        g_dl_size = size;
-        snprintf(g_new_version, sizeof(g_new_version), "%s", version);
-        g_state = UPDATER_AVAILABLE;
-        set_message("新しい版 v%s があります (%llu KB)",
-                    version, (unsigned long long)(size / 1024ULL));
-        return;
     }
+    amExit();
+    fclose(file);
+    return ret;
 }
 
-/* ---------- 適用フェーズ (ダウンロード→検証→インストール) ---------- */
-static void step_apply(void)
+/* ---------- ワーカースレッド ---------- */
+static void check_worker(void *arg)
 {
-    if (g_cancel && g_phase != PH_INST_WRITE) { do_cancel(); return; }
-    switch (g_phase) {
-    case PH_DL_OPEN: {
-        mkdir("sdmc:/cias", 0777);
-        g_file = fopen(APP_UPDATE_PART_PATH, "wb");
-        if (!g_file) {
-            set_message("SDカードに書けません");
-            fail_with_message();
-            return;
-        }
-        sha_init(&g_sha);
-        g_written = 0;
-        g_progress = 0;
-        if (!http_open_follow(g_dl_url)) { fail_with_message(); return; }
-        if (g_http_status != 200) {
-            set_message("本体が取得できません (HTTP %lu)", (unsigned long)g_http_status);
-            fail_with_message();
-            return;
-        }
-        g_phase = PH_DL_READ;
-        set_message("v%s をダウンロード中... B: キャンセル", g_new_version);
+    (void)arg;
+    g_progress = 0;
+    snprintf(g_remote_version, sizeof(g_remote_version), "-");
+    set_message("更新を確認しています...");
+
+    Result soc_result = 0;
+    CURLcode curl_result = CURLE_OK;
+    if (!network_start(&soc_result, &curl_result)) {
+        g_state = UPDATER_ERROR;
+        if (R_FAILED(soc_result))
+            set_message("通信の初期化に失敗しました (%08lX)", (unsigned long)soc_result);
+        else
+            set_message("通信の初期化に失敗しました (curl %d)", (int)curl_result);
+        g_busy = false;
         return;
     }
-    case PH_DL_READ: {
-        u32 len = 0;
-        int r = http_read_chunk(&len);
-        if (r < 0) { fail_with_message(); return; }
-        if (len > 0) {
-            if (fwrite(g_io, 1, len, g_file) != len) {
-                set_message("SDカードへの書き込みに失敗しました");
-                fail_with_message();
-                return;
+
+    char *json = malloc(MANIFEST_CAP);
+    if (!json) {
+        network_stop();
+        g_state = UPDATER_ERROR;
+        set_message("メモリ不足で更新を確認できません");
+        g_busy = false;
+        return;
+    }
+
+    size_t got = 0;
+    long status = 0;
+    bool overflow = false;
+    curl_result = fetch_manifest(json, MANIFEST_CAP, &got, &status, &overflow);
+    if (g_cancel_requested) {
+        free(json);
+        network_stop();
+        g_state = UPDATER_CANCELLED;
+        set_message("キャンセルしました。今の版は無事です");
+        g_busy = false;
+        return;
+    }
+    if (overflow) {
+        free(json);
+        network_stop();
+        g_state = UPDATER_ERROR;
+        set_message("更新情報が大きすぎます");
+        g_busy = false;
+        return;
+    }
+    if (curl_result != CURLE_OK) {
+        free(json);
+        network_stop();
+        g_state = UPDATER_ERROR;
+        set_message("更新情報が取得できません (curl %d)", (int)curl_result);
+        g_busy = false;
+        return;
+    }
+    if (status != 200) {
+        free(json);
+        network_stop();
+        g_state = UPDATER_ERROR;
+        set_message("更新情報が取得できません (HTTP %ld)", status);
+        g_busy = false;
+        return;
+    }
+
+    char version[24], url[1024], hash[80];
+    u64 code = 0, size = 0;
+    bool ok = json_string(json, "version", version, sizeof(version)) &&
+              json_u64(json, "version_code", &code) &&
+              json_string(json, "cia_url", url, sizeof(url)) &&
+              json_u64(json, "cia_size", &size) &&
+              json_string(json, "cia_sha256", hash, sizeof(hash));
+    free(json);
+    network_stop();
+
+    if (!ok || size == 0 || size > 256ULL * 1024 * 1024) {
+        g_state = UPDATER_ERROR;
+        set_message("更新情報の形式が不正です (%u bytes)", (unsigned)got);
+        g_busy = false;
+        return;
+    }
+
+    snprintf(g_remote_version, sizeof(g_remote_version), "%s", version);
+    if (code <= (u64)APP_VERSION_CODE) {
+        g_state = UPDATER_CURRENT;
+        set_message("最新です (v%s)", APP_VERSION);
+        g_busy = false;
+        return;
+    }
+
+    /* 適用フェーズ用に保持し、ユーザーの了承を待つ */
+    snprintf(g_dl_url, sizeof(g_dl_url), "%s", url);
+    snprintf(g_dl_hash, sizeof(g_dl_hash), "%s", hash);
+    g_dl_size = size;
+    snprintf(g_new_version, sizeof(g_new_version), "%s", version);
+    g_state = UPDATER_AVAILABLE;
+    set_message("新しい版 v%s があります (%llu KB)",
+                version, (unsigned long long)(size / 1024ULL));
+    g_busy = false;
+}
+
+static void apply_worker(void *arg)
+{
+    (void)arg;
+    g_state = UPDATER_DOWNLOADING;
+    g_progress = 0;
+    set_message("v%s をダウンロード中... B: キャンセル", g_new_version);
+
+    Result soc_result = 0;
+    CURLcode curl_result = CURLE_OK;
+    if (!network_start(&soc_result, &curl_result)) {
+        g_state = UPDATER_ERROR;
+        if (R_FAILED(soc_result))
+            set_message("通信の初期化に失敗しました (%08lX)", (unsigned long)soc_result);
+        else
+            set_message("通信の初期化に失敗しました (curl %d)", (int)curl_result);
+        g_busy = false;
+        return;
+    }
+
+    mkdir("sdmc:/cias", 0777);
+    long download_status = 0;
+    bool write_failed = false;
+    int result = download_cia(g_dl_url, g_dl_size, g_dl_hash,
+                              &curl_result, &download_status, &write_failed);
+    network_stop();
+
+    if (result != 0) {
+        if (result == -23) {
+            g_state = UPDATER_CANCELLED;
+            set_message("キャンセルしました。今の版は無事です");
+        } else {
+            g_state = UPDATER_ERROR;
+            switch (result) {
+            case -20:
+                set_message("本体が取得できません (HTTP %ld)", download_status);
+                break;
+            case -21:
+                set_message("SDカードに書けません");
+                break;
+            case -22:
+                set_message("通信の初期化に失敗しました (curl %d)", (int)curl_result);
+                break;
+            case -24:
+                if (write_failed)
+                    set_message("SDカードへの書き込みに失敗しました");
+                else
+                    set_message("本体が取得できません (curl %d)", (int)curl_result);
+                break;
+            case -25:
+                set_message("サイズが一致しません");
+                break;
+            case -26:
+                set_message("検証 (SHA-256) に失敗しました");
+                break;
+            case -27:
+                set_message("ファイルの確定に失敗しました");
+                break;
+            default:
+                set_message("更新に失敗しました (%d)", result);
+                break;
             }
-            sha_update(&g_sha, g_io, len);
-            g_written += len;
-            if (g_dl_size)
-                g_progress = (int)((g_written * 100ULL) / g_dl_size);
         }
-        if (r == 1) return;
-        fclose(g_file);
-        g_file = NULL;
-        httpc_cleanup();
-        g_phase = PH_DL_VERIFY;
+        g_busy = false;
         return;
     }
-    case PH_DL_VERIFY: {
-        u8 digest[32];
-        char actual[65];
-        sha_final(&g_sha, digest);
-        hex32(digest, actual);
-        if (g_written != g_dl_size) {
-            remove(APP_UPDATE_PART_PATH);
-            g_phase = PH_NONE;
+
+    /* ダウンロードできたら自動でインストールまで行う (適用は了承済み) */
+    g_state = UPDATER_INSTALLING;
+    set_message("v%s をインストール中...", g_new_version);
+    g_progress = 0;
+    int install_result = install_cia(APP_UPDATE_CIA_PATH, g_dl_size);
+    if (install_result != 0) {
+        if (install_result == -35) {
+            g_state = UPDATER_CANCELLED;
+            set_message("キャンセルしました。今の版は無事です");
+        } else {
             g_state = UPDATER_ERROR;
-            set_message("サイズが一致しません");
-            return;
-        }
-        if (strlen(g_dl_hash) != 64 || strcasecmp(actual, g_dl_hash) != 0) {
-            remove(APP_UPDATE_PART_PATH);
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("検証 (SHA-256) に失敗しました");
-            return;
-        }
-        remove(APP_UPDATE_CIA_PATH);
-        if (rename(APP_UPDATE_PART_PATH, APP_UPDATE_CIA_PATH) != 0) {
-            remove(APP_UPDATE_PART_PATH);
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("ファイルの確定に失敗しました");
-            return;
-        }
-        /* インストールへ */
-        g_state = UPDATER_INSTALLING;
-        g_phase = PH_INST_OPEN;
-        g_progress = 0;
-        set_message("v%s をインストール中...", g_new_version);
-        return;
-    }
-    case PH_INST_OPEN: {
-        g_file = fopen(APP_UPDATE_CIA_PATH, "rb");
-        if (!g_file) {
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("本体ファイルが開けません");
-            return;
-        }
-        Result res = amInit();
-        if (R_FAILED(res)) {
-            fclose(g_file);
-            g_file = NULL;
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("AM の初期化に失敗しました (%08lX)", (unsigned long)res);
-            return;
-        }
-        g_am_ready = true;
-        res = AM_StartCiaInstall(MEDIATYPE_SD, &g_cia_handle);
-        if (R_FAILED(res)) {
-            amExit();
-            g_am_ready = false;
-            fclose(g_file);
-            g_file = NULL;
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("インストール開始に失敗しました (%08lX)", (unsigned long)res);
-            return;
-        }
-        g_inst_offset = 0;
-        g_phase = PH_INST_WRITE;
-        return;
-    }
-    case PH_INST_WRITE: {
-        if (g_cancel) { do_cancel(); return; }
-        size_t n = fread(g_io, 1, IO_CHUNK, g_file);
-        if (n == 0) {
-            Result res = AM_FinishCiaInstall(g_cia_handle);
-            g_cia_handle = 0;
-            amExit();
-            g_am_ready = false;
-            fclose(g_file);
-            g_file = NULL;
-            remove(APP_UPDATE_CIA_PATH);
-            g_phase = PH_NONE;
-            if (R_FAILED(res)) {
-                g_state = UPDATER_ERROR;
-                set_message("インストールの確定に失敗しました (%08lX)", (unsigned long)res);
-                return;
+            switch (install_result) {
+            case -31:
+                set_message("本体ファイルが開けません");
+                break;
+            case -32:
+                set_message("AM の初期化に失敗しました (%08lX)",
+                            (unsigned long)g_install_result);
+                break;
+            case -33:
+                set_message("インストール開始に失敗しました (%08lX)",
+                            (unsigned long)g_install_result);
+                break;
+            case -34:
+                set_message("メモリ不足でインストールできません");
+                break;
+            case -36:
+                set_message("インストール書き込みに失敗しました (%08lX)",
+                            (unsigned long)g_install_result);
+                break;
+            case -37:
+                set_message("インストールの確定に失敗しました (%08lX)",
+                            (unsigned long)g_install_result);
+                break;
+            default:
+                set_message("インストールに失敗しました (%d)", install_result);
+                break;
             }
-            g_progress = 100;
-            g_state = UPDATER_DONE;
-            set_message("v%s に更新しました。再起動してください", g_new_version);
-            return;
         }
-        u32 written = 0;
-        Result res = FSFILE_Write(g_cia_handle, &written, g_inst_offset, g_io, (u32)n, FS_WRITE_FLUSH);
-        if (R_FAILED(res) || written != n) {
-            AM_CancelCIAInstall(g_cia_handle);
-            g_cia_handle = 0;
-            amExit();
-            g_am_ready = false;
-            fclose(g_file);
-            g_file = NULL;
-            g_phase = PH_NONE;
-            g_state = UPDATER_ERROR;
-            set_message("インストール書き込みに失敗しました (%08lX)", (unsigned long)res);
-            return;
-        }
-        g_inst_offset += written;
-        if (g_dl_size)
-            g_progress = (int)((g_inst_offset * 100ULL) / g_dl_size);
+        g_busy = false;
         return;
     }
-    default:
-        return;
-    }
+    remove(APP_UPDATE_CIA_PATH);
+    g_progress = 100;
+    g_state = UPDATER_DONE;
+    set_message("v%s に更新しました。再起動してください", g_new_version);
+    g_busy = false;
 }
 
 /* ---------- 公開 API ---------- */
+/* Wi-Fi 未接続なら true。判定できない場合は false (通信を試みる)。
+ * ACU_GetStatus: 1 = 未接続、3 = 接続済み (libctru ac.h)。 */
+static bool wifi_not_connected(void)
+{
+    if (R_FAILED(acInit())) return false;
+    u32 status = 0;
+    Result res = ACU_GetStatus(&status);
+    acExit();
+    return R_SUCCEEDED(res) && status == 1;
+}
+
 void updaterStartCheck(void)
 {
-    if (updaterIsBusy()) return;
-    g_cancel = false;
+    if (g_busy) return;
+    g_cancel_requested = false;
     g_progress = 0;
     snprintf(g_remote_version, sizeof(g_remote_version), "-");
-    g_state = UPDATER_CHECKING;
-    set_message("更新を確認しています...");
-    if (!httpc_begin()) {
+    if (wifi_not_connected()) {
         g_state = UPDATER_ERROR;
+        set_message("Wi-Fiに接続されていません");
         return;
     }
-    g_phase = PH_MANIFEST_OPEN;
+    g_state = UPDATER_CHECKING;
+    set_message("更新を確認しています...");
+    g_busy = true;
+    Thread th = threadCreate(check_worker, NULL, 256 * 1024, 0x32, -2, true);
+    if (!th) {
+        g_busy = false;
+        g_state = UPDATER_ERROR;
+        set_message("更新確認を開始できません");
+    }
 }
 
 void updaterStartApply(void)
 {
-    if (updaterIsBusy() || g_state != UPDATER_AVAILABLE) return;
-    g_cancel = false;
+    if (g_busy || g_state != UPDATER_AVAILABLE) return;
+    g_cancel_requested = false;
     g_progress = 0;
     g_state = UPDATER_DOWNLOADING;
     set_message("ダウンロードの準備中...");
-    if (!httpc_begin()) {
+    g_busy = true;
+    Thread th = threadCreate(apply_worker, NULL, 256 * 1024, 0x32, -2, true);
+    if (!th) {
+        g_busy = false;
         g_state = UPDATER_ERROR;
-        return;
+        set_message("ダウンロードを開始できません");
     }
-    g_phase = PH_DL_OPEN;
 }
 
+/* v1.4 でワーカースレッド方式になったため、毎フレームのステップ処理は不要。
+ * main.c 側の呼び出しを残すため互換用に置く。 */
 void updaterStep(void)
 {
-    if (g_state == UPDATER_CHECKING) step_check();
-    else if (g_state == UPDATER_DOWNLOADING || g_state == UPDATER_INSTALLING) step_apply();
 }
 
 void updaterRequestCancel(void)
 {
-    g_cancel = true;
+    g_cancel_requested = true;
 }
 
 void updaterReset(void)
 {
-    if (updaterIsBusy()) return;
-    httpc_cleanup();
-    g_phase = PH_NONE;
+    if (g_busy) return;
     g_state = UPDATER_IDLE;
     g_progress = 0;
     snprintf(g_remote_version, sizeof(g_remote_version), "-");
@@ -493,8 +640,7 @@ void updaterReset(void)
 
 bool updaterIsBusy(void)
 {
-    return g_state == UPDATER_CHECKING || g_state == UPDATER_DOWNLOADING ||
-           g_state == UPDATER_INSTALLING;
+    return g_busy;
 }
 UpdaterState updaterGetState(void) { return g_state; }
 const char* updaterGetMessage(void) { return g_message; }

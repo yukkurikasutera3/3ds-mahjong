@@ -2,8 +2,8 @@
 #include <stdbool.h>
 
 /* アプリの版 (GitHub 自己更新の比較に使う) */
-#define APP_VERSION "1.2.0"
-#define APP_VERSION_CODE 10200
+#define APP_VERSION "1.5.0"
+#define APP_VERSION_CODE 10500
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
@@ -25,9 +25,9 @@ typedef enum {
     UPDATER_ERROR
 } UpdaterState;
 
-/* 非同期 (協調型) API: 確認と適用を分離し、確認後にユーザーの了承を挟む。
- * 実際の通信・インストールは updaterStep() を毎フレーム呼ぶことで
- * 少しずつ進むので、呼び出し側は描画と入力を継続できる。 */
+/* 非同期 API: 確認と適用を分離し、確認後にユーザーの了承を挟む。
+ * 実際の通信・インストールはワーカースレッド (libcurl) が行うので、
+ * 呼び出し側は描画と入力を継続できる。updaterStep() は互換用の空関数。 */
 void updaterStartCheck(void);
 void updaterStartApply(void);
 void updaterStep(void);

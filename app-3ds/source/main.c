@@ -48,7 +48,12 @@
 #define COL_GREEN_TILE C2D_Color32(0x00, 0x96, 0x3C, 0xFF)
 
 /* ---------- レイアウト (下画面 手牌) ---------- */
-#define HAND_TILE_W 21
+/*
+ * ツモ牌は理牌済み13枚の右に、空き1マスを挟んで置く。
+ * 14枚＋空き1マス＝15マスを下画面320pxへ収めるため、牌幅は20px。
+ * (15*20 + 14*1 = 314px、左右余白は各3px)
+ */
+#define HAND_TILE_W 20
 #define HAND_TILE_H 58
 #define HAND_TILE_GAP 1
 #define HAND_Y 166
@@ -65,7 +70,11 @@ static C2D_Font g_font = NULL;
 static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
- * なければ従来の C2D_TextParse でパースする。 */
+ * なければ従来の C2D_TextParse でパースする。
+ * 注意 (v1.3 で修正した真因): C2D_TextParse / C2D_TextFontParse の戻り値は
+ * 成功時に「処理が止まった位置へのポインタ」(通常は末尾の '\0') で、
+ * 失敗時のみ NULL。v1.1〜v1.2 は成功判定を逆に書いていたため、
+ * 全テキストが描画されずに戻っていた (citro2d 1.7.0 の c2d/text.h 参照)。 */
 static const char *text_parse(C2D_Text *t, const char *buf)
 {
     if (g_font) return C2D_TextFontParse(t, g_font, g_textbuf, buf);
@@ -80,7 +89,7 @@ static void draw_text(float x, float y, float scale, u32 color, const char *fmt,
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    if (text_parse(&t, buf) != 0) return;
+    if (text_parse(&t, buf) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
 }
@@ -94,7 +103,7 @@ static void draw_text_center(float cx, float y, float scale, u32 color, const ch
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    if (text_parse(&t, buf) != 0) return;
+    if (text_parse(&t, buf) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     C2D_DrawText(&t, C2D_WithColor, cx - w / 2.0f, y, 0.5f, scale, scale, color);
@@ -171,6 +180,55 @@ static int expand_hand(const int counts[MJ_RANKS], int *out)
     return n;
 }
 
+/*
+ * プレイヤーが今ツモった牌を、理牌済み手牌から分離して表示する局面か。
+ * core ではツモ牌も hands[0] の counts に含まれているため、表示側で
+ * 1枚だけ末尾へ移す。相手のターンやロン確認中は分離しない。
+ */
+static int player_drawn_separated(const MjGame *g, int n)
+{
+    return g->phase == MJG_PHASE_DISCARD && g->turn == 0 &&
+           g->drawn_tile >= 0 && g->drawn_tile < MJ_RANKS && n == 14 &&
+           g->hands[0][g->drawn_tile] > 0;
+}
+
+/*
+ * プレイヤー手牌の表示順を作る。
+ * 分離局面では理牌済み13枚＋ツモ牌1枚（末尾）になり、選択インデックスも
+ * この並びに対応する。それ以外は従来どおり理牌順のみ。
+ */
+static int expand_player_hand(const MjGame *g, int *out)
+{
+    int n = expand_hand(g->hands[0], out);
+    int i;
+
+    if (!player_drawn_separated(g, n)) return n;
+
+    /* 同種牌が複数あっても、ツモ牌として1枚だけ末尾へ移す。 */
+    for (i = n - 1; i >= 0; i--) {
+        if (out[i] == g->drawn_tile) break;
+    }
+    if (i < 0) return n; /* player_drawn_separated の確認済みなので通常到達しない */
+
+    for (; i < n - 1; i++) out[i] = out[i + 1];
+    out[n - 1] = g->drawn_tile;
+    return n;
+}
+
+/*
+ * 手牌 i 枚目の左端x座標。描画とタッチ判定で必ずこの関数を共有する。
+ * 分離局面では末尾のツモ牌だけ空き1マスぶん右へずれるため、
+ * 空きマスや牌間の1pxを触ってもどの牌にも当たらない。
+ */
+static int hand_tile_x(int i, int n, int separated)
+{
+    int slots = n + (separated ? 1 : 0);
+    int total_w = slots * HAND_TILE_W + (slots - 1) * HAND_TILE_GAP;
+    int x0 = (320 - total_w) / 2;
+    int slot = i + ((separated && i == n - 1) ? 1 : 0);
+    return x0 + slot * (HAND_TILE_W + HAND_TILE_GAP);
+}
+
 /* ---------- ゲーム状態 ---------- */
 typedef enum { UI_TITLE = 0, UI_GAME, UI_RESULT, UI_UPDATE } UiState;
 
@@ -198,16 +256,6 @@ static unsigned next_seed(void)
 {
     g_seed_counter = g_seed_counter * 1103515245u + 12345u;
     return (unsigned)time(NULL) ^ g_seed_counter;
-}
-
-/* プレイヤーの手牌表示リストで、ツモ牌 (最後の同種) のインデックスを返す */
-static int drawn_index(const MjGame *g, const int *list, int n)
-{
-    int i;
-    if (g->drawn_tile < 0) return n - 1;
-    for (i = n - 1; i >= 0; i--)
-        if (list[i] == g->drawn_tile) return i;
-    return n - 1;
 }
 
 static void start_game(void)
@@ -276,7 +324,7 @@ static void cpu_act(void)
 static void player_discard_selected(void)
 {
     MjGame *g = &g_game;
-    int list[14], n = expand_hand(g->hands[0], list);
+    int list[14], n = expand_player_hand(g, list);
     int rank;
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
     if (g_selected < 0 || g_selected >= n) return;
@@ -301,8 +349,9 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         g_last_turn = g->turn;
         g_cpu_timer = 0;
         if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
-            int list[14], n = expand_hand(g->hands[0], list);
-            g_selected = drawn_index(g, list, n);
+            int list[14], n = expand_player_hand(g, list);
+            /* 分離表示ではツモ牌が末尾。初期選択も右端のツモ牌に合わせる。 */
+            g_selected = n > 0 ? n - 1 : -1;
             if (mjg_can_tsumo(g, NULL))
                 set_msg("ツモできます！ X かツモボタン");
             else
@@ -356,7 +405,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
 
     /* プレイヤーの捨て牌フェーズ */
     if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
-        int list[14], n = expand_hand(g->hands[0], list);
+        int list[14], n = expand_player_hand(g, list);
         if (down & KEY_DLEFT)  { if (g_selected > 0) g_selected--; }
         if (down & KEY_DRIGHT) { if (g_selected < n - 1) g_selected++; }
         if (down & KEY_A) { player_discard_selected(); return; }
@@ -390,13 +439,12 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     return;
                 }
             }
-            /* 手牌タップ */
+            /* 手牌タップ（描画と同じ hand_tile_x を使い、空きマスは無反応） */
             if (ty >= HAND_Y - 16 && ty < HAND_Y + HAND_TILE_H + 4) {
-                int total_w = n * HAND_TILE_W + (n - 1) * HAND_TILE_GAP;
-                int x0 = (320 - total_w) / 2;
+                int separated = player_drawn_separated(g, n);
                 int i;
                 for (i = 0; i < n; i++) {
-                    int x = x0 + i * (HAND_TILE_W + HAND_TILE_GAP);
+                    int x = hand_tile_x(i, n, separated);
                     if (tx >= x && tx < x + HAND_TILE_W) {
                         if (g_selected == i) player_discard_selected();
                         else g_selected = i;
@@ -495,7 +543,7 @@ static void draw_button(float x, float y, float w, float h, const char *label,
 static void draw_game_bottom(void)
 {
     MjGame *g = &g_game;
-    int list[14], n = expand_hand(g->hands[0], list);
+    int list[14], n = expand_player_hand(g, list);
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
 
@@ -525,14 +573,12 @@ static void draw_game_bottom(void)
 
     draw_text(8, 84, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
 
-    /* 手牌 */
+    /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
     {
-        int total_w = n * HAND_TILE_W + (n - 1) * HAND_TILE_GAP;
-        int x0 = (320 - total_w) / 2;
-        int drawn_idx = (g->turn == 0 && g->phase == MJG_PHASE_DISCARD)
-                             ? drawn_index(g, list, n) : -1;
+        int separated = player_drawn_separated(g, n);
+        int drawn_idx = separated ? n - 1 : -1;
         for (i = 0; i < n; i++) {
-            int x = x0 + i * (HAND_TILE_W + HAND_TILE_GAP);
+            int x = hand_tile_x(i, n, separated);
             int y = HAND_Y - (i == g_selected ? 12 : 0);
             draw_tile(x, y, HAND_TILE_W, HAND_TILE_H, list[i], g->suit, 1,
                       i == g_selected);
