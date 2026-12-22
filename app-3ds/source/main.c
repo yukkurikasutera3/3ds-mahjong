@@ -265,15 +265,16 @@ static int expand_player_hand(const MjGame *g, int *out)
 
 /*
  * 手牌 i 枚目の左端x座標。描画とタッチ判定で必ずこの関数を共有する。
- * 分離局面では末尾のツモ牌だけ空き1マスぶん右へずれるため、
- * 空きマスや牌間の1pxを触ってもどの牌にも当たらない。
+ * 枠は理牌13＋空き1＋ツモ1の15枠固定で、x0は枚数・分離状態に
+ * よらず固定する (中央寄せにするとツモ/捨牌のたびに全体がずれる)。
+ * 理牌は枠0から左詰め、分離局面のツモ牌 (末尾) は枠14。
+ * 空きマスを触ってもどの牌にも当たらない。
  */
+#define HAND_SLOTS 15
 static int hand_tile_x(int i, int n, int separated)
 {
-    int slots = n + (separated ? 1 : 0);
-    int total_w = slots * HAND_TILE_W + (slots - 1) * HAND_TILE_GAP;
-    int x0 = (320 - total_w) / 2;
-    int slot = i + ((separated && i == n - 1) ? 1 : 0);
+    int x0 = (320 - HAND_SLOTS * HAND_TILE_W) / 2;
+    int slot = (separated && i == n - 1) ? HAND_SLOTS - 1 : i;
     return x0 + slot * (HAND_TILE_W + HAND_TILE_GAP);
 }
 
