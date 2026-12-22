@@ -101,6 +101,46 @@ static int autoplay(MjGame *g, int *riichi_seen)
     return tile_conservation(g) && score_conservation(g);
 }
 
+/* --- v1.12.6 精算シナリオ用: 勝者=player0 の和了局面を作る ---
+   yakuman=1: 九蓮宝燈 (11112345678999、和了牌9)
+   yakuman=0: 副露あり清一色5翻=満貫 (ポン999 + 23456788999、和了牌9)
+   is_tsumo=0 のときは和了牌を1枚減らし、相手が9を切る形にする。 */
+static void setup_pay_case(MjGame *g, int dealer, int yakuman, int is_tsumo)
+{
+    mjg_setup(g, MJ_SUIT_MAN, dealer, 6000u + (unsigned)dealer);
+    memset(g->hands, 0, sizeof(g->hands));
+    memset(g->melds, 0, sizeof(g->melds));
+    g->meld_count[0] = g->meld_count[1] = 0;
+    g->discard_count[0] = 1; g->discards[0][0] = 0;  /* 天和/地和回避、待ち9と無関係 */
+    g->discard_count[1] = 1; g->discards[1][0] = 0;
+    g->dora_indicators[0] = 8; g->dora_indicator_count = 1;  /* ドラ1は手に無い */
+    g->red_in_hand[0] = g->red_in_hand[1] = 0;
+    g->red_meld_index[0] = g->red_meld_index[1] = -1;
+    g->kyoutaku = 0;
+    if (yakuman) {
+        g->hands[0][0] = 4;
+        g->hands[0][1] = g->hands[0][2] = g->hands[0][3] = g->hands[0][4] =
+        g->hands[0][5] = g->hands[0][6] = g->hands[0][7] = 1;
+        g->hands[0][8] = 3;
+    } else {
+        g->melds[0][0].kind = MJ_MELD_PON; g->melds[0][0].rank = 8;
+        g->meld_count[0] = 1;
+        g->any_call_made = 1;
+        g->hands[0][1] = g->hands[0][2] = g->hands[0][3] = g->hands[0][4] =
+        g->hands[0][5] = g->hands[0][6] = 1;
+        g->hands[0][7] = 2;
+        g->hands[0][8] = 3;
+    }
+    if (is_tsumo) {
+        g->turn = 0; g->phase = MJG_PHASE_DISCARD; g->drawn_tile = 8;
+    } else {
+        g->hands[0][8]--;                 /* 13枚 (副露ありなら10枚) 待ち9 */
+        g->hands[1][8] = 1; g->hands[1][0] = 4; g->hands[1][1] = 4;
+        g->hands[1][2] = 4; g->hands[1][3] = 1;   /* 14枚、9を切る */
+        g->turn = 1; g->phase = MJG_PHASE_DISCARD; g->drawn_tile = 8;
+    }
+}
+
 int main(void)
 {
     int games = 0, wins = 0, ryuukyoku = 0, tsumo = 0, ron = 0;
@@ -614,6 +654,41 @@ int main(void)
         CHECK((r.yaku_mask & MJ_YAKU_TENHOU) &&
               (r.yaku_mask & MJ_YAKU_SUUANKOU_TANKI));
         CHECK(r.yakuman_count == 3);
+    }
+
+
+    /* --- v1.12.6: 二人打ち精算 (ロン・ツモとも相手が全額) --- */
+    {
+        /* 親/子 x ツモ/ロン x 役満/満貫。勝者は常に player0。
+           役満 親48000/子32000、満貫 親12000/子8000。
+           通常点 (満貫未満) は清一色常時成立のため実局面では発生せず、
+           総点数の計算自体は test_mahjong の mj_total_points で検証。 */
+        static const int expected[2][2] = { { 12000, 48000 },   /* 親: 満貫, 役満 */
+                                            {  8000, 32000 } }; /* 子: 満貫, 役満 */
+        int dealer_case, yakuman, is_tsumo;
+        for (dealer_case = 0; dealer_case < 2; dealer_case++) {
+            for (yakuman = 0; yakuman < 2; yakuman++) {
+                for (is_tsumo = 0; is_tsumo < 2; is_tsumo++) {
+                    MjGame g;
+                    int dealer = dealer_case ? 1 : 0;  /* dealer_case=1 は player0 が子 */
+                    int pay = expected[dealer_case][yakuman];
+                    setup_pay_case(&g, dealer, yakuman, is_tsumo);
+                    if (is_tsumo) {
+                        CHECK(mjg_do_tsumo(&g));
+                    } else {
+                        CHECK(mjg_discard(&g, 8));
+                        CHECK(g.call_options & MJG_CALL_RON);
+                        CHECK(mjg_do_ron(&g));
+                    }
+                    CHECK(g.winner == 0);
+                    CHECK(g.win_by_tsumo == is_tsumo);
+                    CHECK(g.win_points == pay);
+                    CHECK(g.win_result.total_points == pay);
+                    CHECK(g.scores[0] == MJG_START_SCORE + pay);
+                    CHECK(g.scores[1] == MJG_START_SCORE - pay);
+                }
+            }
+        }
     }
 
     printf("test_game: %d checks, %d failures\n", checks, failures);

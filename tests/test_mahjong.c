@@ -180,6 +180,27 @@ int main(void)
     eval_str("12345678912457", MJ_SUIT_MAN, 7, 0, 0, 0, &r);
     check("evaluate: non-win returns 0/is_win 0", r.is_win == 0);
 
+    /* ---------- 二人打ちの総点数 (相手が全額支払う) ---------- */
+    /* 通常: 3翻25符 親ツモ 1600オール -> 総額4800 / 1翻30符 子ツモ 400・700 -> 1100 */
+    check("pay normal: dealer tsumo 3han25fu total 4800",
+          mj_total_points(3, 25, 0, 1, 1) == 4800);
+    check("pay normal: child tsumo 1han30fu total 1100",
+          mj_total_points(1, 30, 0, 0, 1) == 1100);
+    check("pay normal: dealer ron 1han30fu 1500",
+          mj_total_points(1, 30, 0, 1, 0) == 1500);
+    check("pay normal: child ron 1han30fu 1000",
+          mj_total_points(1, 30, 0, 0, 0) == 1000);
+    /* 満貫: 親12000 / 子8000 (ロン・ツモ共通) */
+    check("pay mangan: dealer tsumo 12000", mj_total_points(5, 30, 0, 1, 1) == 12000);
+    check("pay mangan: child tsumo 8000", mj_total_points(5, 30, 0, 0, 1) == 8000);
+    check("pay mangan: dealer ron 12000", mj_total_points(5, 30, 0, 1, 0) == 12000);
+    check("pay mangan: child ron 8000", mj_total_points(5, 30, 0, 0, 0) == 8000);
+    /* 役満: 親48000 / 子32000 (ロン・ツモ共通) */
+    check("pay yakuman: dealer tsumo 48000", mj_total_points(13, 30, 1, 1, 1) == 48000);
+    check("pay yakuman: child tsumo 32000", mj_total_points(13, 30, 1, 0, 1) == 32000);
+    check("pay yakuman: dealer ron 48000", mj_total_points(13, 30, 1, 1, 0) == 48000);
+    check("pay yakuman: child ron 32000", mj_total_points(13, 30, 1, 0, 0) == 32000);
+
     /* ---------- 捨て牌選択 ---------- */
     /* 12345678912339: どの牌を切ってもテンパイになるが、9切りが受け入れ最大。
        (和了判定だけを使う独立計算で全切り候補を検証済み:

@@ -281,6 +281,14 @@ static void compute_score(int han, int fu, int yakuman_count,
     }
 }
 
+int mj_total_points(int han, int fu, int yakuman_count,
+                    int is_dealer, int is_tsumo)
+{
+    MjEvalResult r = { 0 };
+    compute_score(han, fu, yakuman_count, is_dealer, is_tsumo, &r);
+    return r.total_points;
+}
+
 /* ------------------------------------------------------------------ */
 /* 和了評価                                                            */
 /* ------------------------------------------------------------------ */

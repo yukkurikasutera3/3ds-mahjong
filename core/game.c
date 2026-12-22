@@ -499,12 +499,10 @@ static void apply_win(MjGame *g, int winner, int is_tsumo, int win_tile,
                       const MjEvalResult *r)
 {
     int loser = 1 - winner;
-    int pay;
-    if (is_tsumo) {
-        pay = (winner == g->dealer) ? r->tsumo_all : r->tsumo_dealer_pay;
-    } else {
-        pay = r->ron_points;
-    }
+    /* 二人打ち: ロン・ツモとも相手が総点数 (total_points) を全額支払う。
+       ツモの各自支払い (tsumo_all 等) は四人打ちの内訳なので使わない。
+       例: 役満は親48000/子32000、親満貫ツモは4000オールではなく12000。 */
+    int pay = r->total_points;
     g->scores[winner] += pay;
     g->scores[loser] -= pay;
     g->win_points = pay;

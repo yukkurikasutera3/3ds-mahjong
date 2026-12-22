@@ -136,10 +136,11 @@ typedef struct {
     int aka_count;      /* 翻に含めた赤ドラ枚数 (役満時は 0) */
     /* 点数 */
     int ron_points;         /* ロン時の総点数 (is_tsumo=0 のとき有効) */
-    int tsumo_all;          /* 親ツモ時のオール (各自支払い) */
-    int tsumo_dealer_pay;   /* 子ツモ時: 親の支払い */
-    int tsumo_child_pay;    /* 子ツモ時: 子の支払い (親ツモ時は tsumo_all を使う) */
-    int total_points;       /* この和了で得る総点数 (ロン/ツモ共通) */
+    int tsumo_all;          /* 親ツモ時のオール (四人打ちの各自支払い内訳) */
+    int tsumo_dealer_pay;   /* 子ツモ時: 親の支払い (同上) */
+    int tsumo_child_pay;    /* 子ツモ時: 子の支払い (同上) */
+    int total_points;       /* この和了で得る総点数 (ロン/ツモ共通)。
+                               二人打ちでは相手がこれを全額支払う */
 } MjEvalResult;
 
 /* counts[] の合計枚数 */
@@ -196,6 +197,15 @@ int mj_is_all_green(const int counts[MJ_RANKS]);
  * 戻り値: 和了形なら 1、そうでなければ 0 (result はゼロ初期化される)。
  */
 int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *result);
+
+/*
+ * 翻・符から総点数を返す。二人打ちでは相手がこの総額を全額支払う
+ * (ロン・ツモ共通。例: 役満 親48000/子32000、親3翻25符ツモは
+ * 1600オールではなく4800、子1翻30符ツモは400・700ではなく1100)。
+ * yakuman_count > 0 なら役満として数える (han/fu は無視)。
+ */
+int mj_total_points(int han, int fu, int yakuman_count,
+                    int is_dealer, int is_tsumo);
 
 /*
  * 捨て牌選択ヘルパ (CPU用)。
