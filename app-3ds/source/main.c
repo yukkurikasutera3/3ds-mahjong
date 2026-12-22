@@ -458,7 +458,9 @@ static void cpu_act(void)
     if (mjg_can_riichi(g)) {
         int d = -1;
         if (mjg_declare_riichi(g, &d)) {
-            set_msg("CPU がリーチ！ %d%s を捨てた", d + 1, suit_kanji(g->suit));
+            set_msg(g->double_riichi[1] ? "CPU がダブルリーチ！ %d%s を捨てた"
+                                    : "CPU がリーチ！ %d%s を捨てた",
+                    d + 1, suit_kanji(g->suit));
             return;
         }
     }
@@ -513,7 +515,9 @@ static void player_discard_selected(void)
             return;
         }
         if (mjg_declare_riichi_with(g, rank)) {
-            set_msg("リーチ！ %d%s を捨てた", rank + 1, suit_kanji(g->suit));
+            set_msg(g->double_riichi[0] ? "ダブルリーチ！ %d%s を捨てた"
+                                    : "リーチ！ %d%s を捨てた",
+                    rank + 1, suit_kanji(g->suit));
             g_riichi_select = 0;
             g_selected = -1;
         }
@@ -1170,6 +1174,7 @@ static const char *yaku_name(unsigned bit)
 {
     switch (bit) {
         case MJ_YAKU_RIICHI:     return "リーチ";
+        case MJ_YAKU_DOUBLE_RIICHI: return "ダブルリーチ";
         case MJ_YAKU_TSUMO:      return "ツモ";
         case MJ_YAKU_PINFU:      return "平和";
         case MJ_YAKU_TANYAO:     return "断ヤオ";
@@ -1216,7 +1221,7 @@ static void draw_result_top(void)
         /* 役一覧 (3つずつ改行) */
         {
             char line[128] = "";
-            for (bit = 1; bit <= MJ_YAKU_RINSHAN; bit <<= 1) {
+            for (bit = 1; bit <= MJ_YAKU_DOUBLE_RIICHI; bit <<= 1) {
                 const char *nm;
                 if (!(r->yaku_mask & bit)) continue;
                 nm = yaku_name(bit);

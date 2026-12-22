@@ -366,7 +366,10 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     for (i = 0; i < MJ_RANKS; i++) dup_pairs += shuntsu_count_by_rank[i] / 2;
 
     /* ---- 役 ---- */
-    if (ev_ctx->riichi && ev_is_menzen) { mask |= MJ_YAKU_RIICHI; han += 1; }
+    if (ev_ctx->riichi && ev_is_menzen) {
+        if (ev_ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
+        else { mask |= MJ_YAKU_RIICHI; han += 1; }
+    }
     if (ev_ctx->is_tsumo && ev_is_menzen) { mask |= MJ_YAKU_TSUMO; han += 1; }
     if (ev_ctx->is_tsumo && ev_ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
 
@@ -548,7 +551,10 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
             if (hand->counts[i] > 0 && (i == 0 || i == 8)) tanyao = 0;
         }
         if (tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
-        if (ctx->riichi) { mask |= MJ_YAKU_RIICHI; han += 1; }
+        if (ctx->riichi) {
+            if (ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
+            else { mask |= MJ_YAKU_RIICHI; han += 1; }
+        }
         if (ctx->is_tsumo) { mask |= MJ_YAKU_TSUMO; han += 1; }
         if (ctx->is_tsumo && ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
         if (!ev_all_green && ctx->dora_count > 0) han += ctx->dora_count;

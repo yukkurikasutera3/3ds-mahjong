@@ -70,6 +70,8 @@ typedef struct {
     int last_discarder;
     int scores[MJG_PLAYERS];
     int riichi[MJG_PLAYERS];
+    int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
+    int any_call_made;              /* 鳴き (カン含む) が一度でもあれば 1 */
     int kyoutaku;
     MjgPhase phase;
     int ron_candidate;          /* 互換名。鳴き判断中の人 (= call_candidate) */

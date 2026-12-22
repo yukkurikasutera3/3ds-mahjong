@@ -332,6 +332,85 @@ int main(void)
         CHECK(mjg_is_furiten(&g, 1));
     }
 
+
+    /* --- ダブルリーチ --- */
+    {
+        MjGame g;
+        MjEvalResult r;
+        /* 成立: 親が第一打でリーチ宣言 → ロン和了で2翻・排他表示 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 4242u);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 1231234567899 (単騎9待ち) + 1 を切って宣言 */
+        g.hands[0][0] = 3; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 2;
+        g.hands[1][5] = 1; g.hands[1][6] = 4;
+        g.hands[1][7] = 4; g.hands[1][8] = 4;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 0;
+        CHECK(mjg_declare_riichi_with(&g, 0));
+        CHECK(g.double_riichi[0] == 1);
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        /* 相手が待ち牌9を切ってロン */
+        g.drawn_tile = 8; g.turn = 1;
+        g.phase = MJG_PHASE_DISCARD;
+        CHECK(mjg_discard(&g, 8));
+        CHECK(g.call_options & MJG_CALL_RON);
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.yaku_mask & MJ_YAKU_DOUBLE_RIICHI);
+        CHECK(!(r.yaku_mask & MJ_YAKU_RIICHI));
+        CHECK(r.han >= 6 + 2);                      /* 清一色+ダブルリーチ */
+    }
+    {
+        MjGame g;
+        int d = -1;
+        /* 成立: 子が第一打でリーチ (親の第一打を鳴いていない) */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 4343u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[1][0] = 3; g.hands[1][1] = 3; g.hands[1][2] = 3;
+        g.hands[1][3] = 3; g.hands[1][4] = 2;
+        g.hands[0][5] = 1; g.hands[0][6] = 4;
+        g.hands[0][7] = 4; g.hands[0][8] = 4;
+        g.discard_count[0] = 1;                     /* 親は既に1枚切った */
+        g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_declare_riichi(&g, &d));
+        CHECK(g.double_riichi[1] == 1);
+    }
+    {
+        MjGame g;
+        /* 不成立: 相手が鳴いた後のリーチ */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 4444u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 3; g.hands[0][4] = 2;
+        g.hands[1][4] = 2; g.hands[1][5] = 4;
+        g.hands[1][6] = 4; g.hands[1][7] = 3;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));                  /* 第一打 (宣言なし) */
+        CHECK(g.call_options & MJG_CALL_PON);
+        CHECK(mjg_do_pon(&g));                      /* 相手がポン */
+        CHECK(g.any_call_made == 1);
+        CHECK(mjg_discard(&g, 7));
+        if (g.phase == MJG_PHASE_RON_CHECK) CHECK(mjg_decline_call(&g));
+        g.hands[0][4]++; g.drawn_tile = 4; g.turn = 0;
+        g.phase = MJG_PHASE_DISCARD;
+        CHECK(mjg_declare_riichi_with(&g, 4));
+        CHECK(g.riichi[0] == 1 && g.double_riichi[0] == 0);
+    }
+    {
+        MjGame g;
+        /* 不成立: 第一打でも鳴き (カン等) が先にあれば通常リーチ */
+        mjg_setup(&g, MJ_SUIT_SOU, 0, 4545u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+        g.hands[0][3] = 3; g.hands[0][4] = 2;
+        g.hands[1][5] = 1; g.hands[1][6] = 4;
+        g.hands[1][7] = 4; g.hands[1][8] = 4;
+        g.any_call_made = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_declare_riichi_with(&g, 4));
+        CHECK(g.riichi[0] == 1 && g.double_riichi[0] == 0);
+    }
+
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

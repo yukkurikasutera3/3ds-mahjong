@@ -66,6 +66,7 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     ctx.is_tsumo = is_tsumo;
     ctx.is_dealer = (player == g->dealer);
     ctx.riichi = g->riichi[player];
+    ctx.double_riichi = g->double_riichi[player];
     /* ドラ枚数: counts が手牌と異なる場合 (ロン牌追加) も数える */
     {
         int dc = mjg_dora_count(g, player);
@@ -156,6 +157,8 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(g->discards, 0, sizeof(g->discards));
     g->discard_count[0] = g->discard_count[1] = 0;
     g->riichi[0] = g->riichi[1] = 0;
+    g->double_riichi[0] = g->double_riichi[1] = 0;
+    g->any_call_made = 0;
     g->furiten_same_turn[0] = g->furiten_same_turn[1] = 0;
     g->furiten_riichi[0] = g->furiten_riichi[1] = 0;
     g->call_enabled[0] = call_enabled0;
@@ -353,6 +356,9 @@ int mjg_declare_riichi_with(MjGame *g, int rank)
     g->scores[me] -= 1000;
     g->kyoutaku++;
     g->riichi[me] = 1;
+    /* ダブルリーチ: 鳴きなしの第一打で宣言 */
+    g->double_riichi[me] =
+        (g->discard_count[me] == 0 && !g->any_call_made);
     return do_discard(g, rank, 1);
 }
 
@@ -366,6 +372,8 @@ int mjg_declare_riichi(MjGame *g, int *out_rank)
     g->scores[me] -= 1000;
     g->kyoutaku++;
     g->riichi[me] = 1;
+    g->double_riichi[me] =
+        (g->discard_count[me] == 0 && !g->any_call_made);
     if (out_rank) *out_rank = discard;
     return do_discard(g, discard, 1);
 }
@@ -447,6 +455,7 @@ static void kan_rinshan(MjGame *g, int player)
 
 static void add_meld(MjGame *g, int player, MjMeldKind kind, int rank)
 {
+    g->any_call_made = 1;   /* ダブルリーチ不成立条件 */
     MjMeld *m = &g->melds[player][g->meld_count[player]++];
     m->kind = kind;
     m->rank = rank;
@@ -614,6 +623,7 @@ int mjg_do_kan_added(MjGame *g, int rank)
         if (g->melds[me][i].kind == MJ_MELD_PON &&
             g->melds[me][i].rank == rank) {
             g->melds[me][i].kind = MJ_MELD_KAN_OPEN;
+            g->any_call_made = 1;
             g->hands[me][rank]--;
             g->drawn_tile = -1;
             g->drawn_rinshan = 0;
