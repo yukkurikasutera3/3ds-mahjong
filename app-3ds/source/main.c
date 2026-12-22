@@ -53,10 +53,22 @@
  * 14枚＋空き1マス＝15マスを下画面320pxへ収めるため、牌幅は20px。
  * (15*20 + 14*1 = 314px、左右余白は各3px)
  */
+/* 牌画像 (paiga 21x29) の比率そのまま。判定もこの矩形と一致させる */
+#define TILE_IMG_W 21.0f
+#define TILE_IMG_H 29.0f
 #define HAND_TILE_W 20
-#define HAND_TILE_H 58
+#define HAND_TILE_H 28          /* 20 * 29/21 = 27.6 */
 #define HAND_TILE_GAP 1
-#define HAND_Y 166
+#define HAND_Y 198
+#define HAND_LIFT 8             /* 選択牌の浮き上がり量 */
+/* 上画面: 中央正方形 + 上下の河 (河牌14px幅、読みやすさ優先で大きめ) */
+#define RIVER_TILE_W 14.0f
+#define RIVER_TILE_H (RIVER_TILE_W * TILE_IMG_H / TILE_IMG_W)  /* 19.3 */
+#define RIVER_PITCH 15.0f
+#define CENTER_SIZE 86.0f
+#define CENTER_X ((400.0f - CENTER_SIZE) / 2.0f)
+#define CENTER_Y 72.0f
+#define RIVER_X ((400.0f - (6 * RIVER_PITCH - 1)) / 2.0f)
 
 static C3D_RenderTarget *g_top, *g_bottom;
 static C2D_TextBuf g_textbuf;
@@ -67,6 +79,7 @@ static C2D_TextBuf g_textbuf;
  * どれも読めなければ g_font は NULL のままで、既定フォント描画に
  * フォールバックする (英数字のみになるが起動だけはできる)。 */
 static C2D_Font g_font = NULL;
+static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (paiga 30種+裏) */
 static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
@@ -143,11 +156,12 @@ static int is_green_rank(MjSuit s, int rank0)
     return rank0 == 1 || rank0 == 2 || rank0 == 3 || rank0 == 5 || rank0 == 7;
 }
 
-/* 牌を描く。face_up=0 で裏向き */
-static void draw_tile(float x, float y, float w, float h, int rank0, MjSuit suit,
-                      int face_up, int selected)
+/* 牌を描く (旧・文字描画)。テクスチャが読めない時のフォールバック。
+ * 選択表示に枠は使わない (牌画像自体に枠があるため)。 */
+static void draw_tile_fallback(float x, float y, float w, float h, int rank0,
+                               MjSuit suit, int face_up)
 {
-    u32 edge = selected ? COL_TILE_SEL : COL_TILE_EDGE;
+    u32 edge = COL_TILE_EDGE;
     C2D_DrawRectSolid(x - 1, y - 1, 0.5f, w + 2, h + 2, edge);
     if (!face_up) {
         C2D_DrawRectSolid(x, y, 0.5f, w, h, COL_TILE_BACK);
@@ -167,6 +181,34 @@ static void draw_tile(float x, float y, float w, float h, int rank0, MjSuit suit
         C2D_DrawRectSolid(x + 2, y + h - 5, 0.5f, w - 4, 3,
                           is_green_rank(suit, rank0) ? COL_GREEN_TILE
                                                       : suit_color(suit));
+    }
+}
+
+
+/*
+ * 牌テクスチャを描く。画像 (21x29) の外側デザインも含めてそのまま使い、
+ * こちらの枠・余白は足さない。描画矩形 = 画像矩形 (w x w*29/21)。
+ * angle はラジアン (対面は M_PI)。tint_color/tint_blend で明るくする
+ * (選択・直近マーカー用。枠は描かない)。
+ * シート未読込時は文字描画フォールバックに落ちる。
+ */
+static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
+                          int face_up, float angle,
+                          u32 tint_color, float tint_blend)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    if (!g_tiles) {
+        draw_tile_fallback(x, y, w, h, rank0, suit, face_up);
+        return;
+    }
+    {
+        int idx = face_up ? (int)suit * 10 + (rank0 + 1) : 30;
+        C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
+        C2D_ImageTint tint;
+        float scale = w / TILE_IMG_W;
+        C2D_PlainImageTint(&tint, tint_color, tint_blend);
+        C2D_DrawImageAtRotated(img, x + w / 2.0f, y + h / 2.0f, 0.5f,
+                               angle, &tint, scale, scale);
     }
 }
 
@@ -439,13 +481,16 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     return;
                 }
             }
-            /* 手牌タップ（描画と同じ hand_tile_x を使い、空きマスは無反応） */
-            if (ty >= HAND_Y - 16 && ty < HAND_Y + HAND_TILE_H + 4) {
+            /* 手牌タップ: 判定は牌画像の矩形そのもの (余白なし)。
+             * 選択牌は浮き上がった位置の矩形で判定する。 */
+            {
                 int separated = player_drawn_separated(g, n);
                 int i;
                 for (i = 0; i < n; i++) {
                     int x = hand_tile_x(i, n, separated);
-                    if (tx >= x && tx < x + HAND_TILE_W) {
+                    int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
+                    if (tx >= x && tx < x + HAND_TILE_W &&
+                        ty >= y && ty < y + HAND_TILE_H) {
                         if (g_selected == i) player_discard_selected();
                         else g_selected = i;
                         break;
@@ -485,6 +530,50 @@ static void draw_title_bottom(void)
 }
 
 /* ---------- 描画: 対局 上画面 ---------- */
+/* 角丸矩形 (矩形+四隅の円) */
+static void draw_rounded_rect(float x, float y, float w, float h, float r, u32 col)
+{
+    C2D_DrawRectSolid(x + r, y, 0.5f, w - 2 * r, h, col);
+    C2D_DrawRectSolid(x, y + r, 0.5f, w, h - 2 * r, col);
+    C2D_DrawCircleSolid(x + r, y + r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + w - r, y + r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + r, y + h - r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + w - r, y + h - r, 0.5f, r, col);
+}
+
+/* 河を描く。player=0 は中央正方形の下、player=1 は上 (180度回転)。
+ * 3列x6枚、3列目は6枚以上横へ伸びる。直近の捨て牌は tint+小さな印。 */
+static void draw_river(const MjGame *g, int player)
+{
+    int i;
+    for (i = 0; i < g->discard_count[player]; i++) {
+        int row = i < 6 ? 0 : (i < 12 ? 1 : 2);
+        int col = i < 6 ? i : (i < 12 ? i - 6 : i - 12);
+        int last = (g->phase != MJG_PHASE_OVER && g->last_discarder == player &&
+                    i == g->discard_count[player] - 1);
+        float x, y;
+        if (player == 0) {
+            x = RIVER_X + col * RIVER_PITCH;
+            y = CENTER_Y + CENTER_SIZE + row * RIVER_TILE_H;
+            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
+                          1, 0.0f, COL_ACCENT, last ? 0.45f : 0.0f);
+            if (last)
+                C2D_DrawCircleSolid(x + RIVER_TILE_W / 2.0f, y - 3, 0.6f, 2.5f,
+                                    COL_ACCENT);
+        } else {
+            /* 対面視点で左から右 = こちらからは右から左。1列目が中央に接する */
+            x = RIVER_X + (5 - col) * RIVER_PITCH;
+            y = CENTER_Y - (row + 1) * RIVER_TILE_H;
+            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
+                          1, 3.14159265f, COL_ACCENT, last ? 0.45f : 0.0f);
+            if (last)
+                C2D_DrawCircleSolid(x + RIVER_TILE_W / 2.0f,
+                                    y + RIVER_TILE_H + 3, 0.6f, 2.5f,
+                                    COL_ACCENT);
+        }
+    }
+}
+
 static void draw_game_top(void)
 {
     MjGame *g = &g_game;
@@ -492,44 +581,38 @@ static void draw_game_top(void)
     int backs[14];
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
 
-    /* ヘッダ */
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 26, COL_PANEL);
-    draw_text(8, 4, 0.55f, COL_WHITE, "%s の対局", suit_name_jp(g->suit));
-    draw_text(150, 4, 0.55f, COL_WHITE, "山: %d", mjg_wall_remaining(g));
-    draw_text(220, 4, 0.55f, COL_WHITE, "供託: %d", g->kyoutaku);
-    draw_text(300, 4, 0.55f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
-
-    /* スコア */
-    draw_text(8, 32, 0.6f, COL_WHITE, "あなた: %d%s", g->scores[0],
-              g->riichi[0] ? " [リーチ]" : "");
-    draw_text(210, 32, 0.6f, COL_WHITE, "CPU: %d%s", g->scores[1],
-              g->riichi[1] ? " [リーチ]" : "");
-
-    /* CPU の手牌 (裏向き) */
+    /* CPU の手牌 (裏向き、上端) */
     n = expand_hand(g->hands[1], backs);
-    draw_text(8, 60, 0.5f, COL_WHITE, "CPU の手牌");
     for (i = 0; i < n; i++)
-        draw_tile(110 + i * 19, 56, 16, 24, 0, g->suit, 0, 0);
+        draw_tile_tex(200.0f - (n * 11 - 1) / 2.0f + i * 11, 1, 10,
+                      0, g->suit, 0, 0.0f, COL_WHITE, 0.0f);
 
-    /* CPU の捨て牌 */
-    draw_text(8, 92, 0.5f, COL_WHITE, "CPU の河");
-    for (i = 0; i < g->discard_count[1]; i++) {
-        int last = (g->phase != MJG_PHASE_OVER && g->last_discarder == 1 &&
-                    i == g->discard_count[1] - 1);
-        draw_tile(8 + i * 25, 114, 22, 30, g->discards[1][i], g->suit, 1, last);
-    }
+    /* 名前・点数は隅に小さく */
+    draw_text(6, 2, 0.5f, COL_WHITE, "西 CPU %d%s", g->scores[1],
+              g->riichi[1] ? " [リーチ]" : "");
+    draw_text(6, 196, 0.5f, COL_WHITE, "東 あなた %d%s", g->scores[0],
+              g->riichi[0] ? " [リーチ]" : "");
+    draw_text(330, 2, 0.5f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
 
-    /* プレイヤーの捨て牌 */
-    draw_text(8, 152, 0.5f, COL_WHITE, "あなたの河");
-    for (i = 0; i < g->discard_count[0]; i++) {
-        int last = (g->phase != MJG_PHASE_OVER && g->last_discarder == 0 &&
-                    i == g->discard_count[0] - 1);
-        draw_tile(8 + i * 25, 174, 22, 30, g->discards[0][i], g->suit, 1, last);
-    }
+    /* 河 (中央正方形の上下にぴったり沿わせる) */
+    draw_river(g, 1);
+    draw_river(g, 0);
 
-    /* メッセージ */
-    C2D_DrawRectSolid(0, 214, 0.5f, 400, 26, COL_PANEL);
-    draw_text(8, 218, 0.55f, COL_ACCENT, "%s", g_msg);
+    /* 中央の角丸正方形パネル */
+    draw_rounded_rect(CENTER_X - 1.5f, CENTER_Y - 1.5f,
+                      CENTER_SIZE + 3, CENTER_SIZE + 3, 12, COL_ACCENT);
+    draw_rounded_rect(CENTER_X, CENTER_Y, CENTER_SIZE, CENTER_SIZE, 11,
+                      COL_PANEL);
+    draw_text_center(200, CENTER_Y + 12, 0.75f, COL_WHITE, "%sの対局",
+                     suit_name_jp(g->suit));
+    draw_text_center(200, CENTER_Y + 40, 0.55f, COL_WHITE, "山 残り %d",
+                     mjg_wall_remaining(g));
+    draw_text_center(200, CENTER_Y + 60, 0.55f, COL_WHITE, "供託 %d 本",
+                     g->kyoutaku);
+
+    /* メッセージ帯 */
+    C2D_DrawRectSolid(0, 216, 0.5f, 400, 24, COL_PANEL);
+    draw_text(8, 220, 0.55f, COL_ACCENT, "%s", g_msg);
 }
 
 /* ---------- 描画: 対局 下画面 ---------- */
@@ -571,7 +654,7 @@ static void draw_game_bottom(void)
             draw_text(200, 58, 0.55f, COL_ACCENT, "リーチ中 (ツモ切り)");
     }
 
-    draw_text(8, 84, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
+    draw_text(8, 160, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
 
     /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
     {
@@ -579,11 +662,13 @@ static void draw_game_bottom(void)
         int drawn_idx = separated ? n - 1 : -1;
         for (i = 0; i < n; i++) {
             int x = hand_tile_x(i, n, separated);
-            int y = HAND_Y - (i == g_selected ? 12 : 0);
-            draw_tile(x, y, HAND_TILE_W, HAND_TILE_H, list[i], g->suit, 1,
-                      i == g_selected);
+            int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
+            /* 選択は浮き上がり + tint。牌の周りに枠は描かない */
+            draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
+                          C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
+                          i == g_selected ? 0.35f : 0.0f);
             if (i == drawn_idx)
-                draw_text_center(x + HAND_TILE_W / 2.0f, HAND_Y + HAND_TILE_H + 2,
+                draw_text_center(x + HAND_TILE_W / 2.0f, HAND_Y - 16,
                                  0.4f, COL_ACCENT, "ツモ");
         }
     }
@@ -743,6 +828,7 @@ int main(int argc, char *argv[])
      * 同梱フォントは romfs の font.bcfnt (M PLUS Rounded 1c のサブセットを
      * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
     romfsInit();
+    g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
     g_font = C2D_FontLoad("romfs:/font.bcfnt");
     if (g_font) {
         g_font_source = "ROMFS";
@@ -856,6 +942,7 @@ int main(int argc, char *argv[])
         C3D_FrameEnd(0);
     }
 
+    if (g_tiles) C2D_SpriteSheetFree(g_tiles);
     if (g_font) C2D_FontFree(g_font);
     romfsExit();
     C2D_TextBufDelete(g_textbuf);
