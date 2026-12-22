@@ -711,7 +711,7 @@ static void draw_update_bottom(void)
         draw_button(170, 90, 120, 44, "もどる (B)", 1, COL_BTN);
     } else if (st == UPDATER_DONE) {
         draw_text_center(160, 100, 0.6f, COL_ACCENT, "更新が終わりました");
-        draw_text_center(160, 130, 0.55f, COL_WHITE, "START で終了して、起動し直してください");
+        draw_text_center(160, 130, 0.55f, COL_WHITE, "何かボタンを押すと再起動します");
     } else if (updaterIsBusy()) {
         draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
     } else {
@@ -787,7 +787,12 @@ int main(int argc, char *argv[])
         } else if (g_ui == UI_UPDATE) {
             UpdaterState st = updaterGetState();
             updaterStep();
-            if (st == UPDATER_DONE && (down & KEY_START)) break;
+            if (st == UPDATER_DONE && down) {
+                /* 更新完了後は、何かボタンを押したら自動で再起動する
+                 * (自タイトルを chainload してメインループを抜ける) */
+                aptSetChainloader(0x000400000FF00200ULL, MEDIATYPE_SD);
+                break;
+            }
             if (down & KEY_A) {
                 if (updaterGetState() == UPDATER_AVAILABLE) updaterStartApply();
             }

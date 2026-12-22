@@ -505,3 +505,34 @@ TitleVersion の書き換え（`cia/patch_title_version.py`）は従来どおり
   exefs 内に icon（SMDH 14,016 bytes）あり。
 - ホスト側テスト：58/58 パス、対局テスト 900局・3601チェック失敗0、
   CPUシミュレーション200局完走。
+
+## v1.8（2026-12-22、更新完了後の自動再起動）
+
+本人の実機で v1.4→v1.7 の自己更新が成功した（一段ビルド化が
+効いた）。v1.8 では本人の指示により、更新完了画面
+（UPDATER_DONE）で何かボタンを押したら自動で再起動するようにした。
+
+- `app-3ds/source/main.c`：UPDATER_DONE 状態で任意のボタン入力
+  （`down` のいずれかのビット）を受けたら
+  `aptSetChainloader(0x000400000FF00200ULL, MEDIATYPE_SD)` で
+  自タイトルを指定してメインループを抜ける。キャンセル・エラー
+  状態のボタン操作は従来どおり。
+- 完了メッセージを「何かボタンを押すと再起動します」に更新
+  （updater.c の完了メッセージと下画面表示の両方）。
+- 新文面の「何」「押」が同梱フォント未収録だったため、
+  `gh-update/fontwork/collect_chars.py` で文字セットを再収集
+  （871文字）し、pyftsubset＋`mkbcfnt -s 16` で font.bcfnt を
+  再生成（528,608 bytes、842グリフ）して romfs へ配置。
+
+### ビルドと検証（v1.8）
+
+- バージョン：`APP_VERSION "1.8.0"` / `APP_VERSION_CODE 10800`、
+  UniqueId 0xFF002 維持。
+- `app-3ds/mahjong-3ds.cia`：**1,233,856 bytes**（バナーなし）、
+  SHA-256: 5403095cb2b633429764d5dc9f9cb1acce17d590fff3eb53430d20c6507f3b51
+- ctrtool 検証済み：TitleId `000400000ff00200`、Product code CTR-P-MJ3D、
+  **ContentId 0xd53f9d66（非ゼロ）**、
+  **TicketVersion / TitleVersion とも 1.8.0 (1152)**、
+  RomFS 内 `font.bcfnt`（528,608 bytes）の SHA-256 が同梱元と一致。
+- ホスト側テスト：58/58 パス、対局テスト 900局・3601チェック失敗0、
+  CPUシミュレーション200局完走。

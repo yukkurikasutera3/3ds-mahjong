@@ -564,7 +564,7 @@ static void apply_worker(void *arg)
     remove(APP_UPDATE_CIA_PATH);
     g_progress = 100;
     g_state = UPDATER_DONE;
-    set_message("v%s に更新しました。再起動してください", g_new_version);
+    set_message("v%s に更新しました。何かボタンを押すと再起動します", g_new_version);
     g_busy = false;
 }
 
