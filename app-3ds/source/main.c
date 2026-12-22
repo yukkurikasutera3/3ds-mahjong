@@ -896,6 +896,173 @@ static void draw_button(float x, float y, float w, float h, const char *label,
     draw_text_center(x + w / 2.0f, y + 9, 0.6f, COL_WHITE, "%s", label);
 }
 
+/*
+ * アシストパネル (待ち／受け入れ／おすすめ切り)。
+ * 配置は x92..312, y54..158 で、ボタン列 (y8..50)、トグル
+ * (x8..84, y84..152)、副露 (y168..)、手牌 (y200..) のどれとも
+ * 重ならない。描画は下画面の最後に行う。
+ * v1.12.2 までは「選択牌を切るとテンパイになる時だけ」表示していた
+ * ため、ほとんどの局面で何も出ず「出ない」と受け取られた。
+ * 自分の捨て牌フェーズでは常時出し、非テンパイ時は切った後の
+ * シャンテンと受け入れ (シャンテンが下がる牌) を示す。
+ * おすすめ切りはシャンテン最小→受け入れ残枚数 (見えている牌を
+ * 除く) 最大→孤立牌優先で、食い替え禁止牌とリーチ選択中の
+ * 不可牌は候補から外す。リーチ中はツモ切りだけが候補。
+ */
+static void draw_assist_panel(MjGame *g, const int *list, int n)
+{
+    int visible[MJ_RANKS], riichi_ok[MJ_RANKS];
+    int best_rank = -1, best_sh = 99, best_uke = -1, best_support = 99;
+    int rank, sh_after, selected, r, p, i2;
+    int counts[MJ_RANKS], tiles[MJ_RANKS], tile_kinds = 0, tile_total = 0;
+    int furiten = 0, x;
+
+    if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
+
+    memcpy(visible, g->hands[0], sizeof(visible));
+    for (p = 0; p < 2; p++)
+        for (i2 = 0; i2 < g->discard_count[p]; i2++)
+            visible[g->discards[p][i2]]++;
+    for (i2 = 0; i2 < g->dora_indicator_count; i2++)
+        visible[g->dora_indicators[i2]]++;
+    mjg_riichi_discards(g, riichi_ok);
+
+    for (r = 0; r < MJ_RANKS; r++) {
+        int c[MJ_RANKS], sh, uke = 0, support = 0, t;
+        if (g->hands[0][r] == 0) continue;
+        if (r == g->forbidden_discard) continue;
+        if (g_riichi_select && !riichi_ok[r]) continue;
+        if (g->riichi[0] && r != g->drawn_tile) continue;
+        memcpy(c, g->hands[0], sizeof(c));
+        c[r]--;
+        sh = mj_shanten(c, g->meld_count[0]);
+        for (t = 0; t < MJ_RANKS; t++) {
+            if (c[t] >= 4) continue;
+            c[t]++;
+            if (mj_shanten(c, g->meld_count[0]) < sh)
+                uke += mj_remaining_count(visible, t);
+            c[t]--;
+        }
+        for (t = r - 2; t <= r + 2; t++)
+            if (t >= 0 && t < MJ_RANKS && t != r) support += g->hands[0][t];
+        if (sh < best_sh ||
+            (sh == best_sh && uke > best_uke) ||
+            (sh == best_sh && uke == best_uke && support < best_support)) {
+            best_rank = r;
+            best_sh = sh;
+            best_uke = uke;
+            best_support = support;
+        }
+    }
+
+    selected = (g_selected >= 0 && g_selected < n);
+    rank = selected ? list[g_selected] : best_rank;
+    if (rank < 0 || g->hands[0][rank] == 0) return;
+
+    memcpy(counts, g->hands[0], sizeof(counts));
+    counts[rank]--;
+    sh_after = mj_shanten(counts, g->meld_count[0]);
+
+    memset(tiles, 0, sizeof(tiles));
+    if (sh_after == 0) {
+        mj_waits(counts, g->meld_count[0], tiles);
+        furiten = g->furiten_riichi[0] || g->furiten_same_turn[0];
+        for (r = 0; r < MJ_RANKS; r++) {
+            if (!tiles[r]) continue;
+            for (i2 = 0; i2 < g->discard_count[0]; i2++)
+                if (g->discards[0][i2] == r) furiten = 1;
+        }
+    } else {
+        for (r = 0; r < MJ_RANKS; r++) {
+            if (counts[r] >= 4) continue;
+            counts[r]++;
+            if (mj_shanten(counts, g->meld_count[0]) < sh_after)
+                tiles[r] = 1;
+            counts[r]--;
+        }
+    }
+    for (r = 0; r < MJ_RANKS; r++) {
+        if (!tiles[r]) continue;
+        tile_kinds++;
+        tile_total += mj_remaining_count(visible, r);
+    }
+
+    /* 外枠アクセント + 内側パネル */
+    C2D_DrawRectSolid(92, 54, 0.5f, 220, 104, COL_ACCENT);
+    C2D_DrawRectSolid(94, 56, 0.5f, 216, 100,
+                      C2D_Color32(0x0A, 0x1E, 0x12, 0xFF));
+
+    if (!selected) {
+        if (sh_after == 0)
+            draw_text(100, 60, 0.55f, COL_ACCENT,
+                      "おすすめ %d%s切り テンパイ",
+                      rank + 1, suit_kanji(g->suit));
+        else
+            draw_text(100, 60, 0.55f, COL_ACCENT,
+                      "おすすめ %d%s切り %dシャンテン",
+                      rank + 1, suit_kanji(g->suit), sh_after);
+    } else if (sh_after == 0) {
+        draw_text(100, 60, 0.55f, COL_ACCENT, "待ち (%d%s切り)",
+                  rank + 1, suit_kanji(g->suit));
+        if (furiten)
+            draw_text(204, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "フリテン (ツモのみ)");
+    } else {
+        draw_text(100, 60, 0.55f, COL_WHITE, "%d%s切ると %dシャンテン",
+                  rank + 1, suit_kanji(g->suit), sh_after);
+        if (rank == g->forbidden_discard)
+            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "食い替え不可");
+        else if (g_riichi_select && !riichi_ok[rank])
+            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "リーチ不可");
+    }
+
+    /* 待ち／受け入れ牌: 幅20・間隔22で9種すべて収まる */
+    x = 104;
+    if (tile_kinds == 0)
+        draw_text(100, 86, 0.55f, COL_WHITE, "受け入れなし");
+    for (r = 0; r < MJ_RANKS; r++) {
+        if (!tiles[r]) continue;
+        draw_tile_tex(x, 78, 20, r, g->suit, 1, 0.0f,
+                      C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
+        draw_text(x, 107, 0.45f, COL_WHITE, "残%d",
+                  mj_remaining_count(visible, r));
+        if (sh_after == 0) {
+            MjHand hand;
+            MjEvalContext ctx;
+            MjEvalResult res;
+            memset(&hand, 0, sizeof(hand));
+            memcpy(hand.counts, counts, sizeof(hand.counts));
+            hand.counts[r]++;
+            hand.meld_count = g->meld_count[0];
+            memset(&ctx, 0, sizeof(ctx));
+            ctx.suit = g->suit;
+            ctx.is_tsumo = 0;
+            ctx.win_tile = r;
+            ctx.is_dealer = g->dealer == 0;
+            if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0)
+                draw_text(x, 122, 0.4f, C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF),
+                          "役なし");
+        }
+        x += 22;
+    }
+    if (sh_after != 0 && tile_kinds > 0)
+        draw_text(100, 122, 0.5f, COL_WHITE, "受け入れ %d枚", tile_total);
+
+    if (!selected)
+        draw_text(100, 138, 0.5f, COL_WHITE, "牌を選んでください");
+    else if (best_rank == rank)
+        draw_text(100, 138, 0.5f, COL_ACCENT, "おすすめの切りです");
+    else if (best_rank >= 0 && best_sh == 0)
+        draw_text(100, 138, 0.5f, COL_WHITE, "おすすめ: %d%s切り (テンパイ)",
+                  best_rank + 1, suit_kanji(g->suit));
+    else if (best_rank >= 0)
+        draw_text(100, 138, 0.5f, COL_WHITE,
+                  "おすすめ: %d%s切り (%dシャンテン)",
+                  best_rank + 1, suit_kanji(g->suit), best_sh);
+}
+
 static void draw_game_bottom(void)
 {
     MjGame *g = &g_game;
@@ -959,73 +1126,15 @@ static void draw_game_bottom(void)
             else
                 draw_text(8, 58, 0.55f, COL_WHITE, "シャンテン: %d", sh);
         }
+        /* リーチ中/フリテンはトグル下の左列へ。旧配置 (x200) は
+         * アシストパネルに覆われて読めなかった。 */
         if (g->riichi[0])
-            draw_text(200, 58, 0.55f, COL_ACCENT, "リーチ中 (自動ツモ切り)");
+            draw_text(8, 158, 0.55f, COL_ACCENT, "リーチ中");
         if (mjg_is_furiten(g, 0) && sh == 0)
-            draw_text(200, 84, 0.55f,
+            draw_text(8, 176, 0.55f,
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
-    /* 選択牌を切るとテンパイになる場合の待ち表示 (1回目タップで表示。
-     * 通常時・リーチ選択中とも) */
-    if (g_selected >= 0 && g_selected < n &&
-        g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
-        int rank = list[g_selected];
-        int counts0[MJ_RANKS];
-        memcpy(counts0, g->hands[0], sizeof(counts0));
-        counts0[rank]--;
-        if (mj_shanten(counts0, g->meld_count[0]) == 0) {
-            int counts[MJ_RANKS], waits[MJ_RANKS], visible[MJ_RANKS];
-            int r, p, i2, x = 108, furiten = 0;
-            memcpy(counts, g->hands[0], sizeof(counts));
-            counts[rank]--;
-            mj_waits(counts, g->meld_count[0], waits);
-            memcpy(visible, g->hands[0], sizeof(visible));
-            for (p = 0; p < 2; p++)
-                for (i2 = 0; i2 < g->discard_count[p]; i2++)
-                    visible[g->discards[p][i2]]++;
-            for (i2 = 0; i2 < g->dora_indicator_count; i2++)
-                visible[g->dora_indicators[i2]]++;
-            for (r = 0; r < MJ_RANKS; r++) {
-                int i3;
-                if (!waits[r]) continue;
-                for (i3 = 0; i3 < g->discard_count[0]; i3++)
-                    if (g->discards[0][i3] == r) furiten = 1;
-            }
-            C2D_DrawRectSolid(100, 52, 0.5f, 212, 100,
-                              C2D_Color32(0x0A, 0x1E, 0x12, 0xF0));
-            draw_text(108, 56, 0.55f, COL_ACCENT, "待ち");
-            if (furiten)
-                draw_text(150, 56, 0.55f,
-                          C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
-                          "フリテン (ツモのみ)");
-            for (r = 0; r < MJ_RANKS; r++) {
-                MjHand hand;
-                MjEvalContext ctx;
-                MjEvalResult res;
-                if (!waits[r] || x > 290) continue;
-                draw_tile_tex(x, 78, 21, r, g->suit, 1, 0.0f,
-                              C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
-                draw_text(x, 108, 0.45f, COL_WHITE, "残%d",
-                          mj_remaining_count(visible, r));
-                memset(&hand, 0, sizeof(hand));
-                memcpy(hand.counts, counts, sizeof(hand.counts));
-                hand.counts[r]++;
-                hand.meld_count = g->meld_count[0];
-                memset(&ctx, 0, sizeof(ctx));
-                ctx.suit = g->suit;
-                ctx.is_tsumo = 0;
-                ctx.win_tile = r;
-                ctx.is_dealer = g->dealer == 0;
-                if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0)
-                    draw_text(x, 126, 0.4f,
-                              C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF), "役なし");
-                x += 24;
-            }
-        }
-    }
-
-    draw_text(8, 160, 0.5f, COL_WHITE, "あなたの手牌 (タップで選択→もう一度タップで捨てる)");
     draw_melds(g, 0, 314, 168, 15, 0);
 
     /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
@@ -1051,6 +1160,9 @@ static void draw_game_bottom(void)
                                  0.4f, COL_ACCENT, "ツモ");
         }
     }
+
+    /* アシストパネルは最後に描く (配置上は他要素と重ならない) */
+    draw_assist_panel(g, list, n);
 }
 
 /* ---------- 描画: 結果 ---------- */
