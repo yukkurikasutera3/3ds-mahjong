@@ -1,0 +1,12 @@
+--atlas -f rgba -z auto
+buttons/btn-pon.png
+buttons/btn-chi.png
+buttons/btn-kan.png
+buttons/btn-ron.png
+buttons/btn-tsumo.png
+buttons/btn-riichi.png
+buttons/btn-skip.png
+buttons/toggle-naki-off.png
+buttons/toggle-naki-on.png
+buttons/toggle-auto-off.png
+buttons/toggle-auto-on.png

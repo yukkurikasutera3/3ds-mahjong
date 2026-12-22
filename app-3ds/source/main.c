@@ -86,6 +86,7 @@ static C2D_TextBuf g_textbuf;
  * フォールバックする (英数字のみになるが起動だけはできる)。 */
 static C2D_Font g_font = NULL;
 static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (FluffyStuff 30種+裏) */
+static C2D_SpriteSheet g_buttons = NULL; /* romfs:/buttons.t3x (Neonボタン11枚) */
 static const char *g_font_source = "DEFAULT";
 
 /* 全テキストはこの2関数を通る。フォントがあれば C2D_TextFontParse、
@@ -216,6 +217,91 @@ static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
         C2D_DrawImageAtRotated(img, x + w / 2.0f, y + h / 2.0f, 0.5f,
                                angle, &tint, scale, scale);
     }
+}
+
+
+/* ---------- Neonボタン (画像ボタン) ---------- */
+/* buttons.t3x の並び順 (gfx/build-buttons.sh と一致させること) */
+enum {
+    BTN_IMG_PON = 0, BTN_IMG_CHI, BTN_IMG_KAN, BTN_IMG_RON,
+    BTN_IMG_TSUMO, BTN_IMG_RIICHI, BTN_IMG_SKIP,
+    BTN_IMG_NAKI_OFF, BTN_IMG_NAKI_ON, BTN_IMG_AUTO_OFF, BTN_IMG_AUTO_ON
+};
+static const float btn_img_w[11] = { 84, 84, 84, 86, 86, 96, 96, 76, 76, 76, 76 };
+static const float btn_img_h[11] = { 42, 42, 42, 42, 42, 42, 42, 32, 32, 32, 32 };
+
+/* 画像ボタンを描く。判定矩形 = 画像矩形 (x,y,w*scale,h*scale)。
+ * 無効時はグレーの tint でグレーアウト。シート未読込なら 0 を返す
+ * (呼び出し側で従来のテキストボタンにフォールバック)。 */
+static int draw_img_button(float x, float y, int idx, int enabled, float scale)
+{
+    C2D_Image img;
+    C2D_ImageTint tint;
+    if (!g_buttons) return 0;
+    img = C2D_SpriteSheetGetImage(g_buttons, idx);
+    C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
+                       enabled ? 0.0f : 0.65f);
+    C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
+    return 1;
+}
+
+/* ロン/鳴き判断のボタン列。描画とタッチ判定で同じ配置を使う。
+ * 画像の自然幅の合計が下画面に収まらない時だけ一様に縮める。 */
+typedef struct {
+    int opt;            /* MJG_CALL_* / 100+chi_start / 0=見送る */
+    int img;            /* BTN_IMG_* */
+    const char *label;  /* フォールバック描画用 */
+    char chi_digits[8]; /* チーが複数ある時のみ "456" 等 */
+    float x, y, w, h;
+} CallBtn;
+
+static int build_call_buttons(MjGame *g, CallBtn *btns)
+{
+    int nb = 0, i;
+    float total = 0, scale, x;
+    if (g->call_options & MJG_CALL_RON) {
+        btns[nb].opt = MJG_CALL_RON; btns[nb].img = BTN_IMG_RON;
+        btns[nb].label = "ロン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    if (g->call_options & MJG_CALL_PON) {
+        btns[nb].opt = MJG_CALL_PON; btns[nb].img = BTN_IMG_PON;
+        btns[nb].label = "ポン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    if (g->call_options & MJG_CALL_CHI) {
+        for (i = 0; i < g->chi_count; i++) {
+            btns[nb].opt = 100 + g->chi_starts[i];
+            btns[nb].img = BTN_IMG_CHI;
+            btns[nb].label = "チー";
+            if (g->chi_count > 1) {
+                btns[nb].chi_digits[0] = '1' + g->chi_starts[i];
+                btns[nb].chi_digits[1] = '2' + g->chi_starts[i];
+                btns[nb].chi_digits[2] = '3' + g->chi_starts[i];
+                btns[nb].chi_digits[3] = '\0';
+            }
+            else
+                btns[nb].chi_digits[0] = '\0';
+            nb++;
+        }
+    }
+    if (g->call_options & MJG_CALL_KAN) {
+        btns[nb].opt = MJG_CALL_KAN; btns[nb].img = BTN_IMG_KAN;
+        btns[nb].label = "カン"; btns[nb].chi_digits[0] = '\0'; nb++;
+    }
+    btns[nb].opt = 0; btns[nb].img = BTN_IMG_SKIP;
+    btns[nb].label = "見送る"; btns[nb].chi_digits[0] = '\0'; nb++;
+
+    for (i = 0; i < nb; i++) total += btn_img_w[btns[i].img];
+    total += 4.0f * (nb - 1);
+    scale = total > 304.0f ? 304.0f / total : 1.0f;
+    x = (320.0f - total * scale) / 2.0f;
+    for (i = 0; i < nb; i++) {
+        btns[i].w = btn_img_w[btns[i].img] * scale;
+        btns[i].h = btn_img_h[btns[i].img] * scale;
+        btns[i].x = x;
+        btns[i].y = 8.0f + (42.0f - btns[i].h) / 2.0f;
+        x += btns[i].w + 4.0f * scale;
+    }
+    return nb;
 }
 
 /* 手牌 counts を表示用リスト (rank の並び) に展開。戻り値は枚数 */
@@ -509,31 +595,20 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             return;
         }
         if (touch_down) {
-            /* ボタン列 (draw_game_bottom と同じ並び) */
-            struct { int opt; const char *label; } btns[8];
-            int nb = 0, i;
-            float bw;
-            if (g->call_options & MJG_CALL_RON) { btns[nb].opt = MJG_CALL_RON; btns[nb++].label = "ロン"; }
-            if (g->call_options & MJG_CALL_PON) { btns[nb].opt = MJG_CALL_PON; btns[nb++].label = "ポン"; }
-            if (g->call_options & MJG_CALL_CHI) {
-                for (i = 0; i < g->chi_count; i++) {
-                    btns[nb].opt = 100 + g->chi_starts[i]; btns[nb++].label = "チー";
-                }
-            }
-            if (g->call_options & MJG_CALL_KAN) { btns[nb].opt = MJG_CALL_KAN; btns[nb++].label = "カン"; }
-            btns[nb].opt = 0; btns[nb++].label = "見送る";
-            bw = 304.0f / nb;
-            if (ty >= 8 && ty < 48 && tx >= 8 && tx < 312) {
-                int idx = (int)((tx - 8) / bw);
-                if (idx >= 0 && idx < nb) {
+            /* ボタン列 (描画と同じ配置、判定は画像矩形そのもの) */
+            CallBtn btns[8];
+            int nb = build_call_buttons(g, btns), idx;
+            for (idx = 0; idx < nb; idx++) {
+                if (tx >= btns[idx].x && tx < btns[idx].x + btns[idx].w &&
+                    ty >= btns[idx].y && ty < btns[idx].y + btns[idx].h) {
                     int opt = btns[idx].opt;
                     if (opt == MJG_CALL_RON) { mjg_do_ron(g); set_msg("ロン！"); }
                     else if (opt == MJG_CALL_PON) { mjg_do_pon(g); set_msg("ポン！ 捨ててください"); g_selected = -1; }
                     else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
                     else if (opt >= 100) { mjg_do_chi(g, opt - 100); set_msg("チー！ 捨ててください"); g_selected = -1; }
                     else { mjg_decline_call(g); set_msg("見送った"); }
+                    return;
                 }
-                return;
             }
         }
         return;
@@ -588,18 +663,18 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             return;
         }
         if (touch_down) {
-            /* 上部のボタン */
-            if (ty >= 8 && ty < 48) {
-                if (tx >= 8 && tx < 108 && mjg_can_tsumo(g, NULL)) {
+            /* 上部のボタン (画像矩形: ツモ86x42 / リーチ96x42 / カン84x42) */
+            if (ty >= 8 && ty < 50) {
+                if (tx >= 8 && tx < 94 && mjg_can_tsumo(g, NULL)) {
                     mjg_do_tsumo(g);
                     set_msg("ツモ！");
                     return;
                 }
-                if (tx >= 116 && tx < 216) {
+                if (tx >= 112 && tx < 208) {
                     toggle_riichi_select();
                     return;
                 }
-                if (tx >= 224 && tx < 312) {
+                if (tx >= 224 && tx < 308) {
                     int kan_opts[MJ_RANKS];
                     if (mjg_kan_options(g, kan_opts) > 0) {
                         int r = kan_opts[0];
@@ -611,14 +686,14 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     }
                 }
             }
-            /* トグル: 鳴きなし / 自動和了 */
-            if (tx >= 8 && tx < 92 && ty >= 84 && ty < 112) {
+            /* トグル: 鳴きなし / 自動和了 (画像矩形 76x32) */
+            if (tx >= 8 && tx < 84 && ty >= 84 && ty < 116) {
                 g_naki_nashi = !g_naki_nashi;
                 g->call_enabled[0] = !g_naki_nashi;
                 set_msg(g_naki_nashi ? "鳴きなし ON" : "鳴きなし OFF");
                 return;
             }
-            if (tx >= 8 && tx < 92 && ty >= 118 && ty < 146) {
+            if (tx >= 8 && tx < 84 && ty >= 120 && ty < 152) {
                 g_auto_win = !g_auto_win;
                 set_msg(g_auto_win ? "自動和了 ON" : "自動和了 OFF");
                 return;
@@ -829,38 +904,47 @@ static void draw_game_bottom(void)
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
 
     if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
-        /* ロン/ポン/チー/カン/見送る (update_game と同じ並び) */
-        struct { const char *label; u32 col; } btns[8];
-        int nb = 0, bi;
-        float bw;
-        char chi_labels[3][32];
-        if (g->call_options & MJG_CALL_RON) { btns[nb].label = "ロン"; btns[nb++].col = COL_BTN_RON; }
-        if (g->call_options & MJG_CALL_PON) { btns[nb].label = "ポン"; btns[nb++].col = COL_BTN; }
-        if (g->call_options & MJG_CALL_CHI) {
-            for (bi = 0; bi < g->chi_count; bi++) {
-                snprintf(chi_labels[bi], sizeof(chi_labels[bi]), "チー%c%c%c",
-                         '1' + g->chi_starts[bi], '2' + g->chi_starts[bi],
-                         '3' + g->chi_starts[bi]);
-                btns[nb].label = chi_labels[bi]; btns[nb++].col = COL_BTN;
-            }
+        /* ロン/ポン/チー/カン/見送り (タッチ判定と同じ配置) */
+        CallBtn btns[8];
+        int nb = build_call_buttons(g, btns), bi;
+        for (bi = 0; bi < nb; bi++) {
+            float scale = btns[bi].w / btn_img_w[btns[bi].img];
+            if (!draw_img_button(btns[bi].x, btns[bi].y, btns[bi].img, 1, scale))
+                draw_button(btns[bi].x, btns[bi].y, btns[bi].w, btns[bi].h,
+                            btns[bi].label, 1,
+                            btns[bi].opt == MJG_CALL_RON ? COL_BTN_RON : COL_BTN);
+            if (btns[bi].chi_digits[0])
+                draw_text(btns[bi].x + btns[bi].w - 30, btns[bi].y + btns[bi].h - 18,
+                          0.5f, COL_ACCENT, "%s", btns[bi].chi_digits);
         }
-        if (g->call_options & MJG_CALL_KAN) { btns[nb].label = "カン"; btns[nb++].col = COL_BTN; }
-        btns[nb].label = "見送る"; btns[nb++].col = COL_BTN;
-        bw = 304.0f / nb;
-        for (bi = 0; bi < nb; bi++)
-            draw_button(8 + bi * bw, 8, bw - 4, 40, btns[bi].label, 1, btns[bi].col);
     } else if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int kan_opts[MJ_RANKS];
-        draw_button(8, 8, 100, 40, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
-        draw_button(116, 8, 100, 40, g_riichi_select ? "リーチ取消" : "リーチ",
-                    g_riichi_select || mjg_can_riichi(g), COL_BTN);
-        draw_button(224, 8, 88, 40, "カン",
-                    mjg_kan_options(g, kan_opts) > 0, COL_BTN);
+        if (!draw_img_button(8, 8, BTN_IMG_TSUMO, mjg_can_tsumo(g, NULL), 1.0f))
+            draw_button(8, 8, 86, 42, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
+        if (g_riichi_select) {
+            /* 素材にない文言なので、プレート色に寄せたテキストボタン */
+            C2D_DrawRectSolid(112, 8, 0.5f, 96, 42,
+                              C2D_Color32(0x12, 0x3A, 0x4A, 0xFF));
+            draw_text_center(160, 17, 0.6f, COL_ACCENT, "リーチ取消");
+        } else if (!draw_img_button(112, 8, BTN_IMG_RIICHI,
+                                    mjg_can_riichi(g), 1.0f)) {
+            draw_button(112, 8, 96, 42, "リーチ", mjg_can_riichi(g), COL_BTN);
+        }
+        if (!draw_img_button(224, 8, BTN_IMG_KAN,
+                             mjg_kan_options(g, kan_opts) > 0, 1.0f))
+            draw_button(224, 8, 84, 42, "カン",
+                        mjg_kan_options(g, kan_opts) > 0, COL_BTN);
     }
 
-    /* トグル: 鳴きなし / 自動和了 */
-    draw_button(8, 84, 84, 28, "鳴きなし", g_naki_nashi, COL_BTN);
-    draw_button(8, 118, 84, 28, "自動和了", g_auto_win, COL_BTN);
+    /* トグル: 鳴きなし / 自動和了 (ON/OFF 画像) */
+    if (!draw_img_button(8, 84,
+                         g_naki_nashi ? BTN_IMG_NAKI_ON : BTN_IMG_NAKI_OFF,
+                         1, 1.0f))
+        draw_button(8, 84, 76, 32, "鳴きなし", g_naki_nashi, COL_BTN);
+    if (!draw_img_button(8, 120,
+                         g_auto_win ? BTN_IMG_AUTO_ON : BTN_IMG_AUTO_OFF,
+                         1, 1.0f))
+        draw_button(8, 120, 76, 32, "自動和了", g_auto_win, COL_BTN);
 
     /* 自分の状態表示 */
     {
@@ -1129,6 +1213,7 @@ int main(int argc, char *argv[])
      * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
     romfsInit();
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
+    g_buttons = C2D_SpriteSheetLoad("romfs:/buttons.t3x");
     g_font = C2D_FontLoad("romfs:/font.bcfnt");
     if (g_font) {
         g_font_source = "ROMFS";
@@ -1243,6 +1328,7 @@ int main(int argc, char *argv[])
     }
 
     if (g_tiles) C2D_SpriteSheetFree(g_tiles);
+    if (g_buttons) C2D_SpriteSheetFree(g_buttons);
     if (g_font) C2D_FontFree(g_font);
     romfsExit();
     C2D_TextBufDelete(g_textbuf);
