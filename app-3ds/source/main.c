@@ -3130,51 +3130,115 @@ static void draw_result_bottom(void)
     }
 }
 
-/* ---------- 描画: アップデート ---------- */
+/* ---------- 描画: アップデート / 好きなバージョン取得 (v1.18) ---------- */
+/* SELECT で開く。一覧 (versions.json) から好きな版を選んで入れられる。
+ * 致命的な不具合のあった版は取得不可としてグレーアウトし理由を出す。
+ * 現在以下の版はタイトルを消してから入れ直す (updater 側)。 */
+#define VER_ROW_X 16
+#define VER_ROW_W 288
+#define VER_ROW_Y0 34
+#define VER_ROW_H 28
+#define VER_ROW_PITCH 30
+#define VER_ROWS_VISIBLE 6
+static int g_ver_sel = 0;
+static int g_ver_scroll = 0;
+static int g_ver_confirm = 0; /* 1=入れるか確認中 */
+
 static void draw_update_top(void)
 {
     UpdaterState st = updaterGetState();
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_head_center(200, 24, 1.0f, COL_WHITE, "アップデート");
-    draw_text_center(200, 76, 0.6f, COL_WHITE, "現在の版: v%s", APP_VERSION);
+    draw_head_center(200, 18, 1.0f, COL_WHITE, "アップデート");
+    draw_text_center(200, 62, 0.55f, COL_WHITE, "現在の版: v%s", APP_VERSION);
     if (strcmp(updaterGetRemoteVersion(), "-") != 0)
-        draw_text_center(200, 104, 0.6f, COL_WHITE, "最新の版: v%s",
+        draw_text_center(200, 86, 0.55f, COL_WHITE, "最新の版: v%s",
                          updaterGetRemoteVersion());
-    draw_text_center(200, 140, 0.6f, COL_ACCENT, "%s", updaterGetMessage());
+    draw_text_center(200, 112, 0.55f, COL_ACCENT, "%s", updaterGetMessage());
+    if (st == UPDATER_LIST_READY || g_ver_confirm) {
+        const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
+        if (e) {
+            if (g_ver_confirm) {
+                draw_text_center(200, 142, 0.6f, COL_WHITE,
+                                 "v%s を入れますか？", e->version);
+                if (e->version_code <= APP_VERSION_CODE)
+                    draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
+                                     "現在より古い版です。入れ直しになります");
+                draw_text_center(200, 194, 0.5f, COL_WHITE,
+                                 "A: 入れる / B: やめる");
+            } else if (e->blocked) {
+                draw_text_center(200, 142, 0.55f,
+                                 C2D_Color32(0xE8, 0x8A, 0x8A, 0xFF),
+                                 "v%s は取得できません", e->version);
+                draw_text_center(200, 168, 0.48f, COL_DIM_TEXT, "%s",
+                                 e->reason);
+            } else {
+                draw_text_center(200, 142, 0.55f, COL_WHITE, "v%s  %s",
+                                 e->version, e->note);
+                draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
+                                 "%llu KB / A: この版を入れる",
+                                 e->cia_size / 1024ULL);
+            }
+        }
+    }
     if (updaterIsBusy()) {
         int pct = updaterGetProgressPercent();
-        /* 処理中表示: 進捗バー (割合が分かる時) + 処理中テキスト */
         C2D_DrawRectSolid(60, 176, 0.5f, 280, 14, COL_PANEL);
         if (pct > 0)
             C2D_DrawRectSolid(60, 176, 0.5f, 280.0f * pct / 100.0f, 14, COL_ACCENT);
         draw_text_center(200, 198, 0.5f, COL_WHITE,
                          pct > 0 ? "処理中... %d%%" : "処理中...", pct);
     }
-    (void)st;
 }
 
 static void draw_update_bottom(void)
 {
     UpdaterState st = updaterGetState();
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    if (st == UPDATER_AVAILABLE) {
-        draw_button(30, 90, 120, 44, "更新する (A)", 1, COL_BTN_RON);
-        draw_button(170, 90, 120, 44, "もどる (B)", 1, COL_BTN);
-    } else if (st == UPDATER_DONE) {
-        draw_text_center(160, 100, 0.6f, COL_ACCENT, "更新が終わりました");
+    if (st == UPDATER_DONE) {
+        draw_text_center(160, 100, 0.6f, COL_ACCENT, "入れ終わりました");
         draw_text_center(160, 130, 0.55f, COL_WHITE, "何かボタンを押すと再起動します");
-    } else if (updaterIsBusy()) {
-        draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
-    } else {
-        draw_button(100, 90, 120, 44, "もどる (B)", 1, COL_BTN);
+        return;
     }
+    if (updaterIsBusy()) {
+        draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
+        return;
+    }
+    if (st != UPDATER_LIST_READY && !g_ver_confirm) {
+        draw_button(100, 90, 120, 44, "もどる (B)", 1, COL_BTN);
+        return;
+    }
+    draw_text(VER_ROW_X, 10, 0.48f, COL_WHITE, "バージョンを選ぶ");
+    draw_text(238, 10, 0.42f, COL_DIM_TEXT, "%d / %d",
+              g_ver_sel + 1, updaterVersionCount());
+    int i;
+    for (i = 0; i < VER_ROWS_VISIBLE; i++) {
+        int idx = g_ver_scroll + i;
+        const UpdaterVersionEntry *e = updaterVersionAt(idx);
+        if (!e) break;
+        int y = VER_ROW_Y0 + i * VER_ROW_PITCH;
+        draw_plate(VER_ROW_X, y, VER_ROW_W, VER_ROW_H, idx == g_ver_sel);
+        u32 col = e->blocked ? C2D_Color32(0x77, 0x77, 0x77, 0xFF) : COL_WHITE;
+        draw_text(VER_ROW_X + 12, y + 6, 0.5f, col, "v%s", e->version);
+        draw_text(VER_ROW_X + 92, y + 8, 0.42f,
+                  e->blocked ? col : COL_DIM_TEXT, "%s",
+                  e->blocked ? "取得不可" : e->note);
+        if (e->version_code == APP_VERSION_CODE)
+            draw_text(VER_ROW_X + 246, y + 8, 0.42f, COL_ACCENT, "現在");
+        else if (idx == 0)
+            draw_text(VER_ROW_X + 246, y + 8, 0.42f, COL_ACCENT, "最新");
+    }
+    draw_text_center(160, 218, 0.42f, COL_DIM_TEXT,
+                     "上下: 選択 / A: 決定 / B: もどる");
 }
 
 static void enter_update(void)
 {
     updaterReset();
+    g_ver_sel = 0;
+    g_ver_scroll = 0;
+    g_ver_confirm = 0;
     g_ui = UI_UPDATE;
-    updaterStartCheck();
+    updaterStartVersionList();
 }
 
 /* ---------- メイン ---------- */
@@ -4471,37 +4535,59 @@ int main(int argc, char *argv[])
             UpdaterState st = updaterGetState();
             updaterStep();
             if (st == UPDATER_DONE && down) {
-                /* 更新完了後は、何かボタンを押したら自動で再起動する
+                /* 完了後は、何かボタンを押したら自動で再起動する
                  * (自タイトルを chainload してメインループを抜ける) */
                 aptSetChainloader(0x000400000FF00200ULL, MEDIATYPE_SD);
                 break;
             }
-            if (down & KEY_A) {
-                if (updaterGetState() == UPDATER_AVAILABLE) updaterStartApply();
-            }
-            if (down & KEY_B) {
-                if (updaterIsBusy()) updaterRequestCancel();
-                else {
+            if (updaterIsBusy()) {
+                if ((down & KEY_B) ||
+                    (touch_down && tx >= 100 && tx < 220 &&
+                     ty >= 90 && ty < 134))
+                    updaterRequestCancel();
+            } else if (g_ver_confirm) {
+                if (down & KEY_A) {
+                    g_ver_confirm = 0;
+                    updaterStartInstallVersion(g_ver_sel);
+                } else if (down & KEY_B) {
+                    g_ver_confirm = 0;
+                }
+            } else if (st == UPDATER_LIST_READY) {
+                int count = updaterVersionCount();
+                if (down & KEY_DOWN) g_ver_sel++;
+                if (down & KEY_UP) g_ver_sel--;
+                if (g_ver_sel < 0) g_ver_sel = 0;
+                if (g_ver_sel > count - 1) g_ver_sel = count - 1;
+                if (touch_down && tx >= VER_ROW_X &&
+                    tx < VER_ROW_X + VER_ROW_W && ty >= VER_ROW_Y0) {
+                    int idx = g_ver_scroll + (ty - VER_ROW_Y0) / VER_ROW_PITCH;
+                    if (idx < count) {
+                        if (idx == g_ver_sel) {
+                            const UpdaterVersionEntry *e =
+                                updaterVersionAt(idx);
+                            if (e && !e->blocked) g_ver_confirm = 1;
+                        } else {
+                            g_ver_sel = idx;
+                        }
+                    }
+                }
+                if (g_ver_sel < g_ver_scroll) g_ver_scroll = g_ver_sel;
+                if (g_ver_sel >= g_ver_scroll + VER_ROWS_VISIBLE)
+                    g_ver_scroll = g_ver_sel - VER_ROWS_VISIBLE + 1;
+                if (down & KEY_A) {
+                    const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
+                    if (e && !e->blocked) g_ver_confirm = 1;
+                }
+                if (down & KEY_B) {
                     updaterReset();
                     g_ui = UI_PLAYERS;
                 }
-            }
-            if (touch_down) {
-                if (updaterGetState() == UPDATER_AVAILABLE) {
-                    if (tx >= 30 && tx < 150 && ty >= 90 && ty < 134)
-                        updaterStartApply();
-                    else if (tx >= 170 && tx < 290 && ty >= 90 && ty < 134) {
-                        updaterReset();
-                        g_ui = UI_PLAYERS;
-                    }
-                } else if (!updaterIsBusy() && updaterGetState() != UPDATER_DONE) {
-                    if (tx >= 100 && tx < 220 && ty >= 90 && ty < 134) {
-                        updaterReset();
-                        g_ui = UI_PLAYERS;
-                    }
-                } else if (updaterIsBusy()) {
-                    if (tx >= 100 && tx < 220 && ty >= 90 && ty < 134)
-                        updaterRequestCancel();
+            } else {
+                if ((down & KEY_B) ||
+                    (touch_down && tx >= 100 && tx < 220 &&
+                     ty >= 90 && ty < 134)) {
+                    updaterReset();
+                    g_ui = UI_PLAYERS;
                 }
             }
         } else if (g_ui == UI_SIM) {

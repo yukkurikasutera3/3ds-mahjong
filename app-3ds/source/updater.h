@@ -5,14 +5,15 @@
  * CIA の TitleVersion もこの版に合わせて単調増加させること
  * (同版数以下だと AM が上書きインストールを拒否する。
  *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
-#define APP_VERSION "1.17.0"
-#define APP_VERSION_CODE 11700
+#define APP_VERSION "1.18.0"
+#define APP_VERSION_CODE 11800
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
  * その中の cia_url (GitHub Releases の資産) から CIA を取得する。 */
 #define APP_UPDATE_REPOSITORY "yukkurikasutera3/3ds-mahjong"
 #define APP_UPDATE_MANIFEST_URL "https://raw.githubusercontent.com/yukkurikasutera3/3ds-mahjong/update-channel/version.json"
+#define APP_VERSIONS_MANIFEST_URL "https://raw.githubusercontent.com/yukkurikasutera3/3ds-mahjong/update-channel/versions.json"
 #define APP_UPDATE_CIA_PATH "sdmc:/cias/mahjong_update.cia"
 #define APP_UPDATE_PART_PATH "sdmc:/cias/mahjong_update.cia.part"
 
@@ -25,6 +26,7 @@ typedef enum {
     UPDATER_CURRENT,
     UPDATER_DONE,
     UPDATER_CANCELLED,
+    UPDATER_LIST_READY,
     UPDATER_ERROR
 } UpdaterState;
 
@@ -41,3 +43,24 @@ UpdaterState updaterGetState(void);
 const char* updaterGetMessage(void);
 const char* updaterGetRemoteVersion(void);
 int updaterGetProgressPercent(void);
+
+/* 好きなバージョン取得 (v1.18): update-channel の versions.json に
+ * 全リリースと取得不可フラグ (致命的な不具合のあった版) を置き、
+ * 一覧から選んでダウンロード・インストールできる。 */
+#define UPDATER_MAX_VERSIONS 64
+typedef struct {
+    char version[16];
+    int version_code;
+    char cia_url[256];
+    unsigned long long cia_size;
+    char cia_sha256[65];
+    bool blocked;      /* 致命的な不具合のため取得不可 */
+    char reason[128];  /* 取得不可の理由 */
+    char note[96];     /* 版の内容メモ */
+} UpdaterVersionEntry;
+
+void updaterStartVersionList(void);
+int updaterVersionCount(void);
+const UpdaterVersionEntry* updaterVersionAt(int index);
+/* 選んだ版の取得を開始する。取得不可・処理中なら false。 */
+bool updaterStartInstallVersion(int index);

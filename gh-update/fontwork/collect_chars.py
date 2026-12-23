@@ -48,6 +48,14 @@ mahjong_kanji = (
 for ch in mahjong_kanji:
     chars.add(ch)
 
+# versions.json の note/reason は画面表示されるので収録する (v1.18)
+import json, os
+_vp = '/home/hatch/workspace/mahjong-3ds/gh-update/versions.json'
+if os.path.exists(_vp):
+    for _e in json.load(open(_vp, encoding='utf-8'))['versions']:
+        for ch in _e.get('note','') + _e.get('reason',''):
+            chars.add(ch)
+
 chars.discard('\u3000')  # 全角スペースは使わない(半角スペースは必須: 除外すると ? に化ける)
 out = ''.join(sorted(chars))
 with open('/home/hatch/workspace/mahjong-3ds/gh-update/fontwork/chars.txt', 'w', encoding='utf-8') as f:
