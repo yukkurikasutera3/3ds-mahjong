@@ -302,6 +302,16 @@ static void draw_head_fit(float x, float y, float max_w, float scale,
 {
     draw_text_fit_f(g_font_head, x, y, max_w, scale, color, str);
 }
+/* 本文フォントでの描画幅 (重なり判定用) */
+static float text_width(float scale, const char *str)
+{
+    C2D_Text t;
+    float w = 0, h = 0;
+    if (text_parse(&t, str) == NULL) return 0;
+    C2D_TextOptimize(&t);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    return w;
+}
 
 static const char *suit_kanji(MjSuit s)
 {
@@ -1371,17 +1381,22 @@ static void draw_modes_bottom(void)
         if (!m->ready)
             C2D_DrawRectSolid(MODE_ROW_X, y, 0.5f, MODE_ROW_W, MODE_ROW_H,
                               C2D_Color32(0x00, 0x00, 0x00, 0x59));
-        draw_head(MODE_ROW_X + 16, y + 5, 0.68f,
-                  !m->ready ? COL_DIM_TEXT
-                            : sel ? COL_ACCENT : COL_WHITE,
-                  "%s", m->name);
+        /* 象徴牌 (x=150) や「準備中」と重ならない幅に収める */
+        draw_head_fit(MODE_ROW_X + 16, y + 5,
+                      !m->ready ? 176.0f
+                                : m->action == 0 ? 112.0f : 240.0f,
+                      0.68f,
+                      !m->ready ? COL_DIM_TEXT
+                                : sel ? COL_ACCENT : COL_WHITE,
+                      m->name);
         if (!m->ready)
             draw_text(MODE_ROW_X + 196, y + 9, 0.42f, COL_DIM_TEXT,
                       "準備中");
         draw_text(MODE_ROW_X + 16, y + 27, 0.42f, COL_DIM_TEXT, "%s",
                   m->desc);
-        if (m->ready) {
-            /* 象徴牌 (使用色の1・3・5・7・9) */
+        if (m->ready && m->action == 0) {
+            /* 象徴牌 (使用色の1・3・5・7・9)。対局モードだけに出す
+             * (点数シミュレーションは名前が長く重なるため) */
             static const int ranks[5] = { 0, 2, 4, 6, 8 };
             int k;
             for (k = 0; k < 5; k++)
@@ -2451,12 +2466,14 @@ static int build_result_rows(ResultRow *rows, int max_rows)
         rows[n].name[0] = '\0';
         if (r->dora_count > 0) {
             int k = snprintf(p, left, "ドラ %d", r->dora_count);
-            p += k; left -= (size_t)k; wrote = 1;
+            if (k > 0 && (size_t)k < left) { p += k; left -= (size_t)k; }
+            wrote = 1;
         }
         if (r->uradora_count > 0) {
             int k = snprintf(p, left, "%s裏ドラ %d", wrote ? "・" : "",
                              r->uradora_count);
-            p += k; left -= (size_t)k; wrote = 1;
+            if (k > 0 && (size_t)k < left) { p += k; left -= (size_t)k; }
+            wrote = 1;
         }
         if (r->aka_count > 0)
             snprintf(p, left, "%s赤ドラ %d", wrote ? "・" : "",
@@ -3014,12 +3031,8 @@ static void draw_result_top(void)
                 for (r2 = 0; r2 < MJ_RANKS; r2++)
                     visible[r2] += clamp_count(g->hands[player][r2],
                                                MJ_MAX_COPIES);
-                for (r2 = 0; r2 < clamp_count(g->dora_indicator_count,
-                                              MJG_MAX_DORA_INDICATORS);
-                     r2++) {
-                    int ind = g->dora_indicators[r2];
-                    if (ind >= 0 && ind < MJ_RANKS) visible[ind]++;
-                }
+                /* ドラ表示牌は山の牌を消費しない別デッキ抽選 (SPEC)
+                 * なので、待ち牌の残り枚数からは引かない */
                 mj_waits(g->hands[player],
                          clamp_count(g->meld_count[player], 4), waits);
                 draw_text(18, block_y + 30, 0.48f, COL_DIM_TEXT, "待ち");
@@ -3067,9 +3080,13 @@ static void draw_result_top(void)
         for (i = 0; i < nrows; i++) {
             float alpha = fx_progress(48 + i * 15, 12);
             float dx = (1.0f - alpha) * -18.0f;
-            draw_head(34 + dx, 182 + i * 18, 0.55f,
+            /* 2行 (両者流し満貫) の時は持ち越し行 (y=206) と
+             * 重ならないよう行ピッチを詰める */
+            float ry = nrows >= 2 ? 179.0f + i * 13.0f
+                                  : 182.0f + i * 18.0f;
+            draw_head(34 + dx, ry, 0.55f,
                       fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", rows[i].name);
-            draw_text_right(366 + dx, 182 + i * 18, 0.55f,
+            draw_text_right(366 + dx, ry, 0.55f,
                             fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
         }
         {
@@ -3087,6 +3104,14 @@ static void draw_result_top(void)
 /* MjPoints を double へ (カウントアップの近似表示用) */
 static double points_to_double(MjPoints v)
 {
+    if (v.hi < 0) {
+        /* そのまま計算すると小さい負数が丸めで0になるため、
+         * 絶対値 (2の補数の反転) から変換して符号を付ける */
+        MjPoints a;
+        a.lo = ~v.lo + 1;
+        a.hi = ~v.hi + (a.lo == 0 ? 1 : 0);
+        return -((double)a.hi * 18446744073709551616.0 + (double)a.lo);
+    }
     return (double)v.hi * 18446744073709551616.0 + (double)v.lo;
 }
 
@@ -3105,9 +3130,10 @@ static void countup_points_str(char *buf, size_t size)
         snprintf(buf, size, "0点");
         return;
     }
-    /* 青天井 (と大きな点数) は対数スケールで数える */
-    if (g->win_result.aotenjou || target > 1000000.0)
-        val = exp(log(target) * p);
+    /* 青天井 (と大きな点数) は対数スケールで数える。
+     * 100点起点にしないと序盤が100未満で切り捨てられ0点のまま止まる */
+    if ((g->win_result.aotenjou || target > 1000000.0) && target > 100.0)
+        val = 100.0 * exp(log(target / 100.0) * p);
     else
         val = target * p;
     val = floor(val / 100.0) * 100.0;
@@ -3145,8 +3171,13 @@ static void draw_score_move_row(int player, float y, float alpha,
         draw_text(20, y, 0.52f, fx_col(0xCF, 0xE3, 0xD8, alpha),
                   "%s", name);
         draw_text_right(304, y, 0.52f, delta_col, delta);
-        draw_text_right(304, y + 18, 0.46f,
-                        fx_col(0xB8, 0xC8, 0xC0, alpha), move);
+        /* 右寄せのまま幅に収まるよう縮小する */
+        {
+            float w = text_width(0.46f, move);
+            float sc = w > 284.0f && w > 0 ? 0.46f * 284.0f / w : 0.46f;
+            draw_text_right(304, y + 18, sc,
+                            fx_col(0xB8, 0xC8, 0xC0, alpha), move);
+        }
         return;
     }
     draw_text(20, y, 0.52f, fx_col(0xCF, 0xE3, 0xD8, alpha), "%s", name);
@@ -3165,7 +3196,8 @@ static void draw_score_move_row(int player, float y, float alpha,
                                   ? fx_col(0x2E, 0xB8, 0xA6, alpha)
                                   : fx_col(0xE0, 0x9A, 0x5A, alpha));
     }
-    draw_text(118, y, 0.44f, fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", move);
+    draw_text_fit(118, y, 304 - 118 - text_width(0.48f, delta) - 8,
+                  0.44f, fx_col(0xE8, 0xF0, 0xEA, alpha), move);
     draw_text_right(304, y, 0.48f, delta_col, delta);
 }
 
@@ -3198,14 +3230,23 @@ static void draw_result_bottom(void)
                          C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF), "流局");
     }
 
-    /* 点数移動 (長い表記なら2段組み) */
+    /* 点数移動 (長い表記なら2段組み)。指数表記はバイト長が短く
+     * 長さ判定をすり抜けるため、実描画幅で判定する */
+    if (g->win_result.aotenjou) stacked = 1;
     for (p = 0; p < 2; p++) {
-        char tmp[96];
-        snprintf(tmp, sizeof(tmp), "%s", fmt_points(g->scores[p]));
-        if (strlen(tmp) > 13) stacked = 1;
-        snprintf(tmp, sizeof(tmp), "%s",
-                 fmt_points(g->scores_before[p]));
-        if (strlen(tmp) > 13) stacked = 1;
+        char move[224], delta[112];
+        int positive = mj_points_cmp(g->score_delta[p],
+                                     mj_points_from_ll(0)) >= 0;
+        snprintf(move, sizeof(move), "%s → %s",
+                 fmt_points(g->scores_before[p]),
+                 fmt_points(g->scores[p]));
+        snprintf(delta, sizeof(delta), "%s%s", positive ? "+" : "",
+                 fmt_points(g->score_delta[p]));
+        if (strstr(move, "×10^") || strstr(delta, "×10^"))
+            stacked = 1;
+        if (118 + text_width(0.44f, move) + 8 +
+                text_width(0.48f, delta) > 304)
+            stacked = 1;
     }
     draw_score_move_row(0, stacked ? 76 : 82, move_alpha, stacked);
     draw_score_move_row(1, stacked ? 112 : 112, move_alpha, stacked);
@@ -3253,7 +3294,7 @@ static void draw_result_bottom(void)
     }
 
     /* 次局へ / 終了ボタン */
-    {
+    if (btn_alpha > 0.01f) {
         float dy = (1.0f - btn_alpha) * 10.0f;
         draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 1);
@@ -3265,10 +3306,10 @@ static void draw_result_bottom(void)
         draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
                          fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "終了 (B)");
-        if (g_fx_frame < g_fx_total)
-            draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
-                             "ボタンでスキップ");
     }
+    if (g_fx_frame < g_fx_total)
+        draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
+                         "ボタンでスキップ");
 }
 
 /* ---------- 描画: アップデート / 好きなバージョン取得 (v1.18) ---------- */
@@ -3281,6 +3322,11 @@ static void draw_result_bottom(void)
 #define VER_ROW_H 28
 #define VER_ROW_PITCH 30
 #define VER_ROWS_VISIBLE 6
+#define VER_BTN_X0 24
+#define VER_BTN_X1 168
+#define VER_BTN_Y 150
+#define VER_BTN_W 128
+#define VER_BTN_H 44
 static int g_ver_sel = 0;
 static int g_ver_scroll = 0;
 static int g_ver_confirm = 0; /* 1=入れるか確認中 */
@@ -3294,27 +3340,37 @@ static void draw_update_top(void)
     if (strcmp(updaterGetRemoteVersion(), "-") != 0)
         draw_text_center(200, 86, 0.55f, COL_WHITE, "最新の版: v%s",
                          updaterGetRemoteVersion());
-    draw_text_center(200, 112, 0.55f, COL_ACCENT, "%s", updaterGetMessage());
-    if (st == UPDATER_LIST_READY || g_ver_confirm) {
+    /* 入れ直し失敗時の復旧文面 (CIAパス入り) が見切れないよう縮小する */
+    draw_text_center_fit(200, 112, 384, 0.55f, COL_ACCENT,
+                         updaterGetMessage());
+    if ((st == UPDATER_LIST_READY && !updaterIsBusy()) || g_ver_confirm) {
         const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
         if (e) {
             if (g_ver_confirm) {
                 draw_text_center(200, 142, 0.6f, COL_WHITE,
                                  "v%s を入れますか？", e->version);
-                if (e->version_code <= APP_VERSION_CODE)
+                if (e->version_code < APP_VERSION_CODE)
                     draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
                                      "現在より古い版です。入れ直しになります");
+                else if (e->version_code == APP_VERSION_CODE)
+                    draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
+                                     "現在と同じ版です。入れ直しになります");
                 draw_text_center(200, 194, 0.5f, COL_WHITE,
                                  "A: 入れる / B: やめる");
             } else if (e->blocked) {
                 draw_text_center(200, 142, 0.55f,
                                  C2D_Color32(0xE8, 0x8A, 0x8A, 0xFF),
                                  "v%s は取得できません", e->version);
-                draw_text_center(200, 168, 0.48f, COL_DIM_TEXT, "%s",
-                                 e->reason);
+                draw_text_center_fit(200, 168, 384, 0.48f, COL_DIM_TEXT,
+                                     e->reason);
             } else {
-                draw_text_center(200, 142, 0.55f, COL_WHITE, "v%s  %s",
-                                 e->version, e->note);
+                {
+                    char buf[160];
+                    snprintf(buf, sizeof(buf), "v%s  %s",
+                             e->version, e->note);
+                    draw_text_center_fit(200, 142, 384, 0.55f, COL_WHITE,
+                                         buf);
+                }
                 draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
                                  "%llu KB / A: この版を入れる",
                                  e->cia_size / 1024ULL);
@@ -3341,10 +3397,43 @@ static void draw_update_bottom(void)
         return;
     }
     if (updaterIsBusy()) {
-        draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
+        if (updaterCanCancel()) {
+            draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
+        } else {
+            /* タイトル削除後はキャンセルできない */
+            draw_text_center_fit(160, 100, 304, 0.55f, COL_WHITE,
+                                 "入れ直し中です。電源を切らないでください");
+        }
         return;
     }
-    if (st != UPDATER_LIST_READY && !g_ver_confirm) {
+    if (g_ver_confirm) {
+        const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
+        if (e)
+            draw_text_center(160, 60, 0.6f, COL_WHITE,
+                             "v%s を入れますか？", e->version);
+        draw_plate(VER_BTN_X0, VER_BTN_Y, VER_BTN_W, VER_BTN_H, 1);
+        draw_text_center(VER_BTN_X0 + VER_BTN_W / 2.0f, VER_BTN_Y + 12,
+                         0.55f, COL_ACCENT, "入れる (A)");
+        draw_plate(VER_BTN_X1, VER_BTN_Y, VER_BTN_W, VER_BTN_H, 0);
+        draw_text_center(VER_BTN_X1 + VER_BTN_W / 2.0f, VER_BTN_Y + 12,
+                         0.55f, COL_WHITE, "やめる (B)");
+        return;
+    }
+    if (st == UPDATER_ERROR && updaterCanRetryInstall()) {
+        /* タイトル削除後の失敗: 検証済みCIAから入れ直せる */
+        draw_text_center_fit(160, 60, 304, 0.55f, COL_WHITE,
+                             "入れ直しに失敗しました");
+        draw_text_center_fit(160, 90, 304, 0.48f, COL_DIM_TEXT,
+                             "もう一度入れるか、FBIで入れてください");
+        draw_plate(VER_BTN_X0, VER_BTN_Y, VER_BTN_W, VER_BTN_H, 1);
+        draw_text_center(VER_BTN_X0 + VER_BTN_W / 2.0f, VER_BTN_Y + 12,
+                         0.5f, COL_ACCENT, "もう一度入れる (A)");
+        draw_plate(VER_BTN_X1, VER_BTN_Y, VER_BTN_W, VER_BTN_H, 0);
+        draw_text_center(VER_BTN_X1 + VER_BTN_W / 2.0f, VER_BTN_Y + 12,
+                         0.55f, COL_WHITE, "もどる (B)");
+        return;
+    }
+    if (st != UPDATER_LIST_READY) {
         draw_button(100, 90, 120, 44, "もどる (B)", 1, COL_BTN);
         return;
     }
@@ -3414,6 +3503,7 @@ typedef struct {
 
 static SimUiState g_sim;
 static int g_sim_inited = 0;
+static UiState g_sim_return_ui = UI_PLAYERS; /* 戻る先 (遷移元) */
 static int g_sim_page = 0;    /* 0=手牌組み立て 1=条件 */
 static int g_sim_target = 0;  /* 0手牌 1副露 2暗槓 3和了牌 4ドラ表示 5裏ドラ表示 */
 static int g_sim_meld_kind = 0; /* 副露の種類 0チー 1ポン 2明槓 */
@@ -3507,6 +3597,48 @@ static int sim_shape_n(void)
            (g_sim.win_tile >= 0 && g_sim.win_tile < 34 ? 1 : 0);
 }
 
+static int sim_open_meld(void)
+{
+    int i;
+    for (i = 0; i < clamp_count(g_sim.meld_n, 4); i++)
+        if (g_sim.melds[i].kind != SIM_MELD_KAN_CLOSED) return 1;
+    return 0;
+}
+static int sim_has_kan_ui(void)
+{
+    int i;
+    for (i = 0; i < clamp_count(g_sim.meld_n, 4); i++)
+        if (g_sim.melds[i].kind == SIM_MELD_KAN_OPEN ||
+            g_sim.melds[i].kind == SIM_MELD_KAN_CLOSED)
+            return 1;
+    return 0;
+}
+/* 天和/地和が成立する指定か (副露・暗槓とは両立しない) */
+static int sim_first_draw_on(void)
+{
+    return g_sim.meld_n == 0 && g_sim.tsumo &&
+           ((g_sim.dealer && g_sim.tenhou) ||
+            (!g_sim.dealer && g_sim.chiihou));
+}
+/* 状況役ボタンの薄表示 (計算側の前提条件と一致させる)。
+ * 排他する相手がONの場合は薄くせず、タップで相手を消して切り替える。
+ * 一発と嶺上は複合するので排他しない。 */
+static int sim_flag_dim(int i)
+{
+    int first = sim_first_draw_on();
+    switch (i) {
+    case 0: return !g_sim.riichi || first;              /* 一発 */
+    case 1: return !g_sim.tsumo || first;               /* 海底 */
+    case 2: return g_sim.tsumo;                         /* 河底 */
+    case 3: return !g_sim.tsumo || first || !sim_has_kan_ui(); /* 嶺上 */
+    case 4: return g_sim.tsumo;                         /* 槍槓 */
+    case 5: return !g_sim.dealer || !g_sim.tsumo ||
+                   g_sim.meld_n > 0;                    /* 天和 */
+    default: return g_sim.dealer || !g_sim.tsumo ||
+                    g_sim.meld_n > 0;                   /* 地和 */
+    }
+}
+
 static void sim_sort_hand(void)
 {
     sim_sort_tiles(g_sim.hand, clamp_count(g_sim.hand_n, 13));
@@ -3534,6 +3666,7 @@ static void sim_sample(void)
 
 static void enter_sim(void)
 {
+    g_sim_return_ui = g_ui;   /* 人数選択 / モード選択のどちらから来たか */
     if (!g_sim_inited) {
         sim_sample();
         g_sim_inited = 1;
@@ -3565,8 +3698,8 @@ static int sim_can_add(int tile, int red)
         return sim_can_add_to_hand(g_sim.hand_n, g_sim.meld_n,
                                    g_sim.win_tile >= 0) &&
                sim_used_count(tile) < 4;
-    case 1:  /* 副露 */
-        if (g_sim.meld_n >= 4 || sim_shape_n() + 3 > 14) return 0;
+    case 1:  /* 副露 (手牌上限13-3*副露を破らない) */
+        if (!sim_can_add_meld(g_sim.hand_n, g_sim.meld_n)) return 0;
         if (g_sim_meld_kind == 0) {          /* チー: タップ牌が先頭 */
             int start = red ? suit * 9 + 2 : tile;  /* 赤5タップは345 */
             if (tile >= 27 || start % 9 > 6) return 0;
@@ -3578,7 +3711,7 @@ static int sim_can_add(int tile, int red)
             return sim_used_count(tile) <= 1;
         return sim_used_count(tile) == 0;    /* 明槓 */
     case 2:  /* 暗槓 */
-        return g_sim.meld_n < 4 && sim_shape_n() + 3 <= 14 &&
+        return sim_can_add_meld(g_sim.hand_n, g_sim.meld_n) &&
                sim_used_count(tile) == 0;
     case 3: {  /* 和了牌 (入れ替え。旧和了牌は空く) */
         int used;
@@ -3604,6 +3737,9 @@ static void sim_add_tile(int tile, int red)
             !sim_can_add_to_hand(g_sim.hand_n, g_sim.meld_n,
                                  g_sim.win_tile >= 0))
             sim_set_msg("手牌は13枚までです。和了牌を選んでください");
+        else if ((g_sim_target == 1 || g_sim_target == 2) &&
+                 !sim_can_add_meld(g_sim.hand_n, g_sim.meld_n))
+            sim_set_msg("手牌が多すぎます。先に手牌を外してください");
         else if (g_sim_target == 1 && g_sim_meld_kind == 0 &&
                  (tile >= 27 || tile % 9 > 6) && !red)
             sim_set_msg("チーは順子の先頭牌をタップしてください");
@@ -3645,10 +3781,17 @@ static void sim_add_tile(int tile, int red)
             if (rank == 4 && tile < 27) m->red = 1;
         }
         g_sim.meld_n++;
-        /* 条件フラグ自動クリア: 鳴きで一発は消え、開いた副露では
-         * リーチも成立しない (暗槓はリーチを維持できる) */
-        g_sim.ippatsu = 0;
-        if (m->kind != SIM_MELD_KAN_CLOSED) g_sim.riichi = 0;
+        /* 条件フラグ自動クリア: 副露・暗槓で天和/地和は消える。
+         * 開いた副露ではリーチ・一発も成立しない (暗槓はリーチと
+         * 一発を維持できるが、ダブルリーチは通常に落ちる) */
+        g_sim.tenhou = 0;
+        g_sim.chiihou = 0;
+        if (m->kind != SIM_MELD_KAN_CLOSED) {
+            g_sim.ippatsu = 0;
+            g_sim.riichi = 0;
+        } else if (g_sim.riichi == 2) {
+            g_sim.riichi = 1;
+        }
         sim_set_msg(m->kind == SIM_MELD_CHI ? "チーを追加しました" :
                     m->kind == SIM_MELD_PON ? "ポンを追加しました" :
                     m->kind == SIM_MELD_KAN_OPEN ? "明槓を追加しました" :
@@ -3953,8 +4096,10 @@ static void draw_sim_top(void)
              g_sim.dealer ? "親" : "子", g_sim.tsumo ? "ツモ" : "ロン",
              sim_wind_name(g_sim.round_wind),
              sim_wind_name(g_sim.seat_wind),
-             g_sim.riichi == 2 ? " ダブルリーチ" :
-             g_sim.riichi == 1 ? " リーチ" : "");
+             /* 天和/地和・副露ありではリーチは成立しないので出さない */
+             sim_first_draw_on() || sim_open_meld() ? "" :
+             g_sim.riichi == 2 && g_sim.meld_n == 0 ? " ダブルリーチ" :
+             g_sim.riichi ? " リーチ" : "");
     draw_text_fit(238, 70, 150, 0.44f, COL_WHITE, buf);
 
     draw_plate(12, 92, 376, 128, 0);
@@ -4070,10 +4215,14 @@ static void draw_sim_build_bottom(void)
                              g_sim_meld_kind == i ? COL_ACCENT : COL_WHITE,
                              "%s", kind_labels[i]);
         }
-        draw_plate(170, SIM_KIND_Y, 96, 18, g_sim_use_red);
-        draw_text_center(218, SIM_KIND_Y + 3, 0.42f,
-                         g_sim_use_red ? COL_ACCENT : COL_WHITE,
-                         "赤5: %s", g_sim_use_red ? "使う" : "使わない");
+        /* 赤5の使う/使わないはチーでだけ効く (ポンは赤5タップ、
+         * 明槓・暗槓は5の槓に赤5が必ず入る) */
+        if (g_sim_meld_kind == 0) {
+            draw_plate(170, SIM_KIND_Y, 96, 18, g_sim_use_red);
+            draw_text_center(218, SIM_KIND_Y + 3, 0.42f,
+                             g_sim_use_red ? COL_ACCENT : COL_WHITE,
+                             "赤5: %s", g_sim_use_red ? "使う" : "使わない");
+        }
     } else if (g_sim_target == 2) {
         draw_text(6, SIM_KIND_Y + 3, 0.42f, COL_DIM_TEXT,
                   "暗槓にする牌をタップ (4枚全部使います)");
@@ -4159,15 +4308,18 @@ static void draw_sim_cond_bottom(void)
         draw_sim_seg(48 + i * 66, SIM_COND_Y0 + SIM_COND_PITCH * 2, 62,
                      sim_wind_name(i), g_sim.seat_wind == i, 0);
     }
-    /* リーチ */
-    draw_text(8, SIM_COND_Y0 + SIM_COND_PITCH * 3 + 5, 0.46f,
-              open_meld ? COL_FAINT : COL_WHITE, "リーチ");
-    draw_sim_seg(64, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "なし",
-                 g_sim.riichi == 0, open_meld);
-    draw_sim_seg(144, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "リーチ",
-                 g_sim.riichi == 1, open_meld);
-    draw_sim_seg(224, SIM_COND_Y0 + SIM_COND_PITCH * 3, 88, "ダブル",
-                 g_sim.riichi == 2, open_meld);
+    /* リーチ (副露・天和/地和では成立せず、ダブルは暗槓でも不可) */
+    {
+        int riichi_dim = open_meld || sim_first_draw_on();
+        draw_text(8, SIM_COND_Y0 + SIM_COND_PITCH * 3 + 5, 0.46f,
+                  riichi_dim ? COL_FAINT : COL_WHITE, "リーチ");
+        draw_sim_seg(64, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "なし",
+                     g_sim.riichi == 0, riichi_dim);
+        draw_sim_seg(144, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "リーチ",
+                     g_sim.riichi == 1, riichi_dim);
+        draw_sim_seg(224, SIM_COND_Y0 + SIM_COND_PITCH * 3, 88, "ダブル",
+                     g_sim.riichi == 2, riichi_dim || g_sim.meld_n > 0);
+    }
     /* 状況役 */
     flags[0] = g_sim.ippatsu; flags[1] = g_sim.haitei;
     flags[2] = g_sim.houtei; flags[3] = g_sim.rinshan;
@@ -4176,11 +4328,7 @@ static void draw_sim_cond_bottom(void)
     for (i = 0; i < 7; i++) {
         float x = 8 + (i % 4) * 78;
         float y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + (i / 4) * 28;
-        int dim = (i == 0 && !g_sim.riichi) ||
-                  ((i == 1 || i == 3 || i == 5 || i == 6) && !g_sim.tsumo) ||
-                  ((i == 2 || i == 4) && g_sim.tsumo) ||
-                  (i == 5 && !g_sim.dealer) || (i == 6 && g_sim.dealer);
-        draw_sim_seg(x, y, 74, flag_labels[i], flags[i], dim);
+        draw_sim_seg(x, y, 74, flag_labels[i], flags[i], sim_flag_dim(i));
     }
     /* 本場・供託 */
     {
@@ -4274,12 +4422,13 @@ static void sim_remove_hit(const SimHit *hit)
         g_sim.ura_n--;
         break;
     }
+    if (!sim_has_kan_ui()) g_sim.rinshan = 0;
     sim_set_msg("");
 }
 
 static void update_sim(u32 down, int touch_down, int tx, int ty)
 {
-    if (down & KEY_B) { g_ui = UI_PLAYERS; return; }
+    if (down & KEY_B) { g_ui = g_sim_return_ui; return; }
     if (down & (KEY_L | KEY_R)) {
         g_sim_page = 1 - g_sim_page;
         return;
@@ -4292,7 +4441,7 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
 
     /* ヘッダ */
     if (ty >= SIM_HEAD_Y && ty < SIM_HEAD_Y + SIM_HEAD_H) {
-        if (tx >= SIM_BACK_X && tx < SIM_BACK_X + 52) g_ui = UI_PLAYERS;
+        if (tx >= SIM_BACK_X && tx < SIM_BACK_X + 52) g_ui = g_sim_return_ui;
         else if (tx >= SIM_PAGE_X && tx < SIM_PAGE_X + 80)
             g_sim_page = 1 - g_sim_page;
         return;
@@ -4339,7 +4488,8 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
             for (i = 0; i < 3; i++)
                 if (tx >= 4 + i * 53 && tx < 4 + i * 53 + 50)
                     g_sim_meld_kind = i;
-            if (tx >= 170 && tx < 266) g_sim_use_red = !g_sim_use_red;
+            if (g_sim_meld_kind == 0 && tx >= 170 && tx < 266)
+                g_sim_use_red = !g_sim_use_red;
             return;
         }
         /* 右側ボタン */
@@ -4420,24 +4570,18 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
                 if (ty >= y && ty < y + 24) g_sim.seat_wind = i;
             }
         }
-        /* リーチ (副露がある時は薄表示で、タップも効かない) */
+        /* リーチ (副露・天和/地和では薄表示で、タップも効かない。
+         * ダブルは暗槓がある時も選べない) */
         y = SIM_COND_Y0 + SIM_COND_PITCH * 3;
         if (ty >= y && ty < y + 24) {
-            int open_meld = 0;
-            for (i = 0; i < clamp_count(g_sim.meld_n, 4); i++)
-                if (g_sim.melds[i].kind != SIM_MELD_KAN_CLOSED)
-                    open_meld = 1;
-            if (open_meld) {
-                g_sim.riichi = 0;
-                g_sim.ippatsu = 0;
-                return;
-            }
+            if (sim_open_meld() || sim_first_draw_on()) return;
             if (tx >= 64 && tx < 140) {
                 g_sim.riichi = 0;
                 g_sim.ippatsu = 0;
             }
             else if (tx >= 144 && tx < 220) g_sim.riichi = 1;
-            else if (tx >= 224 && tx < 312) g_sim.riichi = 2;
+            else if (tx >= 224 && tx < 312 && g_sim.meld_n == 0)
+                g_sim.riichi = 2;
             return;
         }
         /* 状況役 */
@@ -4445,19 +4589,30 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
             float x = 8 + (i % 4) * 78;
             y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + (i / 4) * 28;
             if (tx >= x && tx < x + 74 && ty >= y && ty < y + 24) {
-                /* 薄表示 (条件に合わない) 項目は切り替えない */
-                int dim = (i == 0 && !g_sim.riichi) ||
-                          ((i == 1 || i == 3 || i == 5 || i == 6) &&
-                           !g_sim.tsumo) ||
-                          ((i == 2 || i == 4) && g_sim.tsumo) ||
-                          (i == 5 && !g_sim.dealer) ||
-                          (i == 6 && g_sim.dealer);
                 int *flags[7] = {
                     &g_sim.ippatsu, &g_sim.haitei, &g_sim.houtei,
                     &g_sim.rinshan, &g_sim.chankan, &g_sim.tenhou,
                     &g_sim.chiihou
                 };
-                if (!dim) *flags[i] = !*flags[i];
+                /* 薄表示 (条件に合わない) 項目は切り替えない */
+                if (!sim_flag_dim(i)) {
+                    *flags[i] = !*flags[i];
+                    if (*flags[i]) {
+                        /* 排他する相手は消す (一発と嶺上は複合可) */
+                        if (i == 1) g_sim.rinshan = 0;        /* 海底 */
+                        else if (i == 3) g_sim.haitei = 0;    /* 嶺上 */
+                        else if (i == 2) g_sim.chankan = 0;   /* 河底 */
+                        else if (i == 4) g_sim.houtei = 0;    /* 槍槓 */
+                        else if (i == 5 || i == 6) {          /* 天和/地和 */
+                            g_sim.riichi = 0;
+                            g_sim.ippatsu = 0;
+                            g_sim.haitei = 0;
+                            g_sim.rinshan = 0;
+                            if (i == 5) g_sim.chiihou = 0;
+                            else g_sim.tenhou = 0;
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -4854,16 +5009,36 @@ int main(int argc, char *argv[])
                 break;
             }
             if (updaterIsBusy()) {
-                if ((down & KEY_B) ||
-                    (touch_down && tx >= 100 && tx < 220 &&
-                     ty >= 90 && ty < 134))
+                if (updaterCanCancel() &&
+                    ((down & KEY_B) ||
+                     (touch_down && tx >= 100 && tx < 220 &&
+                      ty >= 90 && ty < 134)))
                     updaterRequestCancel();
             } else if (g_ver_confirm) {
-                if (down & KEY_A) {
+                int tap_ok = touch_down && tx >= VER_BTN_X0 &&
+                             tx < VER_BTN_X0 + VER_BTN_W &&
+                             ty >= VER_BTN_Y && ty < VER_BTN_Y + VER_BTN_H;
+                int tap_no = touch_down && tx >= VER_BTN_X1 &&
+                             tx < VER_BTN_X1 + VER_BTN_W &&
+                             ty >= VER_BTN_Y && ty < VER_BTN_Y + VER_BTN_H;
+                if ((down & KEY_A) || tap_ok) {
                     g_ver_confirm = 0;
                     updaterStartInstallVersion(g_ver_sel);
-                } else if (down & KEY_B) {
+                } else if ((down & KEY_B) || tap_no) {
                     g_ver_confirm = 0;
+                }
+            } else if (st == UPDATER_ERROR && updaterCanRetryInstall()) {
+                int tap_ok = touch_down && tx >= VER_BTN_X0 &&
+                             tx < VER_BTN_X0 + VER_BTN_W &&
+                             ty >= VER_BTN_Y && ty < VER_BTN_Y + VER_BTN_H;
+                int tap_no = touch_down && tx >= VER_BTN_X1 &&
+                             tx < VER_BTN_X1 + VER_BTN_W &&
+                             ty >= VER_BTN_Y && ty < VER_BTN_Y + VER_BTN_H;
+                if ((down & KEY_A) || tap_ok) {
+                    updaterRetryInstall();
+                } else if ((down & KEY_B) || tap_no) {
+                    updaterReset();
+                    g_ui = UI_PLAYERS;
                 }
             } else if (st == UPDATER_LIST_READY) {
                 int count = updaterVersionCount();

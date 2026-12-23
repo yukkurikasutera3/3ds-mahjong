@@ -39,6 +39,11 @@ void updaterStep(void);
 void updaterRequestCancel(void);
 void updaterReset(void);
 bool updaterIsBusy(void);
+/* 今キャンセルできるか (タイトル削除後は不可) */
+bool updaterCanCancel(void);
+/* タイトル削除後のインストール失敗で、検証済みCIAから入れ直せるか */
+bool updaterCanRetryInstall(void);
+bool updaterRetryInstall(void);
 UpdaterState updaterGetState(void);
 const char* updaterGetMessage(void);
 const char* updaterGetRemoteVersion(void);
@@ -51,7 +56,7 @@ int updaterGetProgressPercent(void);
 typedef struct {
     char version[16];
     int version_code;
-    char cia_url[256];
+    char cia_url[1024];  /* g_dl_url と同じ長さまで受ける */
     unsigned long long cia_size;
     char cia_sha256[65];
     bool blocked;      /* 致命的な不具合のため取得不可 */
