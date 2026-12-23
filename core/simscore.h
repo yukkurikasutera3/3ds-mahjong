@@ -121,6 +121,14 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out);
  */
 int sim_can_add_to_hand(int hand_n, int meld_n, int has_win);
 
+/*
+ * 副露・暗槓をもう1組入れられるか。追加後も手牌が上限
+ * 13 - 3*(副露数+1) を超えず、和了牌の分 (14枚目) を残せる
+ * 場合だけ可。形の枚数14未満だけ見ると、手牌11枚+副露1組の
+ * ように和了牌を入れられない形ができてしまう (Neonレビュー指摘)。
+ */
+int sim_can_add_meld(int hand_n, int meld_n);
+
 /* UI の牌1枚 (tile 0..33、red は赤5なら1) */
 typedef struct { int tile; int red; } SimTile;
 

@@ -37,6 +37,7 @@ static int eval_hand(const int counts[MJ_RANKS], MjSuit suit, int win_tile,
     MjHand h;
     MjEvalContext ctx;
     hand_init(&h, counts);
+    memset(&ctx, 0, sizeof(ctx));   /* 未初期化フィールドを評価へ渡さない */
     ctx.suit = suit;
     ctx.win_tile = win_tile;
     ctx.is_tsumo = is_tsumo;

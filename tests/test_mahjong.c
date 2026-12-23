@@ -6,6 +6,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #include "mahjong.h"
 #include "assist.h"
 
@@ -558,6 +559,91 @@ int main(void)
                 if (r.yaku_mask & bit) sum += mj_yaku_han(bit, 1);
             check("yaku han sum == han (aotenjou ryuuiisou composite)",
                   (r.yaku_mask & MJ_YAKU_RYUU) && sum == r.han);
+        }
+    }
+
+
+    /* ---------- 境界漏れ硬化 (v1.18.2) ---------- */
+    {
+        MjHand hand; MjEvalContext ctx;
+        int waits[MJ_RANKS], i;
+        /* 副露 rank/kind が範囲外なら評価しない */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("1234567899", hand.counts);
+        hand.melds[0].kind = MJ_MELD_PON;
+        hand.melds[0].rank = 99;
+        hand.meld_count = 1;
+        ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 8;
+        check("evaluate rejects meld rank 99",
+              mj_evaluate(&hand, &ctx, &r) == 0);
+        hand.melds[0].rank = 8;
+        hand.melds[0].kind = (MjMeldKind)99;
+        check("evaluate rejects meld kind 99",
+              mj_evaluate(&hand, &ctx, &r) == 0);
+        hand.melds[0].kind = MJ_MELD_CHI;
+        hand.melds[0].rank = 7;   /* チーの先頭は 0..6 のみ */
+        check("evaluate rejects chi rank 7",
+              mj_evaluate(&hand, &ctx, &r) == 0);
+        check("evaluate NULL result",
+              mj_evaluate(&hand, &ctx, NULL) == 0);
+        check("evaluate NULL hand",
+              mj_evaluate(NULL, &ctx, &r) == 0);
+        /* counts / meld_count 前提チェック */
+        parse("1234567891233", c);
+        check("shanten meld_count 99 -> 8", mj_shanten(c, 99) == 8);
+        check("shanten meld_count -1 -> 8", mj_shanten(c, -1) == 8);
+        c[0] = 5;
+        check("shanten count 5 -> 8", mj_shanten(c, 0) == 8);
+        c[0] = -1;
+        check("shanten count -1 -> 8", mj_shanten(c, 0) == 8);
+        check("shanten NULL -> 8", mj_shanten(NULL, 0) == 8);
+        parse("1234567891233", c);
+        for (i = 0; i < MJ_RANKS; i++) waits[i] = 7;
+        check("waits meld_count 99 -> 0",
+              mj_waits(c, 99, waits) == 0 && waits[0] == 0);
+        check("waits NULL out -> 0", mj_waits(c, 0, NULL) == 0);
+        /* remaining_count rank 検証 */
+        check("remaining rank -1 -> 0",
+              mj_remaining_count(c, -1) == 0);
+        check("remaining rank 9 -> 0", mj_remaining_count(c, 9) == 0);
+        check("remaining NULL -> 0", mj_remaining_count(NULL, 0) == 0);
+        c[0] = -3;
+        check("remaining negative visible -> 4",
+              mj_remaining_count(c, 0) == 4);
+        /* points_add 飽和 (溢れる前に判定) */
+        {
+            MjPoints mx, mn, one, neg1, sum;
+            mx.hi = INT64_MAX; mx.lo = UINT64_MAX;
+            mn.hi = INT64_MIN; mn.lo = 0;
+            one = mj_points_from_ll(1);
+            neg1 = mj_points_from_ll(-1);
+            sum = mj_points_add(mx, one);
+            check("points_add saturates at max",
+                  sum.hi == INT64_MAX && sum.lo == UINT64_MAX);
+            sum = mj_points_add(mn, neg1);
+            check("points_add saturates at min",
+                  sum.hi == INT64_MIN && sum.lo == 0);
+            sum = mj_points_add(mx, neg1);
+            check("points_add max-1 does not saturate",
+                  sum.hi == INT64_MAX && sum.lo == UINT64_MAX - 1);
+        }
+        /* assist: 不正な副露・NULL dora_ranks で落ちない */
+        {
+            MjMeld melds[4];
+            memset(melds, 0, sizeof(melds));
+            MjAssistEval ae;
+            int counts13[MJ_RANKS];
+            melds[0].kind = MJ_MELD_PON;
+            melds[0].rank = 99;
+            melds[0].closed = 0;
+            parse("1234567891233", counts13);
+            mj_assist_evaluate(counts13, melds, 1, MJ_SUIT_SOU,
+                               NULL, 99, 0, NULL, &ae);
+            check("assist invalid meld + NULL dora survives",
+                  ae.shanten >= -1 && ae.shanten <= 8);
+            mj_assist_evaluate(NULL, NULL, 99, MJ_SUIT_SOU,
+                               NULL, -1, 0, NULL, &ae);
+            check("assist NULL counts -> shanten 8", ae.shanten == 8);
         }
     }
 

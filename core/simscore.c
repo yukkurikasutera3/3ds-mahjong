@@ -45,6 +45,14 @@ int sim_can_add_to_hand(int hand_n, int meld_n, int has_win)
     return hand_n + 3 * meld_n + (has_win ? 1 : 0) < 14;
 }
 
+int sim_can_add_meld(int hand_n, int meld_n)
+{
+    if (hand_n < 0 || hand_n > 13) return 0;
+    if (meld_n < 0 || meld_n >= SIM_MAX_MELDS) return 0;
+    /* 追加後の手牌上限 13-3*(meld_n+1) を守る (和了牌の分を残す) */
+    return hand_n + 3 * (meld_n + 1) <= 13;
+}
+
 void sim_sort_tiles(SimTile *tiles, int n)
 {
     int i, j;
@@ -244,25 +252,51 @@ static void cand_add_yakuman(Cand *c, const char *name, int mult)
     c->yakuman_count += mult;
 }
 
+/* 自分のカン (明槓・暗槓) があるか。嶺上開花の前提。 */
+static int sim_has_kan(const SimInput *in)
+{
+    int i, n = in->meld_count;
+    if (n < 0) n = 0;
+    if (n > SIM_MAX_MELDS) n = SIM_MAX_MELDS;
+    for (i = 0; i < n; i++)
+        if (in->melds[i].kind == SIM_MELD_KAN_OPEN ||
+            in->melds[i].kind == SIM_MELD_KAN_CLOSED)
+            return 1;
+    return 0;
+}
+
+/* 天和/地和が成立する指定か。配牌時点の和了なので副露・暗槓とは
+ * 両立せず (天和はカンできない)、リーチ・裏ドラも付かない。 */
+static int sim_first_draw(const SimInput *in, int menzen)
+{
+    return menzen && in->meld_count == 0 && in->is_tsumo &&
+           ((in->is_dealer && in->tenhou) ||
+            (!in->is_dealer && in->chiihou));
+}
+
 /* 状況役 (全候補共通)。条件に合わない指定は無視する。 */
 static void cand_add_situational(Cand *c)
 {
     const SimInput *in = g_in;
-    /* 天和/地和は配牌時点の和了で、リーチ・一発・海底・嶺上とは両立しない */
-    int first_draw = g_menzen && in->is_tsumo &&
-                     ((in->is_dealer && in->tenhou) ||
-                      (!in->is_dealer && in->chiihou));
-    if (!first_draw && g_menzen && in->riichi == 2)
+    int first_draw = sim_first_draw(in, g_menzen);
+    /* 嶺上開花は自分のカンが必須。一発とは複合する (暗槓は一発を
+     * 消さない。SPEC の青天井祭り例 101翻もリーチ+一発+嶺上)。 */
+    int rinshan = !first_draw && in->is_tsumo && in->rinshan &&
+                  sim_has_kan(in);
+    /* ダブルリーチは暗槓があると成立しない (通常のリーチに落とす) */
+    if (!first_draw && g_menzen && in->riichi == 2 && in->meld_count == 0)
         cand_add(c, "ダブルリーチ", 2);
-    else if (!first_draw && g_menzen && in->riichi == 1)
+    else if (!first_draw && g_menzen && in->riichi)
         cand_add(c, "リーチ", 1);
     if (!first_draw && g_menzen && in->riichi && in->ippatsu)
         cand_add(c, "一発", 1);
     if (g_menzen && in->is_tsumo) cand_add(c, "門前清自摸和", 1);
-    if (!first_draw && in->is_tsumo && in->haitei && !in->rinshan)
+    if (!first_draw && in->is_tsumo && in->haitei && !rinshan)
         cand_add(c, "海底摸月", 1);
-    if (!in->is_tsumo && in->houtei) cand_add(c, "河底撈魚", 1);
-    if (!first_draw && in->is_tsumo && in->rinshan)
+    /* 河底撈魚と槍槓は両立しない (槍槓を優先する) */
+    if (!in->is_tsumo && in->houtei && !in->chankan)
+        cand_add(c, "河底撈魚", 1);
+    if (rinshan)
         cand_add(c, "嶺上開花", 1);
     if (!in->is_tsumo && in->chankan) cand_add(c, "槍槓", 1);
     if (first_draw && in->is_dealer) cand_add_yakuman(c, "天和", 1);
@@ -645,7 +679,7 @@ static void eval_chiitoi(void)
 {
     Cand c;
     int t, pairs = 0;
-    if (!g_menzen) return;
+    if (!g_menzen || g_in->meld_count > 0) return;
     for (t = 0; t < SIM_TILE_TYPES; t++) {
         if (g_all[t] == 2) pairs++;
         else if (g_all[t] != 0) return;
@@ -681,7 +715,7 @@ static void eval_kokushi(void)
     };
     Cand c;
     int i, pair = 0;
-    if (!g_menzen) return;
+    if (!g_menzen || g_in->meld_count > 0) return;
     for (i = 0; i < 13; i++) {
         if (g_all[yaochu[i]] == 0) return;
         if (g_all[yaochu[i]] == 2) pair++;
@@ -816,7 +850,8 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
         if (d >= 0) g_dora += g_all[d];
     }
     g_ura = 0;
-    if (g_menzen && in->riichi) {
+    /* 天和/地和ではリーチが成立しないので裏ドラも数えない */
+    if (g_menzen && in->riichi && !sim_first_draw(in, g_menzen)) {
         for (i = 0; i < in->ura_ind_count; i++) {
             int d = sim_dora_from_indicator(in->ura_ind[i]);
             if (d >= 0) g_ura += g_all[d];

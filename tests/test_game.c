@@ -1091,6 +1091,58 @@ int main(void)
         CHECK(mj_points_eq_ll(g.score_delta[1], -12000));
     }
 
+
+    /* ---------- 境界漏れ硬化 (v1.18.2) ---------- */
+    {
+        MjGame g;
+        /* rules NULL は既定値で開始できる */
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12345, NULL);
+        CHECK(g.phase == MJG_PHASE_DISCARD);
+        /* dealer 範囲外は 0 に丸める */
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 99, 12345, NULL);
+        CHECK(g.dealer == 0 && g.turn == 0);
+        mjg_setup_rules(&g, (MjSuit)99, -1, 12345, NULL);
+        CHECK(g.dealer == 0);
+        /* player 範囲外 */
+        CHECK(mjg_is_menzen(&g, 99) == 0);
+        CHECK(mjg_is_menzen(&g, -1) == 0);
+        CHECK(mjg_dora_count(&g, 99) == 0);
+        CHECK(mjg_aka_count(&g, -1) == 0);
+        CHECK(mjg_is_furiten(&g, 99) == 0);
+        CHECK(mjg_wall_remaining(NULL) == 0);
+        CHECK(mjg_dora_rank(99) == 0);
+        CHECK(mjg_dora_rank(-1) == 0);
+        /* 加槓 rank 検証 (hands[me][rank] の前に弾く) */
+        CHECK(mjg_do_kan_added(&g, -1) == 0);
+        CHECK(mjg_do_kan_added(&g, 9) == 0);
+        CHECK(mjg_do_kan_added(&g, 1000000) == 0);
+        CHECK(mjg_do_kan_closed(&g, -1) == 0);
+        CHECK(mjg_do_chi(&g, 99) == 0);
+        /* 河が満杯なら捨てられない (discard_count < 36 ガード) */
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 777, NULL);
+        g.discard_count[g.turn] = MJG_MAX_DISCARDS;
+        {
+            int r0;
+            for (r0 = 0; r0 < MJ_RANKS; r0++)
+                if (g.hands[g.turn][r0] > 0) break;
+            CHECK(r0 < MJ_RANKS);
+            CHECK(mjg_discard(&g, r0) == 0);
+            CHECK(g.discard_count[g.turn] == MJG_MAX_DISCARDS);
+        }
+        /* 副露が4つある状態では鳴けない (add_meld 容量ガード) */
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 888, NULL);
+        g.phase = MJG_PHASE_RON_CHECK;
+        g.call_candidate = 0;
+        g.last_discarder = 1;
+        g.last_discard = 4;
+        g.call_options = MJG_CALL_PON | MJG_CALL_KAN;
+        g.meld_count[0] = 4;
+        g.hands[0][4] = 3;
+        CHECK(mjg_do_pon(&g) == 0);
+        CHECK(mjg_do_kan_open(&g) == 0);
+        CHECK(g.meld_count[0] == 4);
+    }
+
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -1854,7 +1854,11 @@ static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
-    int i, count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
+    int i, count;
+    if (!m) return 0;
+    if (red_count < 0) red_count = 0;
+    if (red_count > 4) red_count = 4;
+    count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
     int side_idx = (m->kind == MJ_MELD_CHI) ? 0 :
                    (m->kind == MJ_MELD_PON) ? 1 :
                    (m->kind == MJ_MELD_KAN_OPEN) ? 1 : -1;

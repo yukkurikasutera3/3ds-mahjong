@@ -583,6 +583,95 @@ int main(void)
     set_win(&in, "8s");
     CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
 
+
+    /* ---------- 境界漏れ硬化 (v1.18.2) ---------- */
+    CHECK(sim_tile_sprite_index(-1, 0, 1) == 30);
+    CHECK(sim_tile_sprite_index(34, 0, 1) == 30);
+    CHECK(sim_tile_sprite_index(1000000, 1, 1) == 30);
+    CHECK(sim_tile_sprite_index(0, 1, 1) != 0);  /* 1mに赤フラグは無効 */
+    CHECK(sim_tile_sprite_index(4, 1, 1) == 0);  /* 赤5m */
+    CHECK(sim_tile_sprite_index(27, 0, 0) == 30);
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    CHECK(sim_evaluate(&in, NULL) == SIM_INVALID);
+    CHECK(sim_evaluate(NULL, &r) == SIM_INVALID);
+    in.concealed[0] = 1000000;
+    CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    in.meld_count = 99;
+    CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+    in.meld_count = 0;
+    in.dora_ind_count = 99;
+    CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+
+    /* ---------- Neonレビュー指摘の回帰 (v1.18.3) ---------- */
+    /* 副露・暗槓の追加で手牌上限13-3*副露を破らない */
+    CHECK(sim_can_add_meld(10, 0) == 1);
+    CHECK(sim_can_add_meld(11, 0) == 0);  /* 手牌11+副露1組は和了牌が入らない */
+    CHECK(sim_can_add_meld(7, 1) == 1);
+    CHECK(sim_can_add_meld(8, 1) == 0);
+    CHECK(sim_can_add_meld(1, 3) == 1);
+    CHECK(sim_can_add_meld(0, 4) == 0);
+    CHECK(sim_can_add_meld(-1, 0) == 0);
+    CHECK(sim_can_add_meld(14, 0) == 0);
+
+    /* 暗槓ありでは天和・地和は成立しない */
+    in = base_input();
+    add_meld(&in, SIM_MELD_KAN_CLOSED, "2222m");
+    set_hand(&in, "345p678s234s5s");
+    set_win(&in, "5s");
+    in.is_dealer = 1; in.is_tsumo = 1; in.tenhou = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(!has_yaku(&r, "天和") && r.yakuman_count == 0);
+    in.is_dealer = 0; in.tenhou = 0; in.chiihou = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(!has_yaku(&r, "地和") && r.yakuman_count == 0);
+
+    /* 天和では裏ドラを数えない */
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    in.is_dealer = 1; in.is_tsumo = 1; in.tenhou = 1; in.riichi = 1;
+    add_ura(&in, "1m");   /* 裏ドラは2萬 (手牌に1枚) */
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "天和") && r.ura_count == 0);
+
+    /* カンなしでは嶺上開花は成立しない (平和ツモでも) */
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    in.is_tsumo = 1; in.rinshan = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(!has_yaku(&r, "嶺上開花"));
+    /* カンありなら嶺上開花。一発とは複合する (SPEC祭り例) */
+    in = base_input();
+    add_meld(&in, SIM_MELD_KAN_CLOSED, "2222m");
+    set_hand(&in, "345p678s234s5s");
+    set_win(&in, "5s");
+    in.is_tsumo = 1; in.rinshan = 1; in.riichi = 1; in.ippatsu = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "嶺上開花") && has_yaku(&r, "一発"));
+
+    /* 河底撈魚と槍槓は両立しない */
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    in.houtei = 1; in.chankan = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "槍槓") && !has_yaku(&r, "河底撈魚"));
+
+    /* 暗槓ありのダブルリーチは通常のリーチに落ちる */
+    in = base_input();
+    add_meld(&in, SIM_MELD_KAN_CLOSED, "2222m");
+    set_hand(&in, "345p678s234s5s");
+    set_win(&in, "5s");
+    in.riichi = 2;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(!has_yaku(&r, "ダブルリーチ") && has_yaku(&r, "リーチ"));
+
     printf("simscore: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
