@@ -820,3 +820,35 @@ TitleVersion の書き換え（`cia/patch_title_version.py`）は従来どおり
   バイト一致することを確認。
 - ホスト側テスト: 140/140 パス、対局900局・4337チェック失敗0、
   simscore 119チェック失敗0、sim 200局完走。
+
+## v1.17.0（2026-12-23、フォント使い分け）
+
+- フォントを2系統に分けた。見出し・役名・スタンプは筆文字
+  Yuji Syuku、本文・数値・小さい文字は明朝 Shippori Mincho (Bold)。
+  どちらも SIL Open Font License 1.1 で、ライセンス文
+  (app-3ds/romfs/OFL-1.1.txt) を CIA に同梱する。
+- bcfnt を2系統生成 (gh-update/fontwork/build_fonts.sh:
+  collect_chars.py → pyftsubset → mkbcfnt -s 16) し、
+  romfs/font-head.bcfnt と romfs/font-body.bcfnt を同梱。
+  旧 romfs/font.bcfnt (M PLUS Rounded 1c) は同梱をやめた
+  (公開時のソース反映で削除すること)。
+- 両フォントとも全表示文字列 (463字) を収録確認済み。片方に無い字は
+  もう片方で補う (本文の「＜＞」は筆文字、見出しの「〜゙゚碰秭」は
+  明朝)。▶◀ と古いかな数種はどちらにも無く表示にも使わない
+  (▶◀● は図形描画)。全角スペース不使用 (生成スクリプトで検査)。
+  各927グリフ・529,916 bytes。
+- 描画は draw_text 系 (明朝) と draw_head 系 (筆文字) で切り替え。
+  筆文字の適用先: タイトル、人数/モード/ルール/設定の見出しと
+  モード名・項目名、対局中央見出し、結果の「和了/流局」、
+  ロン/ツモ/流局スタンプ、役一覧の役名 (翻数は明朝)、満貫等の
+  ラベル、役満ラベル、次局へ/終了ボタン、アップデート見出し、
+  点数シミュレーション見出しと役一覧。説明文・数値・点数・小さい
+  ラベルは明朝。診断行は FONT: ROMFS2 (両方読めた場合)。
+- バージョン 1.17.0 / 11700、TitleVersion 1.17.0 (1296)。
+  CIA 2,139,072 bytes (v1.16.0 から +536,576)、SHA-256
+  bd8bc76a418ee6813598335aa58909100719ef2124ecd59c70dc5d21bddbac3e、
+  ContentId 0xf0a6f9fc（非ゼロ）、TitleId 000400000ff00200。
+  RomFS 内 font-body.bcfnt / font-head.bcfnt / OFL-1.1.txt /
+  tiles.t3x / buttons.t3x が同梱元とバイト一致することを確認。
+- ホスト側テスト: 140/140 パス、対局900局・4337チェック失敗0、
+  simscore 119チェック失敗0、sim 200局完走。

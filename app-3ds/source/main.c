@@ -18,6 +18,8 @@
  *         ロン可能時: A/X か RON ボタンでロン, B か PASS ボタンで見逃し
  *         START で人数選択へ戻る
  *   結果 (v1.16): 和了演出 (スタンプ->役名->カウントアップ、
+ *   フォント (v1.17): 見出し・役名・スタンプは筆文字 Yuji Syuku、
+ *         本文・数値・小さい文字は明朝 Shippori Mincho。
  *         任意ボタンでスキップ) の後に手牌・役一覧・点数移動を表示。
  *         A で次局へ, B で終了 (人数選択へ)
  *   点数シミュレーション (v1.15): 人数選択の点数計算ボタン/L、
@@ -92,12 +94,23 @@
 static C3D_RenderTarget *g_top, *g_bottom;
 static C2D_TextBuf g_textbuf;
 /* 使用中のフォントと、その出どころ (ホーム画面の診断表示用)。
- * 優先順: 同梱フォント (romfs の font.bcfnt) → システムフォント → 既定フォント。
+ * v1.17 から2系統を使い分ける:
+ *   見出し用 g_font_head = 筆文字 Yuji Syuku (romfs:/font-head.bcfnt)
+ *     見出し・役名・ロン/ツモスタンプ等の大きめ文字専用。
+ *     小サイズでは潰れるため本文・数値・小さい文字には使わない。
+ *   本文用 g_font_body = 明朝 Shippori Mincho (romfs:/font-body.bcfnt)
+ *     本文・数値・小さい文字はこちら。
+ * どちらも全表示文字列を収録し、片方に無い字 (本文の「＞」、見出しの
+ * 「秭」等) はもう片方のグリフで補って生成してある (build_fonts.sh)。
+ * ライセンスは romfs:/OFL-1.1.txt (SIL Open Font License 1.1)。
+ * 優先順: 同梱フォント → システムフォント → 既定フォント。
  * v1.1 のシステムフォント方式 (C2D_FontLoadSystem) は実機で日本語が
  * 表示されなかったため、v1.2 からはアプリにフォントを持たせる方式を本命にした。
- * どれも読めなければ g_font は NULL のままで、既定フォント描画に
- * フォールバックする (英数字のみになるが起動だけはできる)。 */
-static C2D_Font g_font = NULL;
+ * 片方だけ読めた場合はもう片方も同じフォントで代用し、どちらも
+ * 読めなければ両方 NULL のままで既定フォント描画にフォールバックする
+ * (英数字のみになるが起動だけはできる)。 */
+static C2D_Font g_font_body = NULL;
+static C2D_Font g_font_head = NULL;
 static C2D_SpriteSheet g_tiles = NULL;  /* romfs:/tiles.t3x (FluffyStuff 30種+裏) */
 static C2D_SpriteSheet g_buttons = NULL; /* romfs:/buttons.t3x (Neonボタン11枚) */
 static const char *g_font_source = "DEFAULT";
@@ -108,38 +121,68 @@ static const char *g_font_source = "DEFAULT";
  * 成功時に「処理が止まった位置へのポインタ」(通常は末尾の '\0') で、
  * 失敗時のみ NULL。v1.1〜v1.2 は成功判定を逆に書いていたため、
  * 全テキストが描画されずに戻っていた (citro2d 1.7.0 の c2d/text.h 参照)。 */
-static const char *text_parse(C2D_Text *t, const char *buf)
+static const char *text_parse_f(C2D_Font font, C2D_Text *t, const char *buf)
 {
-    if (g_font) return C2D_TextFontParse(t, g_font, g_textbuf, buf);
+    if (font) return C2D_TextFontParse(t, font, g_textbuf, buf);
     return C2D_TextParse(t, g_textbuf, buf);
 }
+static const char *text_parse(C2D_Text *t, const char *buf)
+{
+    return text_parse_f(g_font_body, t, buf);
+}
 
-static void draw_text(float x, float y, float scale, u32 color, const char *fmt, ...)
+static void draw_text_f(C2D_Font font, float x, float y, float scale,
+                        u32 color, const char *fmt, va_list ap)
 {
     char buf[256];
-    va_list ap;
     C2D_Text t;
-    va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    if (text_parse(&t, buf) == NULL) return;
+    if (text_parse_f(font, &t, buf) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
 }
+/* 本文・数値 (明朝) */
+static void draw_text(float x, float y, float scale, u32 color, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_f(g_font_body, x, y, scale, color, fmt, ap);
+    va_end(ap);
+}
+/* 見出し・役名・スタンプ (筆文字)。小さい文字には使わない */
+static void draw_head(float x, float y, float scale, u32 color, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_f(g_font_head, x, y, scale, color, fmt, ap);
+    va_end(ap);
+}
 
-static void draw_text_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
+static void draw_text_center_f(C2D_Font font, float cx, float y, float scale,
+                               u32 color, const char *fmt, va_list ap)
 {
     char buf[256];
-    va_list ap;
     C2D_Text t;
     float w = 0, h = 0;
-    va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    if (text_parse(&t, buf) == NULL) return;
+    if (text_parse_f(font, &t, buf) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     C2D_DrawText(&t, C2D_WithColor, cx - w / 2.0f, y, 0.5f, scale, scale, color);
+}
+static void draw_text_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_center_f(g_font_body, cx, y, scale, color, fmt, ap);
+    va_end(ap);
+}
+static void draw_head_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_center_f(g_font_head, cx, y, scale, color, fmt, ap);
+    va_end(ap);
 }
 
 
@@ -230,16 +273,27 @@ static void draw_gear(float cx, float cy, float r)
 }
 
 /* 幅 max_w に収まるよう縮小して描く (狙いやすい役の行など) */
-static void draw_text_fit(float x, float y, float max_w, float scale,
-                          u32 color, const char *str)
+static void draw_text_fit_f(C2D_Font font, float x, float y, float max_w,
+                            float scale, u32 color, const char *str)
 {
     C2D_Text t;
     float w = 0, h = 0;
-    if (text_parse(&t, str) == NULL) return;
+    if (text_parse_f(font, &t, str) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     if (w > max_w && w > 0) scale *= max_w / w;
     C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
+}
+static void draw_text_fit(float x, float y, float max_w, float scale,
+                          u32 color, const char *str)
+{
+    draw_text_fit_f(g_font_body, x, y, max_w, scale, color, str);
+}
+/* 役名など見出し用 (筆文字) の fit 版 */
+static void draw_head_fit(float x, float y, float max_w, float scale,
+                          u32 color, const char *str)
+{
+    draw_text_fit_f(g_font_head, x, y, max_w, scale, color, str);
 }
 
 static const char *suit_kanji(MjSuit s)
@@ -1034,7 +1088,7 @@ static void draw_page_dots(float cx, float y, int page, int pages)
 static void draw_home_top(const char *sub)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_text_center(200, 40, 1.4f, COL_WHITE, "3DS 麻雀");
+    draw_head_center(200, 40, 1.4f, COL_WHITE, "3DS 麻雀");
     draw_text_center(200, 92, 0.7f, COL_WHITE, "%s", sub);
     draw_text_center(200, 130, 0.6f, COL_ACCENT, "アシスト: %s",
                      assist_mode_name(g_assist_mode));
@@ -1051,7 +1105,7 @@ static void draw_home_top(const char *sub)
 static void draw_notice_bottom(void)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    draw_text(24, 14, 0.55f, COL_ACCENT, "はじめに");
+    draw_head(24, 12, 0.65f, COL_ACCENT, "はじめに");
     draw_plate(24, 44, 272, 116, 0);
     draw_text(42, 62, 0.58f, COL_WHITE, "相手はCPUのみです。");
     draw_text(42, 88, 0.58f, COL_WHITE, "通信対戦はありません");
@@ -1089,13 +1143,13 @@ static void draw_players_bottom(void)
 {
     int i, k;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    draw_text(24, 14, 0.55f, COL_ACCENT, "遊ぶ人数は？");
+    draw_head(24, 12, 0.65f, COL_ACCENT, "遊ぶ人数は？");
     draw_text(252, 16, 0.42f, COL_WHITE, "A で決定");
     for (i = 0; i < 4; i++) {
         float y = PL_ROW_Y0 + i * PL_ROW_PITCH;
         int sel = (i == g_players_sel);
         draw_plate(PL_ROW_X, y, PL_ROW_W, PL_ROW_H, sel);
-        draw_text(PL_ROW_X + 16, y + 7, 0.85f,
+        draw_head(PL_ROW_X + 16, y + 7, 0.85f,
                   sel ? COL_ACCENT : COL_WHITE, "%s", g_player_labels[i]);
         draw_text(PL_ROW_X + 70, y + 15, 0.42f, COL_DIM_TEXT, "%s",
                   g_player_descs[i]);
@@ -1202,11 +1256,11 @@ static void draw_modes_top(void)
     int n = modes_for_players(g_players_sel + 1, idx);
     const ModeDef *m = &g_modes[idx[g_mode_sel < n ? g_mode_sel : 0]];
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_text_center(200, 30, 1.0f, COL_ACCENT, "%s", m->name);
+    draw_head_center(200, 30, 1.0f, COL_ACCENT, "%s", m->name);
     draw_text_center(200, 76, 0.6f, COL_WHITE, "%s", m->long1);
     if (m->long2[0])
         draw_text_center(200, 102, 0.6f, COL_WHITE, "%s", m->long2);
-    draw_text_center(200, 140, 0.65f,
+    draw_head_center(200, 140, 0.65f,
                      m->ready ? COL_PLATE_TEAL : COL_DIM_TEXT,
                      m->ready ? "遊べます" : "準備中");
     draw_text_center(200, 200, 0.5f, COL_WHITE,
@@ -1222,7 +1276,7 @@ static void draw_modes_bottom(void)
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     draw_back_button();
-    draw_text_center(160, 8, 0.55f, COL_ACCENT, "%d人モード",
+    draw_head_center(160, 6, 0.65f, COL_ACCENT, "%d人モード",
                      g_players_sel + 1);
     for (i = 0; i < MODE_PER_PAGE; i++) {
         int pos = g_mode_page * MODE_PER_PAGE + i;
@@ -1236,7 +1290,7 @@ static void draw_modes_bottom(void)
         if (!m->ready)
             C2D_DrawRectSolid(MODE_ROW_X, y, 0.5f, MODE_ROW_W, MODE_ROW_H,
                               C2D_Color32(0x00, 0x00, 0x00, 0x59));
-        draw_text(MODE_ROW_X + 16, y + 5, 0.68f,
+        draw_head(MODE_ROW_X + 16, y + 5, 0.68f,
                   !m->ready ? COL_DIM_TEXT
                             : sel ? COL_ACCENT : COL_WHITE,
                   "%s", m->name);
@@ -1387,11 +1441,11 @@ static void draw_rules_top(void)
 {
     const RuleDef *d = &g_rule_defs[g_rules_sel];
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_text(24, 16, 0.65f, COL_ACCENT, "清一色 36枚");
+    draw_head(24, 16, 0.65f, COL_ACCENT, "清一色 36枚");
     draw_text(196, 18, 0.55f, COL_PLATE_TEAL, "%s",
               g_preset_names[preset_current()]);
     draw_plate(24, 48, 352, 104, 0);
-    draw_text(40, 58, 0.6f, COL_ACCENT, "%s", d->name);
+    draw_head(40, 58, 0.6f, COL_ACCENT, "%s", d->name);
     draw_text(40, 86, 0.55f, COL_WHITE, "%s", d->desc1);
     if (d->desc2[0]) draw_text(40, 110, 0.55f, COL_WHITE, "%s", d->desc2);
     if (d->desc3[0]) draw_text(40, 134, 0.55f, COL_WHITE, "%s", d->desc3);
@@ -1418,7 +1472,7 @@ static void draw_rules_bottom(void)
     int i, p;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     draw_back_button();
-    draw_text_center(160, 8, 0.55f, COL_ACCENT, "ルール設定");
+    draw_head_center(160, 6, 0.65f, COL_ACCENT, "ルール設定");
     draw_plate(248, 6, 60, 22, 0);
     draw_text_center(278, 10, 0.42f, COL_WHITE, "初期化 Y");
     /* プリセット帯 */
@@ -1449,7 +1503,7 @@ static void draw_rules_bottom(void)
         val = rule_value(row);
         draw_plate(RULE_ROW_X, y, RULE_ROW_W, RULE_ROW_H,
                    g_rules_sel == row);
-        draw_text(RULE_ROW_X + 14, y + 10, 0.6f, COL_WHITE, "%s", d->name);
+        draw_head(RULE_ROW_X + 14, y + 10, 0.6f, COL_WHITE, "%s", d->name);
         seg_w = (float)RULE_SEG_W / d->opt_count;
         for (k = 0; k < d->opt_count; k++) {
             float x = RULE_SEG_X + k * seg_w;
@@ -1514,7 +1568,7 @@ static void draw_settings_top(void)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
     draw_gear(200, 66, 26.0f);
-    draw_text_center(200, 104, 1.1f, COL_WHITE, "設定");
+    draw_head_center(200, 104, 1.1f, COL_WHITE, "設定");
     draw_text_center(200, 148, 0.55f, COL_WHITE,
                      "アシスト: %s / 鳴きなし: %s / 自動和了: %s",
                      assist_mode_name(g_assist_mode),
@@ -1539,7 +1593,7 @@ static void draw_settings_bottom(void)
     };
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    draw_text(24, 14, 0.55f, COL_ACCENT, "設定");
+    draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
     for (i = 0; i < 5; i++) {
         float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
@@ -1812,7 +1866,7 @@ static void draw_game_top(void)
                       CENTER_SIZE + 3, CENTER_SIZE + 3, 12, COL_ACCENT);
     draw_rounded_rect(CENTER_X, CENTER_Y, CENTER_SIZE, CENTER_SIZE, 11,
                       COL_PANEL);
-    draw_text_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%sの対局",
+    draw_head_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%sの対局",
                      suit_name_jp(g->suit));
     draw_text_center(200, CENTER_Y + 44, 0.55f, COL_WHITE, "山 残り %d",
                      mjg_wall_remaining(g));
@@ -2348,19 +2402,29 @@ static u32 fx_col(int r, int gg, int b, float alpha)
     return C2D_Color32(r, gg, b, a);
 }
 
-/* 右寄せテキスト */
-static void draw_text_right(float x_right, float y, float scale,
-                            u32 color, const char *str)
+/* 右寄せテキスト (本文=明朝 / 見出し=筆文字) */
+static void draw_text_right_f(C2D_Font font, float x_right, float y,
+                              float scale, u32 color, const char *str)
 {
     C2D_Text t;
     float w = 0, h = 0;
-    if (text_parse(&t, str) == NULL) return;
+    if (text_parse_f(font, &t, str) == NULL) return;
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     C2D_DrawText(&t, C2D_WithColor, x_right - w, y, 0.5f,
                  scale, scale, color);
 }
-/* 中央寄せ + 幅に収まるよう縮小 */
+static void draw_text_right(float x_right, float y, float scale,
+                            u32 color, const char *str)
+{
+    draw_text_right_f(g_font_body, x_right, y, scale, color, str);
+}
+static void draw_head_right(float x_right, float y, float scale,
+                            u32 color, const char *str)
+{
+    draw_text_right_f(g_font_head, x_right, y, scale, color, str);
+}
+/* 中央寄せ + 幅に収まるよう縮小 (点数など数値は本文=明朝のまま) */
 static void draw_text_center_fit(float cx, float y, float max_w,
                                  float scale, u32 color, const char *str)
 {
@@ -2654,7 +2718,7 @@ static void draw_result_yaku_plate(void)
             ? fx_col(0xF6, 0xE3, 0xA1, alpha)
             : fx_col(0xE8, 0xF0, 0xEA, alpha);
         /* 長い役名 (ドラ内訳など) は翻数と重ならないよう縮める */
-        draw_text_fit(x + dx, y, han_right - x - 64.0f, s, name_col,
+        draw_head_fit(x + dx, y, han_right - x - 64.0f, s, name_col,
                       rows[i].name);
         draw_text_right(han_right + dx, y, s,
                         fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
@@ -2667,9 +2731,13 @@ static void draw_result_yaku_plate(void)
         yakuman_label(buf, sizeof(buf), r->yakuman_count);
     else
         snprintf(buf, sizeof(buf), "合計 %d翻 %d符", r->han, r->fu);
-    draw_text(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
-              "%s", buf);
-    draw_text_right(366, 206, 0.55f,
+    if (r->is_yakuman && !r->aotenjou)
+        draw_head(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
+                  "%s", buf);
+    else
+        draw_text(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
+                  "%s", buf);
+    draw_head_right(366, 206, 0.55f,
                     fx_col(0x7F, 0xE3, 0xD0, total_alpha),
                     limit_label(r, label_buf, sizeof(label_buf)));
 }
@@ -2686,7 +2754,7 @@ static void draw_result_stamp(const char *main_text, const char *sub_text,
             (g_fx_frame > 34 ? fx_clamp01((42 - g_fx_frame) / 8.0f) : 1.0f);
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240,
                       fx_col(0x00, 0x00, 0x00, 0.55f * alpha));
-    draw_text_center(200, 84, scale,
+    draw_head_center(200, 84, scale,
                      red ? fx_col(0xFF, 0xB3, 0xA1, alpha)
                          : fx_col(0xF6, 0xE3, 0xA1, alpha),
                      "%s", main_text);
@@ -2708,7 +2776,7 @@ static void draw_result_top(void)
             draw_rays(200, 112, pulse, g_fx_frame * 0.0022f);
         }
         /* 見出し */
-        draw_text(18, 8, 1.15f,
+        draw_head(18, 8, 1.15f,
                   winner == 0 ? C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF)
                               : C2D_Color32(0xFF, 0xB3, 0xA1, 0xFF),
                   "和了");
@@ -2760,7 +2828,7 @@ static void draw_result_top(void)
         int show[2], nshow = 0, p, i;
         ResultRow rows[6];
         int nrows = 0;
-        draw_text(18, 8, 1.15f, C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
+        draw_head(18, 8, 1.15f, C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
                   "流局");
         draw_text(92, 22, 0.58f, C2D_Color32(0xCF, 0xE3, 0xD8, 0xFF),
                   "山が尽きました");
@@ -2858,7 +2926,7 @@ static void draw_result_top(void)
         for (i = 0; i < nrows; i++) {
             float alpha = fx_progress(48 + i * 15, 12);
             float dx = (1.0f - alpha) * -18.0f;
-            draw_text(34 + dx, 182 + i * 18, 0.55f,
+            draw_head(34 + dx, 182 + i * 18, 0.55f,
                       fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", rows[i].name);
             draw_text_right(366 + dx, 182 + i * 18, 0.55f,
                             fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
@@ -2981,11 +3049,11 @@ static void draw_result_bottom(void)
             char label[32];
             yakuman_label(label, sizeof(label),
                           g->win_result.yakuman_count);
-            draw_text_center(160, 54, 0.62f,
+            draw_head_center(160, 54, 0.62f,
                              fx_col(0xFF, 0x8F, 0x76, alpha), "%s", label);
         }
     } else {
-        draw_text_center(160, 16, 1.05f,
+        draw_head_center(160, 16, 1.05f,
                          C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF), "流局");
     }
 
@@ -3048,12 +3116,12 @@ static void draw_result_bottom(void)
         float dy = (1.0f - btn_alpha) * 10.0f;
         draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 1);
-        draw_text_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
+        draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
                          fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "次局へ (A)");
         draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 0);
-        draw_text_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
+        draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
                          fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "終了 (B)");
         if (g_fx_frame < g_fx_total)
@@ -3067,7 +3135,7 @@ static void draw_update_top(void)
 {
     UpdaterState st = updaterGetState();
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_text_center(200, 24, 1.0f, COL_WHITE, "アップデート");
+    draw_head_center(200, 24, 1.0f, COL_WHITE, "アップデート");
     draw_text_center(200, 76, 0.6f, COL_WHITE, "現在の版: v%s", APP_VERSION);
     if (strcmp(updaterGetRemoteVersion(), "-") != 0)
         draw_text_center(200, 104, 0.6f, COL_WHITE, "最新の版: v%s",
@@ -3611,7 +3679,7 @@ static void draw_sim_top(void)
     int i;
 
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_text_center(200, 6, 0.72f, COL_ACCENT, "点数シミュレーション");
+    draw_head_center(200, 6, 0.72f, COL_ACCENT, "点数シミュレーション");
     draw_sim_display(16, 36, 368, 20);
     draw_sim_indicators(16, 68, NULL, NULL);
     snprintf(buf, sizeof(buf), "%s・%s 場風%s 自風%s%s",
@@ -3645,7 +3713,7 @@ static void draw_sim_top(void)
             float x = 24 + (i % 4) * 92;
             float y = 98 + (i / 4) * 17;
             if (y > 148) break;
-            draw_text_fit(x, y, 90, 0.44f, COL_WHITE, entries[i]);
+            draw_head_fit(x, y, 90, 0.5f, COL_WHITE, entries[i]);
         }
         /* 通常 / 青天井 比較 */
         {
@@ -3687,7 +3755,7 @@ static void draw_sim_header(void)
     draw_plate(SIM_BACK_X, SIM_HEAD_Y, 52, SIM_HEAD_H, 0);
     draw_text_center(SIM_BACK_X + 26, SIM_HEAD_Y + 3, 0.44f, COL_WHITE,
                      "戻る");
-    draw_text_center(146, SIM_HEAD_Y + 2, 0.52f, COL_ACCENT,
+    draw_head_center(146, SIM_HEAD_Y + 2, 0.52f, COL_ACCENT,
                      "点数シミュレーション");
     draw_plate(SIM_PAGE_X, SIM_HEAD_Y, 80, SIM_HEAD_H, 1);
     draw_text_center(SIM_PAGE_X + 40, SIM_HEAD_Y + 3, 0.44f, COL_ACCENT,
@@ -4106,20 +4174,27 @@ int main(int argc, char *argv[])
     g_top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     g_bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     g_textbuf = C2D_TextBufNew(32768);
-    /* フォント読み込み (優先順: 同梱 → システム → 既定)。
-     * 同梱フォントは romfs の font.bcfnt (M PLUS Rounded 1c のサブセットを
-     * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
+    /* フォント読み込み (優先順: 同梱2系統 → システム → 既定)。
+     * 見出し=筆文字 Yuji Syuku、本文=明朝 Shippori Mincho の
+     * サブセットを mkbcfnt で変換したもの (build_fonts.sh)。
+     * 本体フォントには頼らない。片方だけ読めたらもう片方も代用する。 */
     romfsInit();
     settings_load();
     if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
     g_buttons = C2D_SpriteSheetLoad("romfs:/buttons.t3x");
-    g_font = C2D_FontLoad("romfs:/font.bcfnt");
-    if (g_font) {
-        g_font_source = "ROMFS";
+    g_font_body = C2D_FontLoad("romfs:/font-body.bcfnt");
+    g_font_head = C2D_FontLoad("romfs:/font-head.bcfnt");
+    if (g_font_body && g_font_head) {
+        g_font_source = "ROMFS2";
+    } else if (g_font_body || g_font_head) {
+        if (!g_font_body) g_font_body = g_font_head;
+        if (!g_font_head) g_font_head = g_font_body;
+        g_font_source = "ROMFS1";
     } else {
-        g_font = C2D_FontLoadSystem(CFG_REGION_JPN);
-        if (g_font) g_font_source = "SYSTEM";
+        g_font_body = C2D_FontLoadSystem(CFG_REGION_JPN);
+        g_font_head = g_font_body;
+        if (g_font_body) g_font_source = "SYSTEM";
     }
 
     while (aptMainLoop()) {
@@ -4491,7 +4566,10 @@ int main(int argc, char *argv[])
 
     if (g_tiles) C2D_SpriteSheetFree(g_tiles);
     if (g_buttons) C2D_SpriteSheetFree(g_buttons);
-    if (g_font) C2D_FontFree(g_font);
+    /* 代用で同一ポインタになっている場合は二重解放しない */
+    if (g_font_head && g_font_head != g_font_body)
+        C2D_FontFree(g_font_head);
+    if (g_font_body) C2D_FontFree(g_font_body);
     romfsExit();
     C2D_TextBufDelete(g_textbuf);
     C2D_Fini();
