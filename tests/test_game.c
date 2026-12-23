@@ -1168,6 +1168,115 @@ int main(void)
         CHECK(g.meld_count[0] == 4);
     }
 
+
+    /* ---- ローカル役追加分: オープンリーチ・連勝・連続槓・欠牌和 ---- */
+    {
+        MjGame g;
+        /* オープンリーチ宣言と通常宣言の委譲 */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 20261223u);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 1234567891233 + 4 (4を切って聴牌) */
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 3;
+        g.hands[0][3] = 2; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 1;
+        g.hands[1][0] = 4; g.hands[1][3] = 4; g.hands[1][6] = 4;
+        g.hands[1][8] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        g.local_yaku_mask = MJ_LOCAL_OPEN_RIICHI;
+        CHECK(mjg_declare_riichi_with_open(&g, 3, 1));
+        CHECK(g.riichi[0] == 1 && g.open_riichi[0] == 1);
+
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 20261224u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 3;
+        g.hands[0][3] = 2; g.hands[0][4] = 1; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 1;
+        g.hands[1][0] = 4; g.hands[1][3] = 4; g.hands[1][6] = 4;
+        g.hands[1][8] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        CHECK(mjg_declare_riichi_with(&g, 3));
+        CHECK(g.riichi[0] == 1 && g.open_riichi[0] == 0);
+    }
+    {
+        MjGame g;
+        MjEvalResult r;
+        /* 八連荘: 連勝7から和了で役満、次局へ持ち越し */
+        setup_pay_case(&g, 0, 0, 1);
+        g.local_yaku_mask = MJ_LOCAL_HACHIRENCHAN;
+        g.win_streak[0] = 7;
+        g.win_streak[1] = 3;
+        CHECK(mjg_can_tsumo(&g, &r));
+        CHECK((r.local_yaku_mask & MJ_LOCAL_HACHIRENCHAN) &&
+              r.is_yakuman);
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.win_streak[0] == 8 && g.win_streak[1] == 0);
+        mjg_next_round(&g, 0, 20261225u);
+        CHECK(g.win_streak[0] == 8);        /* 持ち越し */
+        CHECK(g.open_riichi[0] == 0 && g.consecutive_kan[0] == 0 &&
+              g.first_turn_kan_player == -1);
+        /* 流局で連勝リセット */
+        setup_ryuukyoku_case(&g, 0, 1, 0);
+        g.win_streak[0] = 5;
+        g.win_streak[1] = 2;
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.phase == MJG_PHASE_OVER);
+        CHECK(g.win_streak[0] == 0 && g.win_streak[1] == 0);
+    }
+    {
+        MjGame g;
+        /* 第1巡暗槓→連続槓→捨て牌でリセット */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 20261226u);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.discard_count[0] = g.discard_count[1] = 0;
+        g.any_call_made = 0;
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][3] = 2;
+        g.hands[1][4] = 4; g.hands[1][5] = 4; g.hands[1][6] = 4;
+        g.hands[1][8] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        CHECK(mjg_do_kan_closed(&g, 0));
+        CHECK(g.first_turn_kan_player == 0);
+        CHECK(g.consecutive_kan[0] == 1 && g.drawn_rinshan == 1);
+        CHECK(mjg_do_kan_closed(&g, 1));
+        CHECK(g.consecutive_kan[0] == 2);
+        CHECK(mjg_discard(&g, g.drawn_tile));
+        CHECK(g.consecutive_kan[0] == 0);
+        CHECK(g.first_turn_kan_player == -1);
+    }
+    {
+        MjGame g;
+        MjEvalResult r;
+        /* 欠牌和: 相手の河に待ち牌3が2枚+ドラ表示3+手牌の3が2枚。
+           和了牌自体を除いて見え5枚 */
+        mjg_setup(&g, MJ_SUIT_MAN, 1, 20261227u);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        /* player0: 1234567894563 (単騎3待ち) */
+        g.hands[0][0] = 1; g.hands[0][1] = 1; g.hands[0][2] = 2;
+        g.hands[0][3] = 2; g.hands[0][4] = 2; g.hands[0][5] = 2;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 1;
+        /* player1: 3を切る */
+        g.hands[1][0] = 4; g.hands[1][1] = 4; g.hands[1][3] = 4;
+        g.hands[1][2] = 2;
+        g.discards[1][0] = 2; g.discards[1][1] = 2;
+        g.discard_count[1] = 2;
+        g.discards[0][0] = 0;
+        g.discard_count[0] = 1;
+        g.dora_indicators[0] = 2;
+        g.dora_indicator_count = 1;
+        g.red_in_hand[0] = g.red_in_hand[1] = 0;
+        g.local_yaku_mask = MJ_LOCAL_KEPPAIHOU;
+        g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 2;
+        CHECK(mjg_discard(&g, 2));
+        CHECK(g.phase == MJG_PHASE_RON_CHECK);
+        CHECK(g.call_options & MJG_CALL_RON);
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK((r.local_yaku_mask & MJ_LOCAL_KEPPAIHOU) != 0);
+    }
+
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

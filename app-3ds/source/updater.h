@@ -5,8 +5,8 @@
  * CIA の TitleVersion もこの版に合わせて単調増加させること
  * (同版数以下だと AM が上書きインストールを拒否する。
  *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
-#define APP_VERSION "1.18.6"
-#define APP_VERSION_CODE 11806
+#define APP_VERSION "1.19.0"
+#define APP_VERSION_CODE 11900
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、

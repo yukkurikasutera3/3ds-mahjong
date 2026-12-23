@@ -22,7 +22,7 @@ extern "C" {
 #define SIM_TILE_TYPES 34
 #define SIM_MAX_MELDS 4
 #define SIM_MAX_DORA_IND 5
-#define SIM_MAX_YAKU 28
+#define SIM_MAX_YAKU 40
 
 /* 副露の種類。暗槓だけ門前を保つ。 */
 typedef enum {
@@ -60,10 +60,16 @@ typedef struct {
     int chankan;         /* 槍槓 (ロン前提) */
     int tenhou;          /* 天和 (親・ツモ・門前前提) */
     int chiihou;         /* 地和 (子・ツモ・門前前提) */
-    unsigned local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
+    MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
     int tsubame_gaeshi;  /* 燕返し: リーチ宣言牌でロン */
     int kanburi;         /* 槓振り: カン直後の打牌でロン */
     int renhou;          /* 人和: 子の第1ツモ前ロン (鳴きなし前提) */
+    int open_riichi;     /* オープンリーチ (riichi前提) */
+    int consecutive_kan; /* 連続槓回数 (連開花) */
+    int first_turn_kan;  /* 第1巡槓の嶺上 (頭槓和) */
+    int win_streak;      /* 何連勝目か (八連荘) */
+    int keppai_visible;  /* 待ち牌見え枚数、-1=不明 (欠牌和/単騎地獄) */
+    int aka_suits_mask;  /* 赤5がある色 bit0萬 bit1筒 bit2索 (赤ドラ三色) */
     int honba;           /* 本場数 */
     int kyotaku;         /* 供託 (リーチ棒) の本数 */
 } SimInput;

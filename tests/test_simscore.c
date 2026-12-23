@@ -113,6 +113,35 @@ static int total_eq(MjPoints p, long long v)
     return mj_points_eq_ll(p, v);
 }
 
+/* ローカル役テスト用: マスク指定で門前ロン手牌を評価する */
+static SimResult eval_mask(MjLocalMask mask, const char *hand,
+                           const char *win, SimStatus *st)
+{
+    SimInput in = base_input();
+    SimResult r;
+    in.local_yaku_mask = mask;
+    set_hand(&in, hand);
+    set_win(&in, win);
+    *st = sim_evaluate(&in, &r);
+    return r;
+}
+
+static int yaku_han_of(const SimResult *r, const char *name)
+{
+    int i;
+    for (i = 0; i < r->yaku_count; i++)
+        if (strcmp(r->yaku[i].name, name) == 0) return r->yaku[i].han;
+    return -999;
+}
+
+/* 青天井: 役一覧の合計+ドラ類 = aotenjou_han */
+static int aotenjou_consistent(const SimResult *r)
+{
+    int i, sum = r->dora_count + r->ura_count + r->aka_count;
+    for (i = 0; i < r->yaku_count; i++) sum += r->yaku[i].han;
+    return sum == r->aotenjou_han;
+}
+
 int main(void)
 {
     SimInput in;
@@ -684,6 +713,468 @@ int main(void)
     in.riichi = 2;
     CHECK(sim_evaluate(&in, &r) == SIM_OK);
     CHECK(!has_yaku(&r, "ダブルリーチ") && has_yaku(&r, "リーチ"));
+
+    /* ---------- 追加ローカル役 (LOCAL-YAKU-CANDIDATES.md) ---------- */
+    {
+        SimStatus st;
+        /* オープンリーチ2翻/オープンダブル3翻 (リーチ置換) */
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        in.riichi = 1; in.open_riichi = 1;
+        in.local_yaku_mask = MJ_LOCAL_OPEN_RIICHI;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "オープンリーチ") && !has_yaku(&r, "リーチ"));
+        CHECK(r.han == 3);   /* オープン2+断ヤオ1 */
+        in.riichi = 2;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "オープンダブルリーチ") && r.han == 4);
+
+        /* 連開花2翻 (嶺上置換) / 頭槓和役満 */
+        in = base_input();
+        add_meld(&in, SIM_MELD_KAN_CLOSED, "2222m");
+        set_hand(&in, "345p678s234s5s"); set_win(&in, "5s");
+        in.is_tsumo = 1; in.rinshan = 1; in.consecutive_kan = 2;
+        in.local_yaku_mask = MJ_LOCAL_RENKAIHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "連開花") && !has_yaku(&r, "嶺上開花"));
+        in.consecutive_kan = 1; in.first_turn_kan = 1;
+        in.local_yaku_mask = MJ_LOCAL_TOUKANHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "頭槓和") && r.yakuman_count == 1);
+
+        /* 八連荘: win_streak>=8 で役満 */
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        in.win_streak = 8;
+        in.local_yaku_mask = MJ_LOCAL_HACHIRENCHAN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "八連荘") && r.yakuman_count == 1);
+        in.win_streak = 7;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(!has_yaku(&r, "八連荘") && r.yakuman_count == 0);
+
+        /* 欠牌和: 辺張待ち+見え3枚で1翻、2枚では付かない */
+        in = base_input();
+        set_hand(&in, "12m345p678s234s55s"); set_win(&in, "3m");
+        in.keppai_visible = 3;
+        in.local_yaku_mask = MJ_LOCAL_KEPPAIHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "欠牌和") && r.han == 1);
+        in.keppai_visible = 2;
+        CHECK(sim_evaluate(&in, &r) == SIM_NO_YAKU);
+        /* 七対子でも欠牌和 (単騎扱い) */
+        in = base_input();
+        set_hand(&in, "1122m3344p5566s7s"); set_win(&in, "7s");
+        in.keppai_visible = 3;
+        in.local_yaku_mask = MJ_LOCAL_KEPPAIHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "欠牌和"));
+
+        /* 五心通貫: 一気通貫+5嵌張 */
+        r = eval_mask(MJ_LOCAL_GOUSHIN, "123m46m789m234p55p", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "五心通貫") &&
+              has_yaku(&r, "一気通貫") && r.han == 3);
+
+        /* 推不倒 (通常形・七対子) */
+        r = eval_mask(MJ_LOCAL_TOIPUTAO, "234p345p888p999p5p", "5p", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "推不倒") && r.han == 7);
+        r = eval_mask(MJ_LOCAL_TOIPUTAO, "1122334455889p", "9p", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "推不倒") &&
+              has_yaku(&r, "七対子"));
+
+        /* 跳牌刻・筋牌刻・頂三刻 */
+        r = eval_mask(MJ_LOCAL_CHOUPAIKOU, "333555777m234p5p", "5p", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "跳牌刻") == 2);
+        r = eval_mask(MJ_LOCAL_SUJIPAIKOU, "111444777m234p5p", "5p", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "筋牌刻") == 2);
+        r = eval_mask(MJ_LOCAL_CHOUSANKOU, "111555999m234p5p", "5p", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "頂三刻") == 2);
+
+        /* 四連刻役満 (三連刻と二重なし) */
+        r = eval_mask(MJ_LOCAL_SUURENKOU | MJ_LOCAL_SANRENKOU,
+                      "1112223334445m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "四連刻") &&
+              !has_yaku(&r, "三連刻") && r.yakuman_count >= 1);
+
+        /* 一色四順役満・門前 (一色三順/二盃口と二重なし) */
+        r = eval_mask(MJ_LOCAL_ISSOKU_YONJUN | MJ_LOCAL_ISSOKU,
+                      "2342342342345m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "一色四順") &&
+              !has_yaku(&r, "一色三順") && !has_yaku(&r, "二盃口") &&
+              r.yakuman_count == 1);
+
+        /* 金門橋役満 */
+        r = eval_mask(MJ_LOCAL_KINMONKYOU, "1233455677895m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "金門橋") &&
+              r.yakuman_count == 1);
+
+        /* 百万石役満 (萬清一色・合計100) */
+        r = eval_mask(MJ_LOCAL_HYAKUMANGOKU, "6667778889995m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "百万石") &&
+              r.yakuman_count >= 1);
+
+        /* 緑一色輪役満 (五索雀頭+緑牌、通常形・七対子) */
+        r = eval_mask(MJ_LOCAL_RYUUIISOURIN, "2223334446665s", "5s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "緑一色輪"));
+        r = eval_mask(MJ_LOCAL_RYUUIISOURIN, "22334466885s66z", "5s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "緑一色輪") &&
+              has_yaku(&r, "七対子"));
+
+        /* 純正緑一色ダブル (發なし、通常緑一色と二重なし) */
+        r = eval_mask(MJ_LOCAL_JUNSEI_RYUU, "2223334446668s", "8s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "純正緑一色") &&
+              !has_yaku(&r, "緑一色"));
+        r = eval_mask(0, "2223334446668s", "8s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "緑一色"));
+
+        /* 断紅和 門前3翻/鳴き2翻 (七対子でも成立) */
+        r = eval_mask(MJ_LOCAL_TANFONHOU, "234s222444888p5z", "5z", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "断紅和") == 3);
+        in = base_input();
+        add_meld(&in, SIM_MELD_PON, "222p");
+        set_hand(&in, "444888p111z5z"); set_win(&in, "5z");
+        in.local_yaku_mask = MJ_LOCAL_TANFONHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "断紅和") == 2);
+        r = eval_mask(MJ_LOCAL_TANFONHOU, "224488p1122334z", "4z", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "断紅和") == 3 &&
+              r.han == 8);   /* 七対子2+断紅和3+混一色3 */
+        /* 断紅和+黒一色七対子: 役満優先、青天井は一覧合計と一致 */
+        r = eval_mask(MJ_LOCAL_TANFONHOU | MJ_LOCAL_KUROISSHOKU,
+                      "224488p1122334z", "4z", &st);
+        CHECK(st == SIM_OK && r.yakuman_count == 1 &&
+              aotenjou_consistent(&r));
+
+        /* 五筒開花5翻 (嶺上置換) */
+        in = base_input();
+        add_meld(&in, SIM_MELD_KAN_CLOSED, "2222m");
+        set_hand(&in, "34p678s234s55s"); set_win(&in, "5p");
+        in.is_tsumo = 1; in.rinshan = 1;
+        in.local_yaku_mask = MJ_LOCAL_GOUPIN_KAIHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "五筒開花") == 5 &&
+              !has_yaku(&r, "嶺上開花"));
+
+        /* 二索槍槓5翻 (槍槓置換) */
+        in = base_input();
+        set_hand(&in, "234m345p678p34s55s"); set_win(&in, "2s");
+        in.chankan = 1;
+        in.local_yaku_mask = MJ_LOCAL_RYANSOU_CHANKAN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "二索槍槓") == 5 && !has_yaku(&r, "槍槓"));
+
+        /* 金鶏独立5翻 (一索裸単騎、十二落抬と二重なし) */
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        add_meld(&in, SIM_MELD_CHI, "345p");
+        add_meld(&in, SIM_MELD_CHI, "678s");
+        add_meld(&in, SIM_MELD_PON, "999m");
+        set_hand(&in, "1s"); set_win(&in, "1s");
+        in.local_yaku_mask = MJ_LOCAL_KINKEI | MJ_LOCAL_SHIIN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "金鶏独立") == 5 &&
+              !has_yaku(&r, "十二落抬"));
+
+        /* --- simのみ役 --- */
+        /* 独釣寒江雪5翻 (白裸単騎) */
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        add_meld(&in, SIM_MELD_CHI, "345p");
+        add_meld(&in, SIM_MELD_CHI, "678s");
+        add_meld(&in, SIM_MELD_PON, "999m");
+        set_hand(&in, "5z"); set_win(&in, "5z");
+        in.local_yaku_mask = MJ_LOCAL_DOKUCHOU | MJ_LOCAL_SHIIN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "独釣寒江雪") == 5 &&
+              !has_yaku(&r, "十二落抬"));
+
+        /* 三色通貫 門前2翻/鳴き1翻 */
+        r = eval_mask(MJ_LOCAL_SANSHOKU_TSUUKAN,
+                      "123m456p789s234s5s", "5s", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "三色通貫") == 2);
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "123m");
+        set_hand(&in, "456p789s234s5s"); set_win(&in, "5s");
+        in.local_yaku_mask = MJ_LOCAL_SANSHOKU_TSUUKAN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "三色通貫") == 1);
+
+        /* 三色連刻2翻 */
+        r = eval_mask(MJ_LOCAL_SANSHOKU_RENKOU,
+                      "111m222p333s234s5s", "5s", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "三色連刻") == 2);
+
+        /* 鏡同和2翻 */
+        r = eval_mask(MJ_LOCAL_KYOUDONHOU, "234789p234789s5m", "5m", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "鏡同和") == 2);
+
+        /* 二同刻2翻 */
+        in = base_input();
+        add_meld(&in, SIM_MELD_PON, "222p");
+        set_hand(&in, "555p222555s6m"); set_win(&in, "6m");
+        in.local_yaku_mask = MJ_LOCAL_RYAN_DOUKOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "二同刻") == 2);
+
+        /* 清盃口4翻 (二盃口置換) */
+        r = eval_mask(MJ_LOCAL_CHINPEIKOU, "345345m345345p5s", "5s", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "清盃口") == 4 &&
+              !has_yaku(&r, "二盃口") && r.han == 5);
+        r = eval_mask(0, "345345m345345p5s", "5s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "二盃口") && r.han == 4);
+
+        /* 赤ドラ三色2翻 (通常形・七対子) */
+        in = base_input();
+        set_hand(&in, "340m340p340s234s5p"); set_win(&in, "5p");
+        in.aka_suits_mask = 7;
+        in.local_yaku_mask = MJ_LOCAL_AKA_SANSHOKU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "赤ドラ三色") == 2 && r.aka_count == 3);
+        in = base_input();
+        set_hand(&in, "5511m5522p5533s4m"); set_win(&in, "4m");
+        in.aka_count = 3; in.aka_suits_mask = 7;
+        in.local_yaku_mask = MJ_LOCAL_AKA_SANSHOKU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "赤ドラ三色") && has_yaku(&r, "七対子"));
+
+        /* 三元七対子+1 / 四喜七対子+1 */
+        r = eval_mask(MJ_LOCAL_SANGEN_CHIITOI,
+                      "1122m334p556677z", "4p", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "三元七対子") == 1 &&
+              r.han == 3);
+        r = eval_mask(MJ_LOCAL_SUUSHI_CHIITOI,
+                      "2233m44p1122334z", "4z", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "四喜七対子") == 1 &&
+              r.han == 3);
+
+        /* 紅孔雀役満 */
+        in = base_input();
+        add_meld(&in, SIM_MELD_PON, "111s");
+        set_hand(&in, "555777999s7z"); set_win(&in, "7z");
+        in.local_yaku_mask = MJ_LOCAL_BENIKUJAKU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "紅孔雀") && r.yakuman_count == 1);
+
+        /* 紅一点役満 (通常形・七対子) */
+        r = eval_mask(MJ_LOCAL_KOUITTEN, "222333444666s7z", "7z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "紅一点"));
+        r = eval_mask(MJ_LOCAL_KOUITTEN, "2233446688s667z", "7z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "紅一点") &&
+              has_yaku(&r, "七対子"));
+
+        /* 黒一色役満 (通常形・七対子) */
+        r = eval_mask(MJ_LOCAL_KUROISSHOKU, "222444888p1112z", "2z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "黒一色"));
+        r = eval_mask(MJ_LOCAL_KUROISSHOKU, "224488p1122334z", "4z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "黒一色") &&
+              r.yakuman_count == 1);
+
+        /* 東北新幹線役満・門前のみ */
+        r = eval_mask(MJ_LOCAL_TOUHOKU_SHINKANSEN,
+                      "123456789s1114z", "4z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "東北新幹線") &&
+              r.yakuman_count == 1);
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "123s");
+        set_hand(&in, "456789s1114z"); set_win(&in, "4z");
+        in.local_yaku_mask = MJ_LOCAL_TOUHOKU_SHINKANSEN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(!has_yaku(&r, "東北新幹線"));
+
+        /* 東北自動車道役満 */
+        r = eval_mask(MJ_LOCAL_TOUHOKU_JIDOUSHADOU,
+                      "222444666p1114z", "4z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "東北自動車道") &&
+              r.yakuman_count >= 1);
+
+        /* 花鳥風月役満 / 風花雪月役満 */
+        r = eval_mask(MJ_LOCAL_KACHOU_FUUGETSU,
+                      "555p111s111z111p5m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "花鳥風月") &&
+              r.yakuman_count >= 1);
+        r = eval_mask(MJ_LOCAL_FUUKA_SETSUGETSU,
+                      "111z555p555z111p5m", "5m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "風花雪月") &&
+              r.yakuman_count >= 1);
+
+        /* 青ノ洞門役満 */
+        r = eval_mask(MJ_LOCAL_AONODOMON, "222444888p6661z", "1z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "青ノ洞門") &&
+              r.yakuman_count >= 1);
+
+        /* 南北戦争役満 (特殊形) */
+        r = eval_mask(MJ_LOCAL_NANBOKU_SENSOU,
+                      "222444z1115668m", "8m", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "南北戦争") &&
+              r.yakuman_count == 1);
+        r = eval_mask(0, "222444z1115668m", "8m", &st);
+        CHECK(st == SIM_NOT_WIN);
+
+        /* 十三不塔役満 (特殊形) */
+        r = eval_mask(MJ_LOCAL_SHISANPUTA, "159m159p15s12345z", "1z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "十三不塔") &&
+              r.yakuman_count == 1);
+        r = eval_mask(0, "159m159p15s12345z", "1z", &st);
+        CHECK(st == SIM_NOT_WIN);
+
+        /* 十三無靠役満 (特殊形) */
+        r = eval_mask(MJ_LOCAL_SHISANWUKAO, "159m159p15s12345z", "6z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "十三無靠") &&
+              r.yakuman_count == 1);
+
+        /* 七星無靠5翻 (特殊形)。十三無靠と両方有効なら役満優先 */
+        r = eval_mask(MJ_LOCAL_SHICHISEI_WUKAO,
+                      "159m159p1s123456z", "7z", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "七星無靠") == 5 &&
+              r.han == 5 && total_eq(r.normal.total, 8000));
+        r = eval_mask(MJ_LOCAL_SHICHISEI_WUKAO | MJ_LOCAL_SHISANWUKAO,
+                      "159m159p1s123456z", "7z", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "十三無靠") &&
+              r.yakuman_count == 1);
+
+        /* 双竜争珠5翻 (鏡同和と二重なし) */
+        r = eval_mask(MJ_LOCAL_SOURYUU | MJ_LOCAL_KYOUDONHOU,
+                      "234678m234678s5p", "5p", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "双竜争珠") == 5 &&
+              !has_yaku(&r, "鏡同和"));
+
+        /* --- 減点役 M1-M8 --- */
+        /* M1 中張偏重: 清一色+断ヤオで-1 */
+        r = eval_mask(MJ_LOCAL_MINUS_CHUCHOU,
+                      "2342343453456m", "6m", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "中張偏重") == -1 &&
+              r.han == 10 && aotenjou_consistent(&r));
+        r = eval_mask(0, "2342343453456m", "6m", &st);
+        CHECK(st == SIM_OK && r.han == 11);
+
+        /* M2 三副露: 副露3面子で-1、十二落抬では無効 */
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        add_meld(&in, SIM_MELD_CHI, "345p");
+        add_meld(&in, SIM_MELD_PON, "555z");
+        set_hand(&in, "234s5s"); set_win(&in, "5s");
+        add_dora(&in, "4s");
+        in.local_yaku_mask = MJ_LOCAL_MINUS_SANFURO;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "三副露") == -1 && r.han == 2);
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        add_meld(&in, SIM_MELD_CHI, "345p");
+        add_meld(&in, SIM_MELD_PON, "555z");
+        add_meld(&in, SIM_MELD_CHI, "678s");
+        set_hand(&in, "5s"); set_win(&in, "5s");
+        in.local_yaku_mask = MJ_LOCAL_SHIIN | MJ_LOCAL_MINUS_SANFURO;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "十二落抬") && !has_yaku(&r, "三副露"));
+
+        /* M3 単騎地獄: 見え2枚で-1、3枚では欠牌和が優先 */
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        in.keppai_visible = 2;
+        in.local_yaku_mask = MJ_LOCAL_MINUS_TANKI_JIGOKU |
+                             MJ_LOCAL_KEPPAIHOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_NO_YAKU);
+        CHECK(has_yaku(&r, "単騎地獄") && !has_yaku(&r, "欠牌和"));
+        in.keppai_visible = 3;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "欠牌和") && !has_yaku(&r, "単騎地獄") &&
+              r.han == 2);
+        /* 七対子でも単騎地獄 */
+        in = base_input();
+        set_hand(&in, "1122m3344p5566s7s"); set_win(&in, "7s");
+        in.keppai_visible = 2;
+        in.local_yaku_mask = MJ_LOCAL_MINUS_TANKI_JIGOKU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "単騎地獄") && r.han == 1);
+
+        /* M4 平和崩れ: 全順子で平和でないと-1、平和なら付かない */
+        in = base_input();
+        set_hand(&in, "234m345p678s24s55s"); set_win(&in, "3s");
+        add_dora(&in, "2s");
+        in.local_yaku_mask = MJ_LOCAL_MINUS_PINFU_KUZURE;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "平和崩れ") == -1 && r.han == 1);
+        r = eval_mask(MJ_LOCAL_MINUS_PINFU_KUZURE,
+                      "234m345p678s23s55s", "4s", &st);
+        CHECK(st == SIM_OK && has_yaku(&r, "平和") &&
+              !has_yaku(&r, "平和崩れ"));
+
+        /* M5 闇聴: 門前非リーチロンで-1、ツモでは付かない */
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        add_dora(&in, "4s");
+        in.local_yaku_mask = MJ_LOCAL_MINUS_ANCHAN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "闇聴") == -1 && r.han == 2);
+        in.is_tsumo = 1;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(!has_yaku(&r, "闇聴"));
+
+        /* M6 小石高: 清一色で数字合計35以下 (この手は合計35) */
+        r = eval_mask(MJ_LOCAL_MINUS_KOISHI,
+                      "1112223332344m", "4m", &st);
+        CHECK(st == SIM_OK && yaku_han_of(&r, "小石高") == -1 &&
+              r.han == 7);   /* 清一色6+三暗刻2-1 */
+
+        /* M7 素手: ドラなしで-1、合計0翻は役なし */
+        r = eval_mask(MJ_LOCAL_MINUS_SUDE,
+                      "234m345p678s234s5s", "5s", &st);
+        CHECK(st == SIM_NO_YAKU && has_yaku(&r, "素手") &&
+              r.aotenjou_han == 0);
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        add_dora(&in, "4s");
+        in.local_yaku_mask = MJ_LOCAL_MINUS_SUDE;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(!has_yaku(&r, "素手") && r.han == 3);
+
+        /* M8 鳴き一盃口: 鳴きで同順子2組-1、一色三順では無効 */
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        set_hand(&in, "234m345p678s5s"); set_win(&in, "5s");
+        add_dora(&in, "4s");
+        in.local_yaku_mask = MJ_LOCAL_MINUS_NAKI_IIPEIKOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(yaku_han_of(&r, "鳴き一盃口") == -1 && r.han == 2);
+        in = base_input();
+        add_meld(&in, SIM_MELD_CHI, "234m");
+        set_hand(&in, "234234m345p5p"); set_win(&in, "5p");
+        in.local_yaku_mask = MJ_LOCAL_ISSOKU |
+                             MJ_LOCAL_MINUS_NAKI_IIPEIKOU;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(has_yaku(&r, "一色三順") && !has_yaku(&r, "鳴き一盃口"));
+
+        /* 減点は役満では無効 */
+        r = eval_mask(MJ_LOCAL_MINUS_CHUCHOU | MJ_LOCAL_MINUS_SANFURO |
+                      MJ_LOCAL_MINUS_TANKI_JIGOKU |
+                      MJ_LOCAL_MINUS_PINFU_KUZURE | MJ_LOCAL_MINUS_ANCHAN |
+                      MJ_LOCAL_MINUS_KOISHI | MJ_LOCAL_MINUS_SUDE |
+                      MJ_LOCAL_MINUS_NAKI_IIPEIKOU,
+                      "1112223334445m", "5m", &st);
+        CHECK(st == SIM_OK && r.yakuman_count >= 1 &&
+              !has_yaku(&r, "素手") && !has_yaku(&r, "闇聴") &&
+              aotenjou_consistent(&r));
+
+        /* 減点で数え役満が三倍満へ格下げ */
+        in = base_input();
+        set_hand(&in, "2342343453456m"); set_win(&in, "6m");
+        add_dora(&in, "5m");   /* ドラ6萬x2、一般役11翻と合わせて13翻 */
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(r.han == 13 && r.kazoe == 1);
+        in.local_yaku_mask = MJ_LOCAL_MINUS_ANCHAN;
+        CHECK(sim_evaluate(&in, &r) == SIM_OK);
+        CHECK(r.han == 12 && r.kazoe == 0 &&
+              strcmp(r.limit_name, "三倍満") == 0 &&
+              aotenjou_consistent(&r));
+
+        /* 新入力の範囲検証 */
+        in = base_input();
+        set_hand(&in, "234m345p678s234s5s"); set_win(&in, "5s");
+        in.aka_suits_mask = 8;
+        CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+        in.aka_suits_mask = 0; in.keppai_visible = 5;
+        CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+    }
 
     printf("simscore: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

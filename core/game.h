@@ -66,7 +66,7 @@ typedef struct {
     int aka_total;      /* 赤ドラ枚数 0〜4 */
     int aotenjou;       /* 青天井なら 1 */
     int shibari;        /* MJG_SHIBARI_* */
-    unsigned local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
+    MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
 } MjgRules;
 
 typedef enum {
@@ -145,7 +145,11 @@ typedef struct {
     int naki_rule;                  /* MJG_NAKI_* (対局ルール、全員対象) */
     int dora_display;               /* 開始時のドラ表示枚数 0/1/2 (0=ドラなし) */
     int shibari;                    /* MJG_SHIBARI_* (和了縛り) */
-    unsigned local_yaku_mask;       /* 有効なローカル役 (MJ_LOCAL_*) */
+    MjLocalMask local_yaku_mask;       /* 有効なローカル役 (MJ_LOCAL_*) */
+    int open_riichi[MJG_PLAYERS];
+    int consecutive_kan[MJG_PLAYERS];
+    int first_turn_kan_player; /* 第1巡槓をした人、無ければ-1 */
+    int win_streak[MJG_PLAYERS]; /* 現在の連勝数 (次局へ持ち越し) */
     int furiten_same_turn[MJG_PLAYERS];
     int furiten_riichi[MJG_PLAYERS];
     int forbidden_discard;      /* 鳴き直後の食い替え禁止牌。無ければ -1 */
@@ -214,6 +218,7 @@ int mjg_declare_riichi(MjGame *g, int *out_rank);
 int mjg_riichi_discards(const MjGame *g, int out[MJ_RANKS]);
 /* 指定牌を切ってリーチ宣言 (切れない牌なら 0) */
 int mjg_declare_riichi_with(MjGame *g, int rank);
+int mjg_declare_riichi_with_open(MjGame *g, int rank, int open_riichi);
 int mjg_discard(MjGame *g, int rank);
 int mjg_do_tsumo(MjGame *g);
 int mjg_do_ron(MjGame *g);

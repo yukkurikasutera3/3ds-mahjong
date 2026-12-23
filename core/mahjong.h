@@ -122,28 +122,77 @@ enum {
     MJ_YAKU_JUNSEI_CHUUREN = 1u << 29  /* 純正九蓮宝燈 (ダブル役満) */
 };
 
-/* ローカル役フラグ (EvalResult.local_yaku_mask)。
- * 雀魂のローカル役14種。ルール設定で役ごとにON/OFFし、
- * 有効な役のビットマスクを MjEvalContext.local_yaku_mask で渡す。
- * 五門斉・大七星は字牌/多色が要るため対局coreでは成立せず、
- * 点数シミュレーション (simscore) 側でのみ判定する (ビットは共通定義)。 */
-enum {
-    MJ_LOCAL_TSUBAME   = 1u << 0,   /* 燕返し 1翻: リーチ宣言牌でロン */
-    MJ_LOCAL_KANBURI   = 1u << 1,   /* 槓振り 1翻: カン直後の打牌でロン */
-    MJ_LOCAL_SHIIN     = 1u << 2,   /* 十二落抬 1翻: 4面子全副露の単騎 */
-    MJ_LOCAL_SANRENKOU = 1u << 3,   /* 三連刻 2翻 */
-    MJ_LOCAL_UUMENCHII = 1u << 4,   /* 五門斉 2翻 (simのみ) */
-    MJ_LOCAL_ISSOKU    = 1u << 5,   /* 一色三順 3翻 (食い下がり2翻) */
-    MJ_LOCAL_IPPIN     = 1u << 6,   /* 一筒摸月 5翻: 海底ツモが一筒 */
-    MJ_LOCAL_KYUUPIN   = 1u << 7,   /* 九筒撈魚 5翻: 河底ロンが九筒 */
-    MJ_LOCAL_RENHOU    = 1u << 8,   /* 人和 役満: 子の第1ツモ前ロン */
-    MJ_LOCAL_DAISHARIN = 1u << 9,   /* 大車輪 役満: 筒子2-8対子7組 */
-    MJ_LOCAL_DAICHIKURIN = 1u << 10,/* 大竹林 役満: 索子2-8対子7組 */
-    MJ_LOCAL_DAISUURIN = 1u << 11,  /* 大数隣 役満: 萬子2-8対子7組 */
-    MJ_LOCAL_ISHINOU   = 1u << 12,  /* 石の上にも三年 役満: ダブルリーチ+海底/河底 */
-    MJ_LOCAL_DAISHICHISEI = 1u << 13, /* 大七星 ダブル役満: 字牌7種七対子 (simのみ) */
-    MJ_LOCAL_ALL = (1u << 14) - 1     /* 14種すべて有効 */
-};
+/* ローカル役フラグ (EvalResult.local_yaku_mask)。64bitマスク。
+ * 雀魂14種 + LOCAL-YAKU-CANDIDATES.md 追加52種のうち真似満を除く51種
+ * (真似満は和了役でなく精算仕様が未確定のため未実装)。
+ * simのみの役は対局coreでは成立せず simscore 側でのみ判定する。 */
+typedef uint64_t MjLocalMask;
+#define MJ_LOCAL_TSUBAME (1ULL << 0) /* 燕返し 1翻 */
+#define MJ_LOCAL_KANBURI (1ULL << 1) /* 槓振り 1翻 */
+#define MJ_LOCAL_SHIIN (1ULL << 2) /* 十二落抬 1翻 */
+#define MJ_LOCAL_SANRENKOU (1ULL << 3) /* 三連刻 2翻 */
+#define MJ_LOCAL_UUMENCHII (1ULL << 4) /* 五門斉 2翻 (simのみ) */
+#define MJ_LOCAL_ISSOKU (1ULL << 5) /* 一色三順 3翻 (食い下がり2翻) */
+#define MJ_LOCAL_IPPIN (1ULL << 6) /* 一筒摸月 5翻 */
+#define MJ_LOCAL_KYUUPIN (1ULL << 7) /* 九筒撈魚 5翻 */
+#define MJ_LOCAL_RENHOU (1ULL << 8) /* 人和 役満 */
+#define MJ_LOCAL_DAISHARIN (1ULL << 9) /* 大車輪 役満 */
+#define MJ_LOCAL_DAICHIKURIN (1ULL << 10) /* 大竹林 役満 */
+#define MJ_LOCAL_DAISUURIN (1ULL << 11) /* 大数隣 役満 */
+#define MJ_LOCAL_ISHINOU (1ULL << 12) /* 石の上にも三年 役満 */
+#define MJ_LOCAL_DAISHICHISEI (1ULL << 13) /* 大七星 ダブル役満 (simのみ) */
+#define MJ_LOCAL_OPEN_RIICHI (1ULL << 14) /* オープンリーチ 2翻/オープンダブル3翻 (リーチ置換、同一トグル) */
+#define MJ_LOCAL_RENKAIHOU (1ULL << 15) /* 連開花 2翻 (嶺上置換) */
+#define MJ_LOCAL_TOUKANHOU (1ULL << 16) /* 頭槓和 役満 */
+#define MJ_LOCAL_HACHIRENCHAN (1ULL << 17) /* 八連荘 役満 */
+#define MJ_LOCAL_KEPPAIHOU (1ULL << 18) /* 欠牌和 1翻 */
+#define MJ_LOCAL_GOUSHIN (1ULL << 19) /* 五心通貫 1翻 */
+#define MJ_LOCAL_TOIPUTAO (1ULL << 20) /* 推不倒 1翻 (筒/索) */
+#define MJ_LOCAL_CHOUPAIKOU (1ULL << 21) /* 跳牌刻 2翻 */
+#define MJ_LOCAL_SUJIPAIKOU (1ULL << 22) /* 筋牌刻 2翻 */
+#define MJ_LOCAL_CHOUSANKOU (1ULL << 23) /* 頂三刻 2翻 */
+#define MJ_LOCAL_SUURENKOU (1ULL << 24) /* 四連刻 役満 */
+#define MJ_LOCAL_ISSOKU_YONJUN (1ULL << 25) /* 一色四順 役満 */
+#define MJ_LOCAL_KINMONKYOU (1ULL << 26) /* 金門橋 役満 */
+#define MJ_LOCAL_HYAKUMANGOKU (1ULL << 27) /* 百万石 役満 (萬) */
+#define MJ_LOCAL_RYUUIISOURIN (1ULL << 28) /* 緑一色輪 役満 (索) */
+#define MJ_LOCAL_JUNSEI_RYUU (1ULL << 29) /* 純正緑一色 ダブル役満 (索) */
+#define MJ_LOCAL_TANFONHOU (1ULL << 30) /* 断紅和 3翻/鳴き2翻 (筒/索) */
+#define MJ_LOCAL_SHISANPUTA (1ULL << 31) /* 十三不塔 役満 (simのみ) */
+#define MJ_LOCAL_SHISANWUKAO (1ULL << 32) /* 十三無靠 役満 (simのみ) */
+#define MJ_LOCAL_GOUPIN_KAIHOU (1ULL << 33) /* 五筒開花 5翻 (筒) */
+#define MJ_LOCAL_RYANSOU_CHANKAN (1ULL << 34) /* 二索槍槓 5翻 (索) */
+#define MJ_LOCAL_KINKEI (1ULL << 35) /* 金鶏独立 5翻 (索) */
+#define MJ_LOCAL_DOKUCHOU (1ULL << 36) /* 独釣寒江雪 5翻 (simのみ) */
+#define MJ_LOCAL_SANSHOKU_TSUUKAN (1ULL << 37) /* 三色通貫 2翻/鳴き1翻 (simのみ) */
+#define MJ_LOCAL_SANSHOKU_RENKOU (1ULL << 38) /* 三色連刻 2翻 (simのみ) */
+#define MJ_LOCAL_KYOUDONHOU (1ULL << 39) /* 鏡同和 2翻 (simのみ) */
+#define MJ_LOCAL_RYAN_DOUKOU (1ULL << 40) /* 二同刻 2翻 (simのみ) */
+#define MJ_LOCAL_CHINPEIKOU (1ULL << 41) /* 清盃口 4翻 (simのみ、二盃口置換) */
+#define MJ_LOCAL_AKA_SANSHOKU (1ULL << 42) /* 赤ドラ三色 2翻 (simのみ) */
+#define MJ_LOCAL_SANGEN_CHIITOI (1ULL << 43) /* 三元七対子 七対子+1翻 (simのみ) */
+#define MJ_LOCAL_SUUSHI_CHIITOI (1ULL << 44) /* 四喜七対子 七対子+1翻 (simのみ) */
+#define MJ_LOCAL_BENIKUJAKU (1ULL << 45) /* 紅孔雀 役満 (simのみ) */
+#define MJ_LOCAL_KOUITTEN (1ULL << 46) /* 紅一点 役満 (simのみ) */
+#define MJ_LOCAL_KUROISSHOKU (1ULL << 47) /* 黒一色 役満 (simのみ) */
+#define MJ_LOCAL_TOUHOKU_SHINKANSEN (1ULL << 48) /* 東北新幹線 役満 (simのみ) */
+#define MJ_LOCAL_TOUHOKU_JIDOUSHADOU (1ULL << 49) /* 東北自動車道 役満 (simのみ) */
+#define MJ_LOCAL_KACHOU_FUUGETSU (1ULL << 50) /* 花鳥風月 役満 (simのみ) */
+#define MJ_LOCAL_FUUKA_SETSUGETSU (1ULL << 51) /* 風花雪月 役満 (simのみ) */
+#define MJ_LOCAL_AONODOMON (1ULL << 52) /* 青ノ洞門 役満 (simのみ) */
+#define MJ_LOCAL_NANBOKU_SENSOU (1ULL << 53) /* 南北戦争 役満 (simのみ) */
+#define MJ_LOCAL_SHICHISEI_WUKAO (1ULL << 54) /* 七星無靠 5翻 (simのみ) */
+#define MJ_LOCAL_SOURYUU (1ULL << 55) /* 双竜争珠 5翻 (simのみ) */
+#define MJ_LOCAL_MINUS_CHUCHOU (1ULL << 56) /* 中張偏重 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_SANFURO (1ULL << 57) /* 三副露 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_TANKI_JIGOKU (1ULL << 58) /* 単騎地獄 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_PINFU_KUZURE (1ULL << 59) /* 平和崩れ -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_ANCHAN (1ULL << 60) /* 闇聴 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_KOISHI (1ULL << 61) /* 小石高 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_SUDE (1ULL << 62) /* 素手 -1翻 (自作減点) */
+#define MJ_LOCAL_MINUS_NAKI_IIPEIKOU (1ULL << 63) /* 鳴き一盃口 -1翻 (自作減点) */
+#define MJ_LOCAL_COUNT 64
+#define MJ_LOCAL_ALL (~0ULL)
 
 /* 和了評価の文脈 */
 typedef struct {
@@ -163,10 +212,15 @@ typedef struct {
     int houtei;         /* 河底ロンなら 1 */
     int tenhou;         /* 天和なら 1 */
     int chiihou;        /* 地和なら 1 */
-    unsigned local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_* の OR、個別切り替え) */
+    MjLocalMask local_yaku_mask; /* 有効なローカル役 */
     int tsubame_gaeshi; /* ロン牌が相手のリーチ宣言牌なら 1 */
     int kanburi;        /* ロン牌が相手のカン直後の打牌なら 1 */
     int renhou;         /* 子の第1ツモ前ロン (鳴きなし) なら 1 */
+    int open_riichi;    /* オープンリーチ宣言なら1 (riichi前提) */
+    int consecutive_kan;/* 連続槓の回数 (連開花用、嶺上ツモ時) */
+    int first_turn_kan; /* 第1巡の槓からの嶺上なら1 (頭槓和用) */
+    int win_streak;     /* この和了が何連勝目か (八連荘用、1始まり) */
+    int keppai_visible; /* 待ち牌の見え枚数 (和了牌を除く。欠牌和/単騎地獄用、-1=不明) */
     int aotenjou;       /* 青天井: 満貫打ち切りなしで符×2^(翻+2) を伸ばす */
 } MjEvalContext;
 
@@ -174,7 +228,7 @@ typedef struct {
 typedef struct {
     int is_win;         /* 和了形かどうか */
     unsigned yaku_mask; /* MJ_YAKU_* の OR。0 なら役なし (和了形でも不可) */
-    unsigned local_yaku_mask; /* MJ_LOCAL_* の OR (ローカル役) */
+    MjLocalMask local_yaku_mask; /* MJ_LOCAL_* の OR */
     int han;            /* 翻数 (役満は 13 として返す) */
     int fu;             /* 符 (七対子は 25) */
     int is_yakuman;     /* 役満 (数え含む) なら 1 */
@@ -303,10 +357,10 @@ int mj_yaku_is_yakuman(unsigned bit);
 
 /* ローカル役1つの翻数 (結果画面の役一覧用)。一色三順は食い下がり
  * (3->2)。役満役は13、大七星は26。 */
-int mj_local_yaku_han(unsigned bit, int menzen);
+int mj_local_yaku_han(MjLocalMask bit, int menzen);
 
 /* ローカル役が役満役なら 1 */
-int mj_local_yaku_is_yakuman(unsigned bit);
+int mj_local_yaku_is_yakuman(MjLocalMask bit);
 
 /*
  * 結果画面の役一覧プレート配置 (上画面400x240)。
