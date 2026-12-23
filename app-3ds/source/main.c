@@ -583,6 +583,7 @@ typedef enum {
     UI_PLAYERS,     /* 人数選択 (ホーム) */
     UI_MODES,       /* モード選択 (◀▶ページ送り) */
     UI_RULES,       /* ルール設定 */
+    UI_LOCAL_RULES, /* ローカル役の個別設定 (ルール設定から開く) */
     UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS, UI_SIM
 } UiState;
 
@@ -593,12 +594,14 @@ static int g_players_sel = 1;           /* 人数選択の選択行 0..3 (1人..
 static int g_last_players = 0;          /* 前回遊んだ人数 (0=なし、前回再開用) */
 static int g_mode_page = 0;             /* モード選択のページ */
 static int g_mode_sel = 0;              /* モード選択の選択位置 (一覧内の通し番号) */
-static int g_rules_sel = 0;             /* ルール設定の選択行 0..5 */
+static int g_rules_sel = 0;             /* ルール設定の選択行 0..6 */
 static int g_rules_page = 0;            /* ルール設定のページ (明示操作でのみ送る) */
 static int g_rules_focus = 0;           /* 0..2=行 3=◀ 4=対局開始 5=▶ (ページ内ループ) */
 static int g_rule_naki = MJG_NAKI_ARI;  /* 鳴き (対局ルール) */
 static int g_rule_dora = 1;             /* ドラ表示 0/1/2 */
 static int g_rule_shibari = MJG_SHIBARI_1HAN; /* 和了縛り (標準プリセット) */
+static unsigned g_local_yaku_mask = 0; /* 使用するローカル役 (役ごとにON/OFF) */
+static int g_local_sel = 0;             /* ローカル役個別設定の選択 0..13 */
 static MjGame g_game;
 static int g_dealer = 0;                /* 初局はプレイヤーが親 */
 static unsigned g_seed_counter = 1;
@@ -641,6 +644,7 @@ static void settings_save(void)
     fprintf(f, "rule_naki=%d\n", g_rule_naki);
     fprintf(f, "rule_dora=%d\n", g_rule_dora);
     fprintf(f, "rule_shibari=%d\n", g_rule_shibari);
+    fprintf(f, "local_yaku_mask=%u\n", g_local_yaku_mask);
     fclose(f);
 }
 
@@ -675,6 +679,7 @@ static void settings_load(void)
 {
     FILE *f = fopen(SETTINGS_PATH, "r");
     char line[64];
+    int local_mask_seen = 0;
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         int v;
@@ -704,6 +709,13 @@ static void settings_load(void)
             g_rule_shibari = (v >= MJG_SHIBARI_NONE &&
                               v <= MJG_SHIBARI_YAKUMAN)
                            ? v : MJG_SHIBARI_1HAN;
+        else if (settings_parse_int(line, "local_yaku_mask", &v)) {
+            g_local_yaku_mask = (v < 0 ? 0u : (unsigned)v) & MJ_LOCAL_ALL;
+            local_mask_seen = 1;
+        } else if (!local_mask_seen &&
+                   settings_parse_int(line, "local_yaku", &v))
+            /* 旧形式の一括ON/OFFは全ON/全OFFとして引き継ぐ */
+            g_local_yaku_mask = v ? MJ_LOCAL_ALL : 0;
     }
     fclose(f);
 }
@@ -759,6 +771,7 @@ static void start_game(void)
     rules.aka_total = g_aka_count;
     rules.aotenjou = g_aotenjou;
     rules.shibari = g_rule_shibari;
+    rules.local_yaku_mask = g_local_yaku_mask;
     mjg_setup_rules(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
                     &rules);
     g_game.call_enabled[0] = !g_naki_nashi;
@@ -786,6 +799,7 @@ static void rematch(void)
     g_game.naki_rule = g_rule_naki;
     g_game.dora_display = g_rule_dora;
     g_game.shibari = g_rule_shibari;
+    g_game.local_yaku_mask = g_local_yaku_mask;
     mjg_next_round(&g_game, g_dealer, next_seed());
     g_game.call_enabled[0] = !g_naki_nashi;
     g_ui = UI_GAME;
@@ -1416,13 +1430,79 @@ static void draw_modes_bottom(void)
                      "L・Rでも送れる");
 }
 
+/* --- ローカル役 (雀魂14種、役ごとに切り替え) --- */
+typedef struct {
+    unsigned bit;
+    const char *name;
+    const char *han;
+    const char *desc1;
+    const char *desc2;
+} LocalYakuDef;
+
+static const LocalYakuDef g_local_defs[14] = {
+    { MJ_LOCAL_TSUBAME, "燕返し", "1翻",
+      "相手のリーチ宣言牌でロンすると成立します。",
+      "宣言牌でロンされたリーチは不成立です。" },
+    { MJ_LOCAL_KANBURI, "槓振り", "1翻",
+      "相手がカンした直後の打牌でロンすると成立します。",
+      "槍槓とは別の役です。" },
+    { MJ_LOCAL_SHIIN, "十二落抬", "1翻",
+      "4面子すべてを副露し、単騎待ちで和了します。",
+      "暗槓が含まれる場合は成立しません。" },
+    { MJ_LOCAL_SANRENKOU, "三連刻", "2翻",
+      "同色で連続する3つの刻子または槓子です。",
+      "対々和・三暗刻とも複合します。" },
+    { MJ_LOCAL_UUMENCHII, "五門斉", "2翻",
+      "萬子・筒子・索子・風牌・三元牌をすべて使います。",
+      "2人清一色では成立せず、点数計算でのみ付きます。" },
+    { MJ_LOCAL_ISSOKU, "一色三順", "3翻（鳴き2翻）",
+      "同色・同数の順子を3組作ります。",
+      "一盃口とは複合しません。" },
+    { MJ_LOCAL_IPPIN, "一筒摸月", "5翻",
+      "海底ツモの和了牌が一筒です。",
+      "筒子選択時のみ。海底摸月とは複合しません。" },
+    { MJ_LOCAL_KYUUPIN, "九筒撈魚", "5翻",
+      "河底ロンの和了牌が九筒です。",
+      "筒子選択時のみ。河底撈魚とは複合しません。" },
+    { MJ_LOCAL_RENHOU, "人和", "役満",
+      "子が第1ツモ前にロンすると成立します。",
+      "途中で鳴き・暗槓が入ると成立しません。" },
+    { MJ_LOCAL_DAISHARIN, "大車輪", "役満",
+      "筒子2〜8の対子7組を門前で作ります。", "" },
+    { MJ_LOCAL_DAICHIKURIN, "大竹林", "役満",
+      "索子2〜8の対子7組を門前で作ります。", "" },
+    { MJ_LOCAL_DAISUURIN, "大数隣", "役満",
+      "萬子2〜8の対子7組を門前で作ります。", "" },
+    { MJ_LOCAL_ISHINOU, "石の上にも三年", "役満",
+      "ダブルリーチで海底摸月または河底撈魚です。", "" },
+    { MJ_LOCAL_DAISHICHISEI, "大七星", "ダブル役満",
+      "字牌7種すべての七対子を門前で作ります。",
+      "2人清一色では成立せず、点数計算でのみ付きます。" },
+};
+
+static int local_yaku_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < 14; i++)
+        if (g_local_yaku_mask & g_local_defs[i].bit) n++;
+    return n;
+}
+
+static void local_yaku_set_mask(unsigned mask)
+{
+    mask &= MJ_LOCAL_ALL;
+    if (g_local_yaku_mask == mask) return;
+    g_local_yaku_mask = mask;
+    settings_save();
+}
+
 /* --- ルール設定 --- */
 /*
- * 項目6件を3件/ページで出す。プリセット帯 (標準/硬派/インフレ/カスタム)
- * は使用色以外の5項目に効く。値を個別に変えると自動でカスタム表示。
+ * 項目7件を3件/ページで出す。プリセット帯 (標準/硬派/インフレ/カスタム)
+ * は使用色以外の6項目に効く。値を個別に変えると自動でカスタム表示。
  * 青天井・赤ドラは歯車設定と同じ変数を共有する。
  */
-#define RULE_COUNT 6
+#define RULE_COUNT 7
 #define RULE_PER_PAGE 3
 #define RULE_ROW_X 16
 #define RULE_ROW_W 288
@@ -1467,13 +1547,22 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "役の翻数（ドラを除く）が足りないと",
       "和了できません。清一色36枚では通常の",
       "和了は満貫以上で、主に効くのは役満縛りです。" },
+    { "ローカル役", 1, { "個別設定" },
+      "雀魂のローカル役14種を役ごとに切り替えます。",
+      "この行を選ぶと個別設定画面が開きます。",
+      "点数計算にも同じ設定が効きます。" },
 };
 
-/* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り) */
+/* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り)。
+ * ローカル役は標準・硬派で全OFF、インフレで全ON。個別に変えると
+ * カスタム表示になる。 */
 static const int g_presets[3][5] = {
     { MJG_NAKI_ARI,       1, 1, 0, MJG_SHIBARI_1HAN },   /* 標準 */
     { MJG_NAKI_ANKAN_ONLY, 0, 0, 0, MJG_SHIBARI_MANGAN }, /* 硬派 */
     { MJG_NAKI_ARI,       2, 4, 1, MJG_SHIBARI_NONE },   /* インフレ */
+};
+static const unsigned g_preset_local_masks[3] = {
+    0, 0, MJ_LOCAL_ALL
 };
 static const char *const g_preset_names[4] = {
     "標準", "硬派", "インフレ", "カスタム"
@@ -1487,7 +1576,8 @@ static int rule_value(int row)
     case 2: return g_rule_dora;
     case 3: return g_aka_count;
     case 4: return g_aotenjou;
-    default: return g_rule_shibari;
+    case 5: return g_rule_shibari;
+    default: return 0;   /* ローカル役は個別設定画面で変更する */
     }
 }
 
@@ -1502,7 +1592,8 @@ static void rule_set_value(int row, int val)
     case 2: g_rule_dora = val; break;
     case 3: g_aka_count = val; break;
     case 4: g_aotenjou = val; break;
-    default: g_rule_shibari = val; break;
+    case 5: g_rule_shibari = val; break;
+    default: return;     /* ローカル役は個別設定画面で変更する */
     }
     settings_save();
 }
@@ -1516,7 +1607,8 @@ static int preset_current(void)
             g_rule_dora == g_presets[p][1] &&
             g_aka_count == g_presets[p][2] &&
             g_aotenjou == g_presets[p][3] &&
-            g_rule_shibari == g_presets[p][4])
+            g_rule_shibari == g_presets[p][4] &&
+            g_local_yaku_mask == g_preset_local_masks[p])
             return p;
     }
     return 3;
@@ -1530,6 +1622,7 @@ static void preset_apply(int p)
     g_aka_count = g_presets[p][2];
     g_aotenjou = g_presets[p][3];
     g_rule_shibari = g_presets[p][4];
+    g_local_yaku_mask = g_preset_local_masks[p];
     settings_save();
 }
 
@@ -1549,13 +1642,20 @@ static void draw_rules_top(void)
                   "適用中のルールは下画面で変更できます");
     {
         char buf[160];
-        snprintf(buf, sizeof(buf), "%s / 鳴き%s / ドラ%s / 赤ドラ%s / 縛り%s%s",
+        char local_buf[32];
+        if (local_yaku_count() > 0)
+            snprintf(local_buf, sizeof(local_buf), " / ローカル%d/14種",
+                     local_yaku_count());
+        else
+            local_buf[0] = '\0';
+        snprintf(buf, sizeof(buf), "%s / 鳴き%s / ドラ%s / 赤ドラ%s / 縛り%s%s%s",
                  suit_name_jp((MjSuit)g_suit_sel),
                  g_rule_defs[1].opts[g_rule_naki],
                  g_rule_defs[2].opts[g_rule_dora],
                  g_rule_defs[3].opts[g_aka_count],
                  g_rule_defs[5].opts[g_rule_shibari],
-                 g_aotenjou ? " / 青天井" : "");
+                 g_aotenjou ? " / 青天井" : "",
+                 local_buf);
         draw_text_fit(24, 190, 352, 0.5f, COL_WHITE, buf);
     }
     draw_text(24, 216, 0.42f, COL_FAINT, "上画面は説明、下画面は操作です");
@@ -1600,6 +1700,19 @@ static void draw_rules_bottom(void)
         draw_plate(RULE_ROW_X, y, RULE_ROW_W, RULE_ROW_H,
                    g_rules_focus == i && g_rules_sel == row);
         draw_head(RULE_ROW_X + 14, y + 10, 0.6f, COL_WHITE, "%s", d->name);
+        if (row == 6) {
+            /* ローカル役は使用中の種類数と個別設定への入口を出す */
+            C2D_DrawRectSolid(RULE_SEG_X, y + 7, 0.5f, RULE_SEG_W - 2, 24,
+                              COL_PLATE_TEAL_DIM);
+            C2D_DrawRectSolid(RULE_SEG_X, y + 7, 0.5f, RULE_SEG_W - 2, 1,
+                              COL_PLATE_TEAL);
+            C2D_DrawRectSolid(RULE_SEG_X, y + 30, 0.5f, RULE_SEG_W - 2, 1,
+                              COL_PLATE_TEAL);
+            draw_text_center(RULE_SEG_X + (RULE_SEG_W - 2) / 2.0f, y + 11,
+                             0.48f, COL_ACCENT, "%d/14種 個別設定 ＞",
+                             local_yaku_count());
+            continue;
+        }
         seg_w = (float)RULE_SEG_W / d->opt_count;
         for (k = 0; k < d->opt_count; k++) {
             float x = RULE_SEG_X + k * seg_w;
@@ -1634,6 +1747,93 @@ static void draw_rules_bottom(void)
     draw_text_center(160, RULE_FOOT_Y + 8, 0.6f, COL_ACCENT,
                      "対局開始 (START)");
     draw_text_center(160, 230, 0.36f, COL_FAINT, "%d / %d", page + 1, pages);
+}
+
+/* ローカル役の個別設定 (ルール設定の「ローカル役」行から開く)。
+ * 下画面は2列×7行のトグル。全ON/全OFFもここでできる。 */
+#define LOCAL_GRID_X0 12
+#define LOCAL_GRID_X1 162
+#define LOCAL_GRID_W 146
+#define LOCAL_GRID_Y0 58
+#define LOCAL_GRID_H 20
+#define LOCAL_GRID_PITCH 22
+#define LOCAL_ALL_Y 32
+#define LOCAL_ALL_H 22
+
+static void draw_local_rules_top(void)
+{
+    const LocalYakuDef *d = &g_local_defs[g_local_sel];
+    int on = !!(g_local_yaku_mask & d->bit);
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_head(24, 16, 0.65f, COL_ACCENT, "ローカル役 個別設定");
+    draw_text(292, 18, 0.55f, COL_PLATE_TEAL, "%d/14種",
+              local_yaku_count());
+    draw_plate(24, 48, 352, 104, 0);
+    draw_head(40, 58, 0.6f, COL_ACCENT, "%s", d->name);
+    draw_text(40, 86, 0.55f, on ? COL_ACCENT : COL_DIM_TEXT,
+              "%s / %s", d->han, on ? "使用する" : "使用しない");
+    draw_text_fit(40, 110, 320, 0.5f, COL_WHITE, d->desc1);
+    if (d->desc2[0])
+        draw_text_fit(40, 132, 320, 0.5f, COL_WHITE, d->desc2);
+    draw_text_fit(24, 166, 352, 0.5f, COL_DIM_TEXT,
+                  "対局開始前のルール設定です。点数計算にも効きます。");
+    draw_text(24, 190, 0.5f, COL_WHITE,
+              "十字キーで選択、Aで切り替え、Bでルール設定へ戻ります");
+    draw_text(24, 216, 0.42f, COL_FAINT, "STARTでそのまま対局開始");
+}
+
+static void draw_local_rules_bottom(void)
+{
+    int i;
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_back_button();
+    draw_head_center(160, 6, 0.65f, COL_ACCENT, "ローカル役");
+    draw_plate(248, 6, 60, 22, 0);
+    draw_text_center(278, 10, 0.42f, COL_WHITE, "%d/14種",
+                     local_yaku_count());
+    draw_plate(LOCAL_GRID_X0, LOCAL_ALL_Y, LOCAL_GRID_W, LOCAL_ALL_H,
+               g_local_yaku_mask == 0);
+    draw_text_center(LOCAL_GRID_X0 + LOCAL_GRID_W / 2.0f, LOCAL_ALL_Y + 4,
+                     0.48f, COL_WHITE, "すべてOFF");
+    draw_plate(LOCAL_GRID_X1, LOCAL_ALL_Y, LOCAL_GRID_W, LOCAL_ALL_H,
+               g_local_yaku_mask == MJ_LOCAL_ALL);
+    draw_text_center(LOCAL_GRID_X1 + LOCAL_GRID_W / 2.0f, LOCAL_ALL_Y + 4,
+                     0.48f, COL_WHITE, "すべてON");
+    for (i = 0; i < 14; i++) {
+        float x = (i % 2) ? LOCAL_GRID_X1 : LOCAL_GRID_X0;
+        float y = LOCAL_GRID_Y0 + (i / 2) * LOCAL_GRID_PITCH;
+        int on = !!(g_local_yaku_mask & g_local_defs[i].bit);
+        draw_plate(x, y, LOCAL_GRID_W, LOCAL_GRID_H, g_local_sel == i);
+        if (on) {
+            C2D_DrawRectSolid(x + 2, y + 2, 0.5f, LOCAL_GRID_W - 4,
+                              LOCAL_GRID_H - 4, COL_PLATE_TEAL_DIM);
+        }
+        /* チェックボックス (✔/✖ は図形描画。フォントに無い字のため) */
+        {
+            float bx = x + 8, by = y + 4;
+            u32 mark = on ? COL_ACCENT : COL_FAINT;
+            C2D_DrawRectSolid(bx, by, 0.5f, 12, 1, mark);
+            C2D_DrawRectSolid(bx, by + 11, 0.5f, 12, 1, mark);
+            C2D_DrawRectSolid(bx, by, 0.5f, 1, 12, mark);
+            C2D_DrawRectSolid(bx + 11, by, 0.5f, 1, 12, mark);
+            if (on) {
+                C2D_DrawLine(bx + 2, by + 6, mark, bx + 5, by + 9, mark,
+                             2.0f, 0.5f);
+                C2D_DrawLine(bx + 5, by + 9, mark, bx + 10, by + 2, mark,
+                             2.0f, 0.5f);
+            } else {
+                C2D_DrawLine(bx + 3, by + 3, mark, bx + 9, by + 9, mark,
+                             2.0f, 0.5f);
+                C2D_DrawLine(bx + 9, by + 3, mark, bx + 3, by + 9, mark,
+                             2.0f, 0.5f);
+            }
+        }
+        draw_text_fit(x + 28, y + 3, LOCAL_GRID_W - 36, 0.44f,
+                      on ? COL_ACCENT : COL_DIM_TEXT,
+                      g_local_defs[i].name);
+    }
+    draw_text_center(160, 216, 0.4f, COL_FAINT,
+                     "タップでも切り替えられます");
 }
 
 /*
@@ -1683,8 +1883,9 @@ static void draw_settings_top(void)
                      g_auto_win ? "ON" : "OFF");
     draw_text_center(200, 166, 0.55f,
                      g_aotenjou ? COL_ACCENT : COL_WHITE,
-                     "青天井: %s (初期点100万) / 赤ドラ: %d枚",
-                     g_aotenjou ? "ON" : "OFF", g_aka_count);
+                     "青天井: %s (初期点100万) / 赤ドラ: %d枚 / ローカル役: %d/14種",
+                     g_aotenjou ? "ON" : "OFF", g_aka_count,
+                     local_yaku_count());
     draw_text_center(200, 184, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
     draw_text_center(200, 214, 0.45f, COL_WHITE, "B でもどる");
 }
@@ -2417,6 +2618,14 @@ static const char *yaku_name(unsigned bit)
     }
 }
 
+static const char *local_yaku_name(unsigned bit)
+{
+    int i;
+    for (i = 0; i < 14; i++)
+        if (g_local_defs[i].bit == bit) return g_local_defs[i].name;
+    return "";
+}
+
 /* 役一覧の1行 */
 typedef struct {
     char name[64];
@@ -2457,6 +2666,26 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             }
             n++;
         }
+        for (bit = 1; bit <= MJ_LOCAL_DAISHICHISEI; bit <<= 1) {
+            int is_yakuman = mj_local_yaku_is_yakuman(bit);
+            if (!(r->local_yaku_mask & bit)) continue;
+            if (pass == 0 && !is_yakuman) continue;
+            if (pass == 1 && is_yakuman) continue;
+            if (r->is_yakuman && !r->aotenjou && !is_yakuman) continue;
+            if (n >= max_rows) return n;
+            snprintf(rows[n].name, sizeof(rows[n].name), "%s",
+                     local_yaku_name(bit));
+            rows[n].yakuman = is_yakuman;
+            if (is_yakuman && !r->aotenjou) {
+                int han = mj_local_yaku_han(bit, menzen);
+                snprintf(rows[n].han, sizeof(rows[n].han), "%s",
+                         han >= 26 ? "ダブル役満" : "役満");
+            } else {
+                snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                         mj_local_yaku_han(bit, menzen));
+            }
+            n++;
+        }
     }
     if (!(r->is_yakuman && !r->aotenjou) &&
         (r->dora_count > 0 || r->uradora_count > 0 || r->aka_count > 0) &&
@@ -2489,8 +2718,8 @@ static int build_result_rows(ResultRow *rows, int max_rows)
 
 static int result_yaku_count(void)
 {
-    ResultRow rows[24];
-    return build_result_rows(rows, 24);
+    ResultRow rows[32];
+    return build_result_rows(rows, 32);
 }
 
 /* 演出の時間配分 (フレーム単位、60fps想定) */
@@ -2556,11 +2785,6 @@ static void draw_text_right(float x_right, float y, float scale,
                             u32 color, const char *str)
 {
     draw_text_right_f(g_font_body, x_right, y, scale, color, str);
-}
-static void draw_head_right(float x_right, float y, float scale,
-                            u32 color, const char *str)
-{
-    draw_text_right_f(g_font_head, x_right, y, scale, color, str);
 }
 /* 中央寄せ + 幅に収まるよう縮小 (点数など数値は本文=明朝のまま) */
 static void draw_text_center_fit(float cx, float y, float max_w,
@@ -2715,7 +2939,9 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
     if (win_tile >= 0) total += 9 + w;
     for (i = 0; i < clamp_count(g->meld_count[player], 4); i++)
         total += 10 + result_meld_width(&g->melds[player][i], w);
-    if (total > max_w && total > 0) {
+    /* 隙間 (9/10px) は牌幅と一緒に縮まないため、1回の比例縮小では
+     * まだ max_w を超えることがある。収まるまで繰り返す */
+    while (total > max_w && total > 0 && w > 4.0f) {
         w *= max_w / total;
         total = n * w + (n > 0 ? n - 1 : 0);
         if (win_tile >= 0) total += 9 + w;
@@ -2777,6 +3003,8 @@ static void draw_result_dora(float x, float y, int show_ura)
     }
     draw_text(cx, y + 2, 0.45f, COL_DIM_TEXT, "ドラ表示");
     cx += 62;
+    /* 表示5組+裏5組でも右端384を超えないよう牌間隔を詰める余地を残す
+     * (現行寸法では 16+62+5*17+8+78+5*17=334 で収まる) */
     for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
         draw_tile_tex(cx, y, 15, g->dora_indicators[i], g->suit, 1, 0.0f,
@@ -2834,56 +3062,69 @@ static void draw_result_yaku_plate(void)
 {
     MjGame *g = &g_game;
     MjEvalResult *r = &g->win_result;
-    ResultRow rows[24];
-    int n = build_result_rows(rows, 24);
-    int cols = n <= 4 ? 1 : 2;
-    int rows_per_col = (n + cols - 1) / cols;
-    float pitch = rows_per_col > 0 ? 68.0f / rows_per_col : 20.0f;
-    float scale = rows_per_col <= 4 ? 0.58f
-                : rows_per_col <= 6 ? 0.50f : 0.44f;
+    ResultRow rows[32];
+    int n = build_result_rows(rows, 32);
+    MjResultPlateLayout lay;
     int i;
     char buf[64], label_buf[32];
     float total_alpha;
 
-    if (pitch > 20.0f) pitch = 20.0f;
-    draw_plate(16, 124, 368, 104, r->is_yakuman ? 1 : 0);
+    /* 行数に応じて2列化+ピッチ/文字を比例縮小する (core の配置計算。
+     * 役数最大級でも行が重ならずプレートからはみ出さない) */
+    mj_result_plate_layout(n, &lay);
+    draw_plate(16, 110, 368, 122, r->is_yakuman ? 1 : 0);
     for (i = 0; i < n; i++) {
-        int col = cols == 1 ? 0 : i / rows_per_col;
-        int row = cols == 1 ? i : i % rows_per_col;
-        float x = 34 + col * 184;
-        float y = 132 + (68.0f - rows_per_col * pitch) / 2.0f
-                + row * pitch;
-        float han_right = cols == 1 ? 366.0f : x + 168.0f;
+        int col = lay.cols == 1 ? 0 : i / lay.rows_per_col;
+        int row = lay.cols == 1 ? i : i % lay.rows_per_col;
+        float x = lay.col_x[col];
+        float y = 116 + (84.0f - lay.rows_per_col * lay.pitch) / 2.0f
+                + row * lay.pitch;
+        float han_right = x + lay.col_w;
         float alpha = fx_progress(fx_yaku_start() + i * fx_yaku_interval(),
                                   12);
         float dx = (1.0f - alpha) * -18.0f;
-        float s = scale + (rows[i].yakuman && cols == 1 ? 0.10f : 0.0f);
+        float sc = lay.scale;
         u32 name_col = rows[i].yakuman
             ? fx_col(0xF6, 0xE3, 0xA1, alpha)
             : fx_col(0xE8, 0xF0, 0xEA, alpha);
-        /* 長い役名 (ドラ内訳など) は翻数と重ならないよう縮める */
-        draw_head_fit(x + dx, y, han_right - x - 64.0f, s, name_col,
-                      rows[i].name);
-        draw_text_right(han_right + dx, y, s,
-                        fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
+        float han_w = text_width(sc, rows[i].han);
+        float name_max = lay.col_w - han_w - 8.0f;
+        if (name_max < 24.0f) name_max = 24.0f;
+        /* 長い役名 (ドラ内訳・自作役名など) は翻数と重ならないよう
+         * 実描画幅で縮める。翻数自体も列幅を超えたら縮める */
+        draw_head_fit(x + dx, y, name_max, sc, name_col, rows[i].name);
+        if (han_w > lay.col_w - 32.0f && han_w > 0) {
+            float hs = sc * (lay.col_w - 32.0f) / han_w;
+            float hw2 = text_width(hs, rows[i].han);
+            draw_text(han_right + dx - hw2, y, hs,
+                      fx_col(0xF2, 0xD9, 0x8C, alpha), "%s", rows[i].han);
+        } else {
+            draw_text_right(han_right + dx, y, sc,
+                            fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
+        }
     }
     /* 合計行 */
     total_alpha = fx_progress(fx_yaku_start() + n * fx_yaku_interval(), 12);
-    C2D_DrawRectSolid(32, 202, 0.5f, 336, 1,
+    C2D_DrawRectSolid(32, 204, 0.5f, 336, 1,
                       fx_col(0xC9, 0xA8, 0x4C, 0.6f * total_alpha));
     if (r->is_yakuman && !r->aotenjou)
         yakuman_label(buf, sizeof(buf), r->yakuman_count);
     else
         snprintf(buf, sizeof(buf), "合計 %d翻 %d符", r->han, r->fu);
+    /* 左の合計と右のラベルが重ならないよう両方 fit で描く */
     if (r->is_yakuman && !r->aotenjou)
-        draw_head(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
-                  "%s", buf);
+        draw_head_fit(34, 208, 190, 0.55f,
+                      fx_col(0x7F, 0xE3, 0xD0, total_alpha), buf);
     else
-        draw_text(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
-                  "%s", buf);
-    draw_head_right(366, 206, 0.55f,
-                    fx_col(0x7F, 0xE3, 0xD0, total_alpha),
-                    limit_label(r, label_buf, sizeof(label_buf)));
+        draw_text_fit(34, 208, 190, 0.55f,
+                      fx_col(0x7F, 0xE3, 0xD0, total_alpha), buf);
+    {
+        const char *label = limit_label(r, label_buf, sizeof(label_buf));
+        float lw = text_width(0.55f, label);
+        float ls = lw > 130.0f && lw > 0 ? 0.55f * 130.0f / lw : 0.55f;
+        draw_head(366 - text_width(ls, label), 208, ls,
+                  fx_col(0x7F, 0xE3, 0xD0, total_alpha), "%s", label);
+    }
 }
 
 /* スタンプ演出 (ロン/ツモ/流局の拡大表示) */
@@ -2902,8 +3143,8 @@ static void draw_result_stamp(const char *main_text, const char *sub_text,
                      red ? fx_col(0xFF, 0xB3, 0xA1, alpha)
                          : fx_col(0xF6, 0xE3, 0xA1, alpha),
                      "%s", main_text);
-    draw_text_center(200, 84 + scale * 34.0f, 0.55f,
-                     fx_col(0xCF, 0xE3, 0xD8, alpha), "%s", sub_text);
+    draw_text_center_fit(200, 84 + scale * 34.0f, 360, 0.55f,
+                         fx_col(0xCF, 0xE3, 0xD8, alpha), sub_text);
 }
 
 static void draw_result_top(void)
@@ -2948,8 +3189,8 @@ static void draw_result_top(void)
         draw_plate(296, 10, 88, 26, 0);
         draw_text_center(340, 15, 0.52f, COL_PLATE_TEAL, "%s", pill);
 
-        draw_result_dora(16, 48, g->riichi[winner]);
-        draw_result_hand(winner, 200, 76, 368, 23, g->win_tile);
+        draw_result_dora(16, 44, g->riichi[winner]);
+        draw_result_hand(winner, 200, 68, 368, 20, g->win_tile);
         draw_result_yaku_plate();
 
         /* 役満フラッシュ (スタンプが決まる頃) */
@@ -3086,15 +3327,22 @@ static void draw_result_top(void)
              * 重ならないよう行ピッチを詰める */
             float ry = nrows >= 2 ? 179.0f + i * 13.0f
                                   : 182.0f + i * 18.0f;
-            draw_head(34 + dx, ry, 0.55f,
-                      fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", rows[i].name);
+            draw_head_fit(34 + dx, ry,
+                          332 - text_width(0.55f, rows[i].han) - 8, 0.55f,
+                          fx_col(0xE8, 0xF0, 0xEA, alpha), rows[i].name);
             draw_text_right(366 + dx, ry, 0.55f,
                             fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
         }
         {
             float alpha = fx_progress(48 + nrows * 15, 12);
-            draw_text(34, 206, 0.52f, fx_col(0x7F, 0xE3, 0xD0, alpha),
-                      "供託 %d本は次局へ持ち越し", g->kyoutaku_before);
+            {
+                char kbuf[64];
+                snprintf(kbuf, sizeof(kbuf),
+                         "供託 %d本は次局へ持ち越し", g->kyoutaku_before);
+                draw_text_fit(34, 206,
+                              332 - text_width(0.52f, "次局は本場+1") - 8,
+                              0.52f, fx_col(0x7F, 0xE3, 0xD0, alpha), kbuf);
+            }
             draw_text_right(366, 206, 0.52f,
                             fx_col(0x7F, 0xE3, 0xD0, alpha),
                             "次局は本場+1");
@@ -3172,7 +3420,13 @@ static void draw_score_move_row(int player, float y, float alpha,
         /* 青天井など長い表記は2段に分ける (バーは出さない) */
         draw_text(20, y, 0.52f, fx_col(0xCF, 0xE3, 0xD8, alpha),
                   "%s", name);
-        draw_text_right(304, y, 0.52f, delta_col, delta);
+        {
+            /* 単位表記の最長 (例 +9999兆9999億9999万9900) でも
+             * 名前と重ならず右端304に収まるよう縮める */
+            float dw = text_width(0.52f, delta);
+            float ds = dw > 228.0f && dw > 0 ? 0.52f * 228.0f / dw : 0.52f;
+            draw_text_right(304, y, ds, delta_col, delta);
+        }
         /* 右寄せのまま幅に収まるよう縮小する */
         {
             float w = text_width(0.46f, move);
@@ -3224,8 +3478,14 @@ static void draw_result_bottom(void)
             char label[32];
             yakuman_label(label, sizeof(label),
                           g->win_result.yakuman_count);
-            draw_head_center(160, 54, 0.62f,
-                             fx_col(0xFF, 0x8F, 0x76, alpha), "%s", label);
+            {
+                float lw = text_width(0.62f, label);
+                float ls = lw > 292.0f && lw > 0
+                    ? 0.62f * 292.0f / lw : 0.62f;
+                draw_head_center(160, 54, ls,
+                                 fx_col(0xFF, 0x8F, 0x76, alpha),
+                                 "%s", label);
+            }
         }
     } else {
         draw_head_center(160, 16, 1.05f,
@@ -3502,13 +3762,14 @@ typedef struct {
     SimTileUi ura[5]; int ura_n;
     int dealer, tsumo, round_wind, seat_wind, riichi;
     int ippatsu, haitei, houtei, rinshan, chankan, tenhou, chiihou;
+    int tsubame_gaeshi, kanburi, renhou;   /* ローカル状況役 */
     int honba, kyotaku;
 } SimUiState;
 
 static SimUiState g_sim;
 static int g_sim_inited = 0;
 static UiState g_sim_return_ui = UI_PLAYERS; /* 戻る先 (遷移元) */
-static int g_sim_page = 0;    /* 0=手牌組み立て 1=条件 */
+static int g_sim_page = 0;    /* 0=手牌組み立て 1=条件 2=ローカル役 */
 static int g_sim_target = 0;  /* 0手牌 1副露 2暗槓 3和了牌 4ドラ表示 5裏ドラ表示 */
 static int g_sim_meld_kind = 0; /* 副露の種類 0チー 1ポン 2明槓 */
 static int g_sim_use_red = 1;   /* チーで5を含む時、赤5を使うか */
@@ -3892,6 +4153,10 @@ static SimStatus sim_evaluate_current(SimResult *r)
     in.chankan = g_sim.chankan;
     in.tenhou = g_sim.tenhou;
     in.chiihou = g_sim.chiihou;
+    in.local_yaku_mask = g_local_yaku_mask;
+    in.tsubame_gaeshi = g_sim.tsubame_gaeshi;
+    in.kanburi = g_sim.kanburi;
+    in.renhou = g_sim.renhou;
     in.honba = g_sim.honba;
     in.kyotaku = g_sim.kyotaku;
     return sim_evaluate(&in, r);
@@ -4192,7 +4457,8 @@ static void draw_sim_header(void)
                      "点数シミュレーション");
     draw_plate(SIM_PAGE_X, SIM_HEAD_Y, 80, SIM_HEAD_H, 1);
     draw_text_center(SIM_PAGE_X + 40, SIM_HEAD_Y + 3, 0.44f, COL_ACCENT,
-                     g_sim_page == 0 ? "条件・結果" : "手牌を直す");
+                     g_sim_page == 0 ? "条件へ"
+                     : g_sim_page == 1 ? "ローカルへ" : "手牌を直す");
 }
 
 /* --- 下画面1: 手牌組み立て --- */
@@ -4375,10 +4641,70 @@ static void draw_sim_cond_bottom(void)
     }
 }
 
+/* --- 下画面3: ローカル役 --- */
+static int sim_local_flag_dim(int i)
+{
+    static const unsigned bits[3] = {
+        MJ_LOCAL_TSUBAME, MJ_LOCAL_KANBURI, MJ_LOCAL_RENHOU
+    };
+    if (!(g_local_yaku_mask & bits[i])) return 1;
+    switch (i) {
+    case 0: return g_sim.tsumo;                     /* 燕返し */
+    case 1: return g_sim.tsumo;                     /* 槓振り */
+    default: return g_sim.tsumo || g_sim.dealer ||
+                    g_sim.meld_n > 0;               /* 人和 */
+    }
+}
+
+static void draw_sim_local_bottom(void)
+{
+    SimResult r;
+    SimStatus st = sim_evaluate_current(&r);
+    char buf[128];
+    static const char *flag_labels[3] = { "燕返し", "槓振り", "人和" };
+    int flags[3];
+    int i;
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_sim_header();
+    draw_text_fit(8, SIM_COND_Y0 + 5, 304, 0.46f, COL_WHITE,
+                  "使用する役はルール設定で個別に変更できます");
+    draw_text(8, SIM_COND_Y0 + 24, 0.44f, COL_ACCENT,
+              "現在 %d/14種が有効です", local_yaku_count());
+    flags[0] = g_sim.tsubame_gaeshi;
+    flags[1] = g_sim.kanburi;
+    flags[2] = g_sim.renhou;
+    for (i = 0; i < 3; i++) {
+        float x = 8 + i * 104;
+        draw_sim_seg(x, SIM_COND_Y0 + SIM_COND_PITCH + 24, 96, flag_labels[i],
+                     flags[i], sim_local_flag_dim(i));
+    }
+    draw_text(8, 96, 0.42f, COL_DIM_TEXT,
+              "燕返し: リーチ宣言牌でロン 1翻");
+    draw_text(8, 114, 0.42f, COL_DIM_TEXT,
+              "槓振り: カン直後の打牌でロン 1翻");
+    draw_text(8, 132, 0.42f, COL_DIM_TEXT,
+              "人和: 子の第1ツモ前ロン 役満");
+    draw_text(8, 154, 0.42f, COL_WHITE,
+              "形で決まる役は自動で付きます:");
+    draw_text(8, 172, 0.42f, COL_DIM_TEXT,
+              "十二落抬1・三連刻2・五門斉2・一色三順3(鳴き2)");
+    draw_text(8, 190, 0.42f, COL_DIM_TEXT,
+              "一筒摸月5・九筒撈魚5・大車輪系/石の上にも三年 役満");
+    draw_text(8, 208, 0.42f, COL_DIM_TEXT,
+              "大七星 ダブル役満 (字牌7種の七対子)");
+    if (st == SIM_OK) {
+        snprintf(buf, sizeof(buf), "%d翻%d符 通常%s点 / 青天井%s点",
+                 r.han, r.fu, fmt_points(r.normal.total),
+                 fmt_points(r.aotenjou.total));
+        draw_text_fit(8, 224, 304, 0.44f, COL_ACCENT, buf);
+    }
+}
+
 static void draw_sim_bottom(void)
 {
     if (g_sim_page == 0) draw_sim_build_bottom();
-    else draw_sim_cond_bottom();
+    else if (g_sim_page == 1) draw_sim_cond_bottom();
+    else draw_sim_local_bottom();
 }
 
 /* --- 入力 --- */
@@ -4450,8 +4776,12 @@ static void sim_remove_hit(const SimHit *hit)
 static void update_sim(u32 down, int touch_down, int tx, int ty)
 {
     if (down & KEY_B) { g_ui = g_sim_return_ui; return; }
-    if (down & (KEY_L | KEY_R)) {
-        g_sim_page = 1 - g_sim_page;
+    if (down & KEY_R) {
+        g_sim_page = (g_sim_page + 1) % 3;
+        return;
+    }
+    if (down & KEY_L) {
+        g_sim_page = (g_sim_page + 2) % 3;
         return;
     }
     if (down & KEY_Y) {  /* 1枚戻す */
@@ -4464,7 +4794,7 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
     if (ty >= SIM_HEAD_Y && ty < SIM_HEAD_Y + SIM_HEAD_H) {
         if (tx >= SIM_BACK_X && tx < SIM_BACK_X + 52) g_ui = g_sim_return_ui;
         else if (tx >= SIM_PAGE_X && tx < SIM_PAGE_X + 80)
-            g_sim_page = 1 - g_sim_page;
+            g_sim_page = (g_sim_page + 1) % 3;
         return;
     }
 
@@ -4553,6 +4883,22 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
         return;
     }
 
+    /* ローカル役ページ (使用する役の個別変更はルール設定側) */
+    if (g_sim_page == 2) {
+        int i;
+        float y = SIM_COND_Y0 + SIM_COND_PITCH + 24;
+        if (ty >= y && ty < y + 24) {
+            int *flags[3] = { &g_sim.tsubame_gaeshi, &g_sim.kanburi,
+                              &g_sim.renhou };
+            for (i = 0; i < 3; i++) {
+                float x = 8 + i * 104;
+                if (tx >= x && tx < x + 96 && !sim_local_flag_dim(i))
+                    *flags[i] = !*flags[i];
+            }
+        }
+        return;
+    }
+
     /* 条件ページ */
     {
         int i;
@@ -4565,6 +4911,7 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
             if (tx >= 8 && tx < 80) {
                 g_sim.dealer = 1;
                 g_sim.chiihou = 0;
+                g_sim.renhou = 0;
             } else if (tx >= 84 && tx < 156) {
                 g_sim.dealer = 0;
                 g_sim.tenhou = 0;
@@ -4578,6 +4925,9 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
                 g_sim.tsumo = 1;
                 g_sim.houtei = 0;
                 g_sim.chankan = 0;
+                g_sim.tsubame_gaeshi = 0;
+                g_sim.kanburi = 0;
+                g_sim.renhou = 0;
             }
             return;
         }
@@ -4872,6 +5222,10 @@ int main(int argc, char *argv[])
                         g_rules_focus = 3 + (g_rules_focus - 3 + 2) % 3;
                     if (down & KEY_DRIGHT)
                         g_rules_focus = 3 + (g_rules_focus - 3 + 1) % 3;
+                } else if (g_rules_sel == 6) {
+                    /* ローカル役は左右/Aで個別設定画面を開く */
+                    if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_A))
+                        g_ui = UI_LOCAL_RULES;
                 } else {
                     if (down & KEY_DLEFT)
                         rule_set_value(g_rules_sel,
@@ -4889,6 +5243,8 @@ int main(int argc, char *argv[])
                         g_rules_sel = g_rules_page * RULE_PER_PAGE;
                     } else if (g_rules_focus == 4) {
                         start_game();
+                    } else if (g_rules_sel == 6) {
+                        g_ui = UI_LOCAL_RULES;
                     } else {
                         rule_set_value(g_rules_sel,
                                        (rule_value(g_rules_sel) + 1) %
@@ -4951,10 +5307,64 @@ int main(int argc, char *argv[])
                                           g_rule_defs[row].opt_count;
                             g_rules_sel = row;
                             g_rules_focus = i;
+                            if (row == 6) {
+                                g_ui = UI_LOCAL_RULES;
+                                break;
+                            }
                             for (k = 0; k < g_rule_defs[row].opt_count; k++)
                                 if (tx >= RULE_SEG_X + k * seg_w &&
                                     tx < RULE_SEG_X + (k + 1) * seg_w)
                                     rule_set_value(row, k);
+                        }
+                    }
+                }
+            }
+        } else if (g_ui == UI_LOCAL_RULES) {
+            /* ローカル役の個別設定。B/戻るでルール設定へ戻る */
+            if (g_local_sel < 0 || g_local_sel >= 14) g_local_sel = 0;
+            if (down & KEY_B) {
+                g_ui = UI_RULES;
+            } else {
+                if (down & KEY_DLEFT)
+                    g_local_sel = (g_local_sel % 2)
+                        ? g_local_sel - 1 : g_local_sel + 1;
+                if (down & KEY_DRIGHT)
+                    g_local_sel = (g_local_sel % 2)
+                        ? g_local_sel - 1 : g_local_sel + 1;
+                if (down & KEY_DUP)
+                    g_local_sel = (g_local_sel + 12) % 14;
+                if (down & KEY_DDOWN)
+                    g_local_sel = (g_local_sel + 2) % 14;
+                if (down & KEY_A)
+                    local_yaku_set_mask(g_local_yaku_mask ^
+                                        g_local_defs[g_local_sel].bit);
+                if (down & KEY_X) local_yaku_set_mask(MJ_LOCAL_ALL);
+                if (down & KEY_Y) local_yaku_set_mask(0);
+                if (down & KEY_START) start_game();
+                if (touch_down) {
+                    int i;
+                    if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+                        ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+                        g_ui = UI_RULES;
+                    } else if (ty >= LOCAL_ALL_Y &&
+                               ty < LOCAL_ALL_Y + LOCAL_ALL_H) {
+                        if (tx >= LOCAL_GRID_X0 &&
+                            tx < LOCAL_GRID_X0 + LOCAL_GRID_W)
+                            local_yaku_set_mask(0);
+                        else if (tx >= LOCAL_GRID_X1 &&
+                                 tx < LOCAL_GRID_X1 + LOCAL_GRID_W)
+                            local_yaku_set_mask(MJ_LOCAL_ALL);
+                    } else {
+                        for (i = 0; i < 14; i++) {
+                            int x = (i % 2) ? LOCAL_GRID_X1 : LOCAL_GRID_X0;
+                            int y = LOCAL_GRID_Y0 +
+                                    (i / 2) * LOCAL_GRID_PITCH;
+                            if (tx >= x && tx < x + LOCAL_GRID_W &&
+                                ty >= y && ty < y + LOCAL_GRID_H) {
+                                g_local_sel = i;
+                                local_yaku_set_mask(g_local_yaku_mask ^
+                                                    g_local_defs[i].bit);
+                            }
                         }
                     }
                 }
@@ -5150,6 +5560,7 @@ int main(int argc, char *argv[])
             draw_home_top("二人打ち・清一色・36枚の短期決戦");
         else if (g_ui == UI_MODES) draw_modes_top();
         else if (g_ui == UI_RULES) draw_rules_top();
+        else if (g_ui == UI_LOCAL_RULES) draw_local_rules_top();
         else if (g_ui == UI_SETTINGS) draw_settings_top();
         else if (g_ui == UI_SIM) draw_sim_top();
         else if (g_ui == UI_GAME) draw_game_top();
@@ -5162,6 +5573,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_PLAYERS) draw_players_bottom();
         else if (g_ui == UI_MODES) draw_modes_bottom();
         else if (g_ui == UI_RULES) draw_rules_bottom();
+        else if (g_ui == UI_LOCAL_RULES) draw_local_rules_bottom();
         else if (g_ui == UI_SETTINGS) draw_settings_bottom();
         else if (g_ui == UI_SIM) draw_sim_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();

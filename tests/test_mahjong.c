@@ -660,6 +660,209 @@ int main(void)
         }
     }
 
+    /* ---------- ローカル役 (役ごとにON/OFF) ---------- */
+    {
+        MjHand hand; MjEvalContext ctx;
+        /* 燕返し・槓振りは有効にした役だけ付く */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("12345678912333", hand.counts);
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 2;
+        ctx.tsubame_gaeshi = 1; ctx.kanburi = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_TSUBAME;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local tsubame only", (r.local_yaku_mask & MJ_LOCAL_TSUBAME) &&
+              !(r.local_yaku_mask & MJ_LOCAL_KANBURI));
+        ctx.local_yaku_mask = MJ_LOCAL_KANBURI;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local kanburi only", (r.local_yaku_mask & MJ_LOCAL_KANBURI) &&
+              !(r.local_yaku_mask & MJ_LOCAL_TSUBAME));
+        ctx.local_yaku_mask = 0;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local situational off", r.local_yaku_mask == 0);
+
+        /* 十二落抬: 4面子全副露の単騎。暗槓が混ざると不成立 */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("99", hand.counts);
+        hand.melds[0].kind = MJ_MELD_CHI; hand.melds[0].rank = 0;
+        hand.melds[1].kind = MJ_MELD_CHI; hand.melds[1].rank = 3;
+        hand.melds[2].kind = MJ_MELD_PON; hand.melds[2].rank = 6;
+        hand.melds[3].kind = MJ_MELD_PON; hand.melds[3].rank = 7;
+        hand.meld_count = 4;
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 8;
+        ctx.local_yaku_mask = MJ_LOCAL_SHIIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local shiin", (r.local_yaku_mask & MJ_LOCAL_SHIIN) != 0);
+        hand.melds[3].kind = MJ_MELD_KAN_CLOSED;
+        hand.melds[3].closed = 1;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local shiin rejects ankan",
+              !(r.local_yaku_mask & MJ_LOCAL_SHIIN));
+
+        /* 三連刻 */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("22233344478955", hand.counts);
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 4;
+        ctx.local_yaku_mask = MJ_LOCAL_SANRENKOU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local sanrenkou", (r.local_yaku_mask & MJ_LOCAL_SANRENKOU) &&
+              r.han == 10);
+        ctx.local_yaku_mask = MJ_LOCAL_ISSOKU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local sanrenkou off independently",
+              !(r.local_yaku_mask & MJ_LOCAL_SANRENKOU) &&
+              (r.local_yaku_mask & MJ_LOCAL_ISSOKU) && r.han == 9);
+
+        /* 一色三順は一盃口と複合せず、OFFなら一盃口に戻る */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("23423423467855", hand.counts);
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 4;
+        ctx.local_yaku_mask = MJ_LOCAL_ISSOKU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local issoku replaces iipeikou",
+              (r.local_yaku_mask & MJ_LOCAL_ISSOKU) &&
+              !(r.yaku_mask & MJ_YAKU_IIPEIKOU) && r.han == 10);
+        ctx.local_yaku_mask = 0;
+        mj_evaluate(&hand, &ctx, &r);
+        /* OFF時は222/333/444+678+55の三暗刻分解が最大で9翻 */
+        check("local issoku off sanankou 9han",
+              r.local_yaku_mask == 0 && r.han == 9 &&
+              (r.yaku_mask & MJ_YAKU_SANANKOU));
+        /* 食い下がり2翻 */
+        memset(&hand, 0, sizeof(hand));
+        parse("23423467855", hand.counts);
+        hand.melds[0].kind = MJ_MELD_CHI; hand.melds[0].rank = 1;
+        hand.meld_count = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_ISSOKU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local issoku open 2han",
+              (r.local_yaku_mask & MJ_LOCAL_ISSOKU) && r.han == 8);
+
+        /* 一筒摸月・九筒撈魚は海底/河底と置き換わる */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("12345678912311", hand.counts);
+        ctx.suit = MJ_SUIT_PIN; ctx.win_tile = 0;
+        ctx.is_tsumo = 1; ctx.haitei = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_IPPIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local ippin replaces haitei",
+              (r.local_yaku_mask & MJ_LOCAL_IPPIN) &&
+              !(r.yaku_mask & MJ_YAKU_HAITEI));
+        ctx.local_yaku_mask = 0;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local ippin off gives haitei",
+              (r.yaku_mask & MJ_YAKU_HAITEI) != 0);
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("12345678912399", hand.counts);
+        ctx.suit = MJ_SUIT_PIN; ctx.win_tile = 8; ctx.houtei = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_KYUUPIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local kyuupin replaces houtei",
+              (r.local_yaku_mask & MJ_LOCAL_KYUUPIN) &&
+              !(r.yaku_mask & MJ_YAKU_HOUTEI));
+
+        /* 人和・石の上にも三年 */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("12345678912333", hand.counts);
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 2; ctx.renhou = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_RENHOU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local renhou yakuman",
+              (r.local_yaku_mask & MJ_LOCAL_RENHOU) && r.yakuman_count == 1);
+        ctx.is_dealer = 1;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local renhou dealer no",
+              !(r.local_yaku_mask & MJ_LOCAL_RENHOU));
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 2; ctx.is_tsumo = 1;
+        ctx.riichi = 1; ctx.double_riichi = 1; ctx.haitei = 1;
+        ctx.local_yaku_mask = MJ_LOCAL_ISHINOU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local ishinou yakuman",
+              (r.local_yaku_mask & MJ_LOCAL_ISHINOU) && r.yakuman_count == 1);
+
+        /* 大車輪系は色ごとの役だけが有効になる */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("22334455667788", hand.counts);
+        ctx.win_tile = 7;
+        ctx.suit = MJ_SUIT_PIN; ctx.local_yaku_mask = MJ_LOCAL_DAISHARIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local daisharin", (r.local_yaku_mask & MJ_LOCAL_DAISHARIN) &&
+              r.yakuman_count == 1);
+        ctx.local_yaku_mask = MJ_LOCAL_DAICHIKURIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local daisharin off independently", r.local_yaku_mask == 0 &&
+              r.yakuman_count == 0);
+        ctx.suit = MJ_SUIT_SOU;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local daichikurin",
+              (r.local_yaku_mask & MJ_LOCAL_DAICHIKURIN) != 0);
+        ctx.suit = MJ_SUIT_MAN; ctx.local_yaku_mask = MJ_LOCAL_DAISUURIN;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local daisuurin",
+              (r.local_yaku_mask & MJ_LOCAL_DAISUURIN) != 0);
+        /* 青天井では一般役も複合加算 */
+        ctx.aotenjou = 1;
+        mj_evaluate(&hand, &ctx, &r);
+        check("local daisuurin aotenjou han 22", r.han == 22);
+        check("local yaku han table",
+              mj_local_yaku_han(MJ_LOCAL_ISSOKU, 1) == 3 &&
+              mj_local_yaku_han(MJ_LOCAL_ISSOKU, 0) == 2 &&
+              mj_local_yaku_han(MJ_LOCAL_DAISHICHISEI, 1) == 26 &&
+              mj_local_yaku_is_yakuman(MJ_LOCAL_RENHOU) == 1 &&
+              mj_local_yaku_is_yakuman(MJ_LOCAL_TSUBAME) == 0);
+    }
+
+    /* ---------- 結果画面のはみ出し (役数最大級) ----------
+     * 実対局で起こり得る状況に絞った総当たり (副露・暗槓込み、
+     * 青天井+ローカル全ON) で役行数が最大だった和了:
+     * 暗槓2222/3333/4444 + 77 + 888 (ロン8)、リーチ・一発・河底・
+     * 燕返し・槓振り。役12種+ドラ行=13行。 */
+    {
+        MjHand hand;
+        MjEvalContext ctx;
+        MjResultPlateLayout lay;
+        unsigned m;
+        int rows = 0, n, ok;
+        memset(&hand, 0, sizeof(hand));
+        memset(&ctx, 0, sizeof(ctx));
+        parse("77888", hand.counts);
+        hand.meld_count = 3;
+        hand.melds[0].kind = MJ_MELD_KAN_CLOSED; hand.melds[0].rank = 1;
+        hand.melds[0].closed = 1;
+        hand.melds[1].kind = MJ_MELD_KAN_CLOSED; hand.melds[1].rank = 2;
+        hand.melds[1].closed = 1;
+        hand.melds[2].kind = MJ_MELD_KAN_CLOSED; hand.melds[2].rank = 3;
+        hand.melds[2].closed = 1;
+        ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 7;
+        ctx.riichi = 1; ctx.ippatsu = 1; ctx.houtei = 1;
+        ctx.tsubame_gaeshi = 1; ctx.kanburi = 1;
+        ctx.aotenjou = 1; ctx.local_yaku_mask = MJ_LOCAL_ALL;
+        ctx.dora_count = 3; ctx.uradora_count = 3; ctx.aka_count = 1;
+        mj_evaluate(&hand, &ctx, &r);
+        for (m = r.yaku_mask; m; m &= m - 1) rows++;
+        for (m = r.local_yaku_mask; m; m &= m - 1) rows++;
+        if (r.dora_count || r.uradora_count || r.aka_count) rows++;
+        check("result max yaku rows == 13", r.is_win && rows == 13);
+        check("result plate layout 13 rows fits",
+              mj_result_plate_layout(rows, &lay) && lay.cols == 2 &&
+              lay.rows_per_col == 7 &&
+              lay.rows_per_col * lay.pitch <= 84.0f + 0.01f &&
+              lay.scale * 31.0f <= lay.pitch &&
+              lay.col_x[1] + lay.col_w <= 366.0f + 0.01f);
+        /* 0〜32行 (将来の自作役追加含む) でも常に収まる */
+        ok = 1;
+        for (n = 0; n <= 32; n++) {
+            if (!mj_result_plate_layout(n, &lay)) ok = 0;
+            else if (lay.rows_per_col * lay.pitch > 84.01f) ok = 0;
+            else if (lay.scale * 31.0f > lay.pitch + 0.01f) ok = 0;
+            else if (lay.col_x[lay.cols - 1] + lay.col_w > 366.01f) ok = 0;
+            else if (lay.cols == 2 && lay.rows_per_col * 2 < n) ok = 0;
+        }
+        check("result plate layout 0..32 rows always fits", ok);
+        check("result plate layout rejects negative",
+              mj_result_plate_layout(-1, &lay) == 0);
+    }
+
     printf("\n%d/%d passed\n", g_pass, g_run);
     return (g_pass == g_run) ? 0 : 1;
 }

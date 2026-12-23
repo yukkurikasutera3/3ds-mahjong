@@ -298,16 +298,45 @@ static void cand_add_situational(Cand *c)
     if (!first_draw && g_menzen && in->riichi && in->ippatsu)
         cand_add(c, "一発", 1);
     if (g_menzen && in->is_tsumo) cand_add(c, "門前清自摸和", 1);
-    if (!first_draw && in->is_tsumo && in->haitei && !rinshan)
-        cand_add(c, "海底摸月", 1);
+    /* 一筒摸月/九筒撈魚は海底/河底の上位役で複合せず5翻に置き換わる */
+    if (!first_draw && in->is_tsumo && in->haitei && !rinshan) {
+        if ((in->local_yaku_mask & MJ_LOCAL_IPPIN) && in->win_tile == 9)
+            cand_add(c, "一筒摸月", 5);
+        else
+            cand_add(c, "海底摸月", 1);
+    }
     /* 河底撈魚と槍槓は両立しない (槍槓を優先する) */
-    if (!in->is_tsumo && in->houtei && !in->chankan)
-        cand_add(c, "河底撈魚", 1);
+    if (!in->is_tsumo && in->houtei && !in->chankan) {
+        if ((in->local_yaku_mask & MJ_LOCAL_KYUUPIN) && in->win_tile == 17)
+            cand_add(c, "九筒撈魚", 5);
+        else
+            cand_add(c, "河底撈魚", 1);
+    }
     if (rinshan)
         cand_add(c, "嶺上開花", 1);
     if (!in->is_tsumo && in->chankan) cand_add(c, "槍槓", 1);
     if (first_draw && in->is_dealer) cand_add_yakuman(c, "天和", 1);
     if (first_draw && !in->is_dealer) cand_add_yakuman(c, "地和", 1);
+    /* ローカル状況役 */
+    if (in->local_yaku_mask && !first_draw) {
+        if ((in->local_yaku_mask & MJ_LOCAL_TSUBAME) &&
+            !in->is_tsumo && in->tsubame_gaeshi)
+            cand_add(c, "燕返し", 1);
+        if ((in->local_yaku_mask & MJ_LOCAL_KANBURI) &&
+            !in->is_tsumo && in->kanburi && !in->chankan)
+            cand_add(c, "槓振り", 1);
+        /* 人和: 子の第1ツモ前ロン。鳴き・暗槓があると不成立 */
+        if ((in->local_yaku_mask & MJ_LOCAL_RENHOU) &&
+            !in->is_tsumo && in->renhou && !in->is_dealer &&
+            g_menzen && in->meld_count == 0)
+            cand_add_yakuman(c, "人和", 1);
+        /* 石の上にも三年: ダブルリーチ+海底摸月/河底撈魚 */
+        if ((in->local_yaku_mask & MJ_LOCAL_ISHINOU) &&
+            g_menzen && in->riichi == 2 && in->meld_count == 0 &&
+            ((in->is_tsumo && in->haitei && !rinshan) ||
+             (!in->is_tsumo && in->houtei && !in->chankan)))
+            cand_add_yakuman(c, "石の上にも三年", 1);
+    }
 }
 
 /* 色構成: 0=混色 1=混一色 2=清一色 3=字一色 */
@@ -371,6 +400,21 @@ static void cand_add_suit_yaku(Cand *c)
     case 2: cand_add(c, "清一色", g_menzen ? 6 : 5); break;
     default: break;
     }
+}
+
+/* 五門斉: 萬子・筒子・索子・風牌・三元牌をすべて使う */
+static int is_uumenchii(void)
+{
+    int s, t, wind = 0, dragon = 0;
+    for (s = 0; s < 3; s++) {
+        int found = 0;
+        for (t = s * 9; t < s * 9 + 9; t++)
+            if (g_all[t] > 0) found = 1;
+        if (!found) return 0;
+    }
+    for (t = 27; t <= 30; t++) if (g_all[t] > 0) wind = 1;
+    for (t = 31; t <= 33; t++) if (g_all[t] > 0) dragon = 1;
+    return wind && dragon;
 }
 
 /* 候補を確定し、最良なら残す (高点法: 通常点数 > 青天井翻 > 符) */
@@ -511,14 +555,48 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
 
     if (all_simple()) cand_add(&c, "断ヤオ", 1);
 
-    /* 一盃口/二盃口 */
-    if (g_menzen) {
-        int dup = 0, s, r;
-        for (s = 0; s < 3; s++)
-            for (r = 0; r < 7; r++)
-                dup += shuntsu_cnt[s][r] / 2;
-        if (dup >= 2) cand_add(&c, "二盃口", 3);
-        else if (dup == 1) cand_add(&c, "一盃口", 1);
+    /* 一盃口/二盃口。一色三順は一盃口の上位役で複合しない */
+    {
+        int issoku = 0, s, r;
+        if (g_in->local_yaku_mask & MJ_LOCAL_ISSOKU) {
+            for (s = 0; s < 3; s++)
+                for (r = 0; r < 7; r++)
+                    if (shuntsu_cnt[s][r] >= 3) issoku = 1;
+        }
+        if (issoku) {
+            cand_add(&c, "一色三順", g_menzen ? 3 : 2);
+        } else if (g_menzen) {
+            int dup = 0;
+            for (s = 0; s < 3; s++)
+                for (r = 0; r < 7; r++)
+                    dup += shuntsu_cnt[s][r] / 2;
+            if (dup >= 2) cand_add(&c, "二盃口", 3);
+            else if (dup == 1) cand_add(&c, "一盃口", 1);
+        }
+    }
+    if (g_in->local_yaku_mask &
+        (MJ_LOCAL_SANRENKOU | MJ_LOCAL_SHIIN | MJ_LOCAL_UUMENCHII)) {
+        int s, r;
+        /* 三連刻: 同色で連続する3つの刻子/槓子 */
+        for (s = 0; s < 3; s++) {
+            int found = 0;
+            for (r = 0; r + 2 < 9; r++)
+                if (pon_cnt[s][r] && pon_cnt[s][r + 1] && pon_cnt[s][r + 2])
+                    found = 1;
+            if (found && (g_in->local_yaku_mask & MJ_LOCAL_SANRENKOU)) {
+                cand_add(&c, "三連刻", 2); break;
+            }
+        }
+        /* 十二落抬: 4面子すべて副露 (暗槓は不可) の単騎待ち */
+        if ((g_in->local_yaku_mask & MJ_LOCAL_SHIIN) &&
+            g_in->meld_count == 4 && wait == WAIT_TANKI) {
+            int open_melds = 0;
+            for (i = 0; i < 4; i++)
+                if (groups[i].from_meld && groups[i].open) open_melds++;
+            if (open_melds == 4) cand_add(&c, "十二落抬", 1);
+        }
+        if ((g_in->local_yaku_mask & MJ_LOCAL_UUMENCHII) &&
+            is_uumenchii()) cand_add(&c, "五門斉", 2);
     }
 
     /* 役牌 */
@@ -698,18 +776,42 @@ static void eval_chiitoi(void)
     cand_add(&c, "七対子", 2);
     if (all_simple()) cand_add(&c, "断ヤオ", 1);
     if (all_yaochu()) cand_add(&c, "混老頭", 2);
-    cand_add_suit_yaku(&c);
+    if ((g_in->local_yaku_mask & MJ_LOCAL_UUMENCHII) && is_uumenchii())
+        cand_add(&c, "五門斉", 2);
+    /* 大七星: 字牌7種全部の七対子。ダブル役満として数え、
+       字一色とは重ねない (合計ダブル役満) */
+    {
+        int daishichisei = 0;
+        if (g_in->local_yaku_mask & MJ_LOCAL_DAISHICHISEI) {
+            daishichisei = 1;
+            for (t = 27; t < SIM_TILE_TYPES; t++)
+                if (g_all[t] != 2) daishichisei = 0;
+        }
+        if (daishichisei) {
+            cand_add_yakuman(&c, "大七星", 2);
+        } else {
+            cand_add_suit_yaku(&c);
+        }
+    }
     if (all_green()) cand_add_yakuman(&c, "緑一色", 1);
-    /* 大車輪系: 1色の2-8が全部対子 */
-    if (suit_composition() == 2) {
+    /* 大車輪系: 1色の2-8が全部対子 (色ごとの役が有効な時だけ) */
+    if (g_in->local_yaku_mask & (MJ_LOCAL_DAISHARIN |
+            MJ_LOCAL_DAICHIKURIN | MJ_LOCAL_DAISUURIN)) {
+      if (suit_composition() == 2) {
         int s, r;
         static const char *names[3] = { "大数隣", "大車輪", "大竹林" };
+        static const unsigned bits[3] = {
+            MJ_LOCAL_DAISUURIN, MJ_LOCAL_DAISHARIN, MJ_LOCAL_DAICHIKURIN
+        };
         for (s = 0; s < 3; s++) {
             int ok = 1;
             for (r = 1; r <= 7; r++)
                 if (g_all[s * 9 + r] != 2) ok = 0;
-            if (ok) cand_add_yakuman(&c, names[s], 1);
+            if (ok && (g_in->local_yaku_mask &
+                       bits[s]))
+                cand_add_yakuman(&c, names[s], 1);
         }
+      }
     }
     cand_finish(&c);
 }
@@ -733,6 +835,8 @@ static void eval_kokushi(void)
     memset(&c, 0, sizeof(c));
     c.fu = 40;
     cand_add_situational(&c);
+    if ((g_in->local_yaku_mask & MJ_LOCAL_UUMENCHII) && is_uumenchii())
+        cand_add(&c, "五門斉", 2);
     /* 13面待ち: 和了牌を除いても13種全部ある */
     if (g_all[g_in->win_tile] == 2)
         cand_add_yakuman(&c, "国士無双十三面待ち", 2);

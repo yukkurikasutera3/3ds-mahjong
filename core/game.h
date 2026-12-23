@@ -17,7 +17,7 @@
  * 現行1色36枚では5が4枚あるので、そのうち設定枚数ぶんが赤5になる。
  * 役は雀魂ルールに揃える (一発・槍槓・海底・河底・一気通貫・
  * 三槓子・混老頭・流し満貫・天和・地和・ダブルリーチ含む)。
- * ローカル役と字牌/多色が要る役は未実装 (SPEC.md 参照)。
+ * 字牌/多色が要る役は未実装 (SPEC.md 参照)。
  * v1.16: 本場 (300点/本場を相手が全額負担、親和了と流局で+1、
  * 子和了で0に戻る) と流局のノーテン罰符 (片方だけ聴牌なら3000点、
  * 流し満貫成立時は罰符なし) を精算し、結果画面用に精算前後の
@@ -66,6 +66,7 @@ typedef struct {
     int aka_total;      /* 赤ドラ枚数 0〜4 */
     int aotenjou;       /* 青天井なら 1 */
     int shibari;        /* MJG_SHIBARI_* */
+    unsigned local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
 } MjgRules;
 
 typedef enum {
@@ -112,6 +113,9 @@ typedef struct {
     int drawn_rinshan;          /* drawn_tile が嶺上牌なら 1 */
     int last_discard;
     int last_discarder;
+    int last_discard_riichi_declaration; /* 直近の捨て牌がリーチ宣言牌なら1 (燕返し用) */
+    int last_discard_after_kan; /* 直近の捨て牌がカン直後の打牌なら1 (槓振り用) */
+    int just_kan_player;        /* カンして嶺上ツモ直後の人。無ければ -1 */
     MjPoints scores[MJG_PLAYERS]; /* 青天井の理論値まで届く128bit */
     int riichi[MJG_PLAYERS];
     int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
@@ -141,6 +145,7 @@ typedef struct {
     int naki_rule;                  /* MJG_NAKI_* (対局ルール、全員対象) */
     int dora_display;               /* 開始時のドラ表示枚数 0/1/2 (0=ドラなし) */
     int shibari;                    /* MJG_SHIBARI_* (和了縛り) */
+    unsigned local_yaku_mask;       /* 有効なローカル役 (MJ_LOCAL_*) */
     int furiten_same_turn[MJG_PLAYERS];
     int furiten_riichi[MJG_PLAYERS];
     int forbidden_discard;      /* 鳴き直後の食い替え禁止牌。無ければ -1 */

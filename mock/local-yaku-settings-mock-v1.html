@@ -1,0 +1,84 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<title>ローカル役設定 モック</title>
+<style>
+@font-face{font-family:Yuji;src:url(fonts/YujiSyuku.ttf)}
+@font-face{font-family:Shippori;src:url(fonts/ShipporiMincho.ttf)}
+*{box-sizing:border-box} body{margin:0;background:#111;font-family:Shippori,serif;color:#fff}
+.wrap{width:880px;margin:0 auto;padding:24px 40px 28px}
+.label{font-size:20px;color:#ddd;margin:0 0 8px 0}
+.top{position:relative;width:800px;height:480px;background:#1E5C40;overflow:hidden;margin-bottom:22px}
+.bottom{position:relative;width:640px;height:480px;background:#143D2A;overflow:hidden;margin:0 auto}
+.plate{position:absolute;background:linear-gradient(180deg,#1C3442,#10222E 52%,#08141C);border:2px solid #8A6D2F;box-shadow:4px 6px 0 rgba(0,0,0,.45),inset 0 2px 0 rgba(255,240,200,.35);outline:2px solid #6B5524;outline-offset:-8px}
+.plate.sel{border-color:#E8C85A;outline-color:#1E6B62;box-shadow:4px 6px 0 rgba(0,0,0,.45),inset 6px 0 0 #3ED8C8,inset 0 2px 0 rgba(255,240,200,.7)}
+.head{font-family:Yuji,serif;color:#FFD540}
+.top-title{position:absolute;left:48px;top:28px;font-size:34px}
+.count{position:absolute;right:48px;top:36px;color:#3ED8C8;font-size:28px}
+.descplate{left:48px;top:88px;width:704px;height:178px}
+.yakuname{position:absolute;left:80px;top:104px;font-size:38px}
+.han{position:absolute;left:80px;top:156px;font-size:27px;color:#FFD540}
+.desc{position:absolute;left:80px;top:198px;width:640px;font-size:25px;line-height:1.45}
+.example-label{position:absolute;left:48px;top:286px;font-size:26px;color:#FFD540;font-family:Yuji,serif}
+.example-note{position:absolute;right:48px;top:290px;font-size:21px;color:#B8C8C0}
+.tile{position:absolute;top:326px;width:42px;height:56px}
+.tile.win{filter:drop-shadow(0 0 8px #3ED8C8) brightness(1.12)}
+.win-label{position:absolute;left:690px;top:388px;width:70px;text-align:center;color:#3ED8C8;font-size:19px}
+.foot{position:absolute;left:48px;top:438px;font-size:21px;color:#D8E8DE}
+.back{left:24px;top:12px;width:104px;height:44px;text-align:center;line-height:44px;font-size:22px}
+.bot-title{position:absolute;left:0;top:10px;width:640px;text-align:center;font-size:34px}
+.bot-count{right:24px;top:12px;width:104px;height:44px;text-align:center;line-height:44px;font-size:22px;color:#3ED8C8}
+.all{top:64px;width:292px;height:44px;text-align:center;line-height:44px;font-size:24px}
+.row{width:292px;height:40px;display:flex;align-items:center;padding-left:16px;gap:14px}
+.box{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:2px solid #C8A444;background:#08141C;font-size:24px;line-height:1;flex:none}
+.box.on{color:#3ED8C8} .box.off{color:#8A97A3}
+.name{font-size:24px;white-space:nowrap} .name.on{color:#FFD540} .name.off{color:#9FB0A6}
+.bot-foot{position:absolute;left:0;top:438px;width:640px;text-align:center;color:#B8C8C0;font-size:20px}
+</style></head><body><div class="wrap">
+<p class="label">上画面（400×240を2倍表示）</p>
+<section class="top">
+<div class="head top-title">ローカル役 個別設定</div><div class="count">8/14種</div>
+<div class="plate descplate"></div>
+<div class="head yakuname">大車輪</div>
+<div class="han">役満　／　✔ 使用する</div>
+<div class="desc">筒子2〜8の対子を7組、門前でそろえると成立します。</div>
+<div class="example-label">こうするとできるよ</div>
+<div class="example-note">筒子2〜8を全部対子</div>
+<img class="tile" src="../app-3ds/gfx/p2.png" style="left:42px">
+<img class="tile" src="../app-3ds/gfx/p2.png" style="left:88px">
+<img class="tile" src="../app-3ds/gfx/p3.png" style="left:142px">
+<img class="tile" src="../app-3ds/gfx/p3.png" style="left:188px">
+<img class="tile" src="../app-3ds/gfx/p4.png" style="left:242px">
+<img class="tile" src="../app-3ds/gfx/p4.png" style="left:288px">
+<img class="tile" src="../app-3ds/gfx/p5.png" style="left:342px">
+<img class="tile" src="../app-3ds/gfx/p5.png" style="left:388px">
+<img class="tile" src="../app-3ds/gfx/p6.png" style="left:442px">
+<img class="tile" src="../app-3ds/gfx/p6.png" style="left:488px">
+<img class="tile" src="../app-3ds/gfx/p7.png" style="left:542px">
+<img class="tile" src="../app-3ds/gfx/p7.png" style="left:588px">
+<img class="tile" src="../app-3ds/gfx/p8.png" style="left:642px">
+<img class="tile win" src="../app-3ds/gfx/p8.png" style="left:688px">
+
+<div class="win-label">和了牌</div>
+<div class="foot">十字キーで選択　Aで✔／✖切り替え　Bで戻る</div>
+</section>
+<p class="label">下画面（320×240を2倍表示）</p>
+<section class="bottom">
+<div class="plate back">◀ 戻る</div><div class="head bot-title">ローカル役</div><div class="plate bot-count">8/14種</div>
+<div class="plate all" style="left:24px">すべて✖</div><div class="plate all" style="left:324px">すべて✔</div>
+<div class="plate row" style="left:24px;top:116px"><span class="box on">✔</span><span class="name on">燕返し</span></div>
+<div class="plate row" style="left:324px;top:116px"><span class="box on">✔</span><span class="name on">槓振り</span></div>
+<div class="plate row" style="left:24px;top:160px"><span class="box off">✖</span><span class="name off">十二落抬</span></div>
+<div class="plate row" style="left:324px;top:160px"><span class="box on">✔</span><span class="name on">三連刻</span></div>
+<div class="plate row" style="left:24px;top:204px"><span class="box off">✖</span><span class="name off">五門斉</span></div>
+<div class="plate row" style="left:324px;top:204px"><span class="box on">✔</span><span class="name on">一色三順</span></div>
+<div class="plate row" style="left:24px;top:248px"><span class="box on">✔</span><span class="name on">一筒摸月</span></div>
+<div class="plate row" style="left:324px;top:248px"><span class="box off">✖</span><span class="name off">九筒撈魚</span></div>
+<div class="plate row" style="left:24px;top:292px"><span class="box on">✔</span><span class="name on">人和</span></div>
+<div class="plate row sel" style="left:324px;top:292px"><span class="box on">✔</span><span class="name on">大車輪</span></div>
+<div class="plate row" style="left:24px;top:336px"><span class="box off">✖</span><span class="name off">大竹林</span></div>
+<div class="plate row" style="left:324px;top:336px"><span class="box off">✖</span><span class="name off">大数隣</span></div>
+<div class="plate row" style="left:24px;top:380px"><span class="box on">✔</span><span class="name on">石の上にも三年</span></div>
+<div class="plate row" style="left:324px;top:380px"><span class="box off">✖</span><span class="name off">大七星</span></div>
+
+<div class="bot-foot">タップでも切り替えられます</div>
+</section>
+</div></body></html>

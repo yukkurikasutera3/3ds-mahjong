@@ -1,0 +1,158 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<title>自作ローカル役 モック</title>
+<style>
+@font-face{font-family:Yuji;src:url(fonts/YujiSyuku.ttf)}
+@font-face{font-family:Shippori;src:url(fonts/ShipporiMincho.ttf)}
+*{box-sizing:border-box} body{margin:0;background:#111;font-family:Shippori,serif;color:#fff}
+.wrap{width:880px;margin:0 auto;padding:24px 40px 28px}
+.label{font-size:20px;color:#ddd;margin:18px 0 8px 0}
+.label:first-child{margin-top:0}
+.top{position:relative;width:800px;height:480px;background:#1E5C40;overflow:hidden;margin-bottom:22px}
+.bottom{position:relative;width:640px;height:480px;background:#143D2A;overflow:hidden;margin:0 auto 22px}
+.plate{position:absolute;background:linear-gradient(180deg,#1C3442,#10222E 52%,#08141C);border:2px solid #8A6D2F;box-shadow:4px 6px 0 rgba(0,0,0,.45),inset 0 2px 0 rgba(255,240,200,.35);outline:2px solid #6B5524;outline-offset:-8px}
+.plate.sel{border-color:#E8C85A;outline-color:#1E6B62;box-shadow:4px 6px 0 rgba(0,0,0,.45),inset 6px 0 0 #3ED8C8,inset 0 2px 0 rgba(255,240,200,.7)}
+.head{font-family:Yuji,serif;color:#FFD540}
+.top-title{position:absolute;left:48px;top:28px;font-size:34px}
+.count{position:absolute;right:48px;top:36px;color:#3ED8C8;font-size:28px}
+.descplate{left:48px;top:88px;width:704px;height:178px}
+.yakuname{position:absolute;left:80px;top:104px;font-size:38px}
+.han{position:absolute;left:80px;top:156px;font-size:27px;color:#FFD540}
+.han .minus{color:#FF8A7A}
+.badge{display:inline-block;border:2px solid #3ED8C8;color:#3ED8C8;font-size:20px;padding:0 8px;margin-left:14px;vertical-align:6px}
+.desc{position:absolute;left:80px;top:198px;width:640px;font-size:25px;line-height:1.45}
+.example-label{position:absolute;left:48px;top:286px;font-size:26px;color:#FFD540;font-family:Yuji,serif}
+.example-note{position:absolute;right:48px;top:290px;font-size:21px;color:#B8C8C0}
+.tiles{position:absolute;left:42px;top:326px}
+.tile{position:absolute;width:42px;height:56px}
+.tile.win{filter:drop-shadow(0 0 8px #3ED8C8) brightness(1.12)}
+.win-label{position:absolute;left:690px;top:388px;width:70px;text-align:center;color:#3ED8C8;font-size:19px}
+.foot{position:absolute;left:48px;top:438px;font-size:21px;color:#D8E8DE}
+.back{left:24px;top:12px;width:104px;height:44px;text-align:center;line-height:44px;font-size:22px}
+.bot-title{position:absolute;left:0;top:10px;width:640px;text-align:center;font-size:34px}
+.bot-count{right:24px;top:12px;width:150px;height:44px;text-align:center;line-height:44px;font-size:20px;color:#3ED8C8}
+.chips{position:absolute;left:24px;top:64px;width:592px;display:flex;gap:8px}
+.chip{flex:1;height:40px;text-align:center;line-height:40px;font-size:20px;background:linear-gradient(180deg,#1C3442,#08141C);border:2px solid #8A6D2F;color:#9FB0A6;white-space:nowrap}
+.chip.sel{border-color:#E8C85A;color:#FFD540;box-shadow:inset 0 -4px 0 #3ED8C8}
+.all{top:116px;width:292px;height:40px;text-align:center;line-height:40px;font-size:22px}
+.row{width:292px;height:40px;display:flex;align-items:center;padding-left:16px;gap:12px}
+.box{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:2px solid #C8A444;background:#08141C;font-size:24px;line-height:1;flex:none}
+.box.on{color:#3ED8C8} .box.off{color:#8A97A3}
+.name{font-size:23px;white-space:nowrap} .name.on{color:#FFD540} .name.off{color:#9FB0A6}
+.sub{font-size:18px;color:#3ED8C8;white-space:nowrap}
+.sub.minus{color:#FF8A7A}
+.bot-foot{position:absolute;left:0;top:438px;width:640px;text-align:center;color:#B8C8C0;font-size:20px}
+.scrolltrack{position:absolute;right:6px;top:168px;width:8px;height:252px;background:#08141C;border:1px solid #6B5524}
+.scrollthumb{position:absolute;right:6px;top:168px;width:8px;height:150px;background:#C8A444}
+/* 編集画面 */
+.editrow{left:24px;width:592px;height:52px;display:flex;align-items:center;padding:0 20px;gap:16px;font-size:24px}
+.editrow .cap{width:110px;color:#B8C8C0;flex:none}
+.editrow .val{color:#FFD540}
+.editrow .val.minus{color:#FF8A7A}
+.editrow .arrow{margin-left:auto;color:#3ED8C8}
+.editrow .note{font-size:18px;color:#8A97A3}
+.btn{top:412px;width:292px;height:52px;text-align:center;line-height:52px;font-size:26px}
+.btn.danger{color:#FF8A7A}
+.condlist{position:absolute;left:80px;top:192px;width:640px;font-size:22px;line-height:1.45;color:#D8E8DE}
+.condlist .cap{color:#3ED8C8}
+.empty-note{position:absolute;left:0;top:250px;width:640px;text-align:center;font-size:22px;color:#8A97A3}
+</style></head><body><div class="wrap">
+
+<p class="label">場面1: 自作役の編集（上画面 400×240を2倍表示）</p>
+<section class="top">
+<div class="head top-title">自作役を作る</div><div class="count">3/32件</div>
+<div class="plate descplate"></div>
+<div class="head yakuname">端っこ偏り<span class="badge">自作</span></div>
+<div class="han"><span class="minus">−1翻</span>　成立すると翻数が1翻減ります</div>
+<div class="condlist"><span class="cap">条件1</span>　1・9の牌を合計6枚以上使う<br><span class="cap">条件2</span>　なし（最大4つまで追加できます）</div>
+<div class="example-label">成立例</div>
+<div class="example-note">合計0翻以下では和了できません</div>
+<div class="tiles" data-tiles="p11199912378955"></div>
+<div class="win-label">和了牌</div>
+<div class="foot">条件を変えると成立例も変わります</div>
+</section>
+
+<p class="label">場面1: 自作役の編集（下画面 320×240を2倍表示）</p>
+<section class="bottom">
+<div class="plate back">◀ 戻る</div><div class="head bot-title">編集</div>
+<div class="plate editrow" style="top:68px"><span class="cap">名前</span><span class="val">端っこ偏り</span><span class="arrow">＞</span></div>
+<div class="plate editrow sel" style="top:128px"><span class="cap">翻数</span><span class="arrow" style="margin-left:0">◀</span><span class="val minus">−1翻</span><span class="arrow" style="margin-left:0">▶</span><span class="note">−12翻〜12翻・役満×1〜×4</span></div>
+<div class="plate editrow" style="top:188px"><span class="cap">条件1</span><span class="val">1・9の合計 6枚以上</span><span class="arrow">＞</span></div>
+<div class="plate editrow" style="top:248px"><span class="cap">条件2</span><span class="val" style="color:#3ED8C8">＋ 条件を追加</span></div>
+<div class="plate editrow" style="top:308px;opacity:.45"><span class="cap">条件3</span><span class="note">条件2を追加すると使えます</span></div>
+<div class="plate btn" style="left:24px">保存する</div>
+<div class="plate btn danger" style="left:324px">削除する</div>
+</section>
+
+<p class="label">場面2: 一覧に自作役が混ざる（上画面）</p>
+<section class="top">
+<div class="head top-title">ローカル役 個別設定</div><div class="count">使用中 10/16種</div>
+<div class="plate descplate"></div>
+<div class="head yakuname">偶数だけ<span class="badge">自作</span></div>
+<div class="han">3翻　／　✔ 使用する</div>
+<div class="desc">偶数の牌だけを使って和了すると成立します。</div>
+<div class="example-label">成立例</div>
+<div class="example-note">例は七対子</div>
+<div class="tiles" data-tiles="p22224444666688"></div>
+<div class="win-label">和了牌</div>
+<div class="foot">十字キーで選択　Aで✔／✖切り替え　Xで自作役を編集　Bで戻る</div>
+</section>
+
+<p class="label">場面2: 一覧に自作役が混ざる（下画面・絞り込みチップ付き）</p>
+<section class="bottom">
+<div class="plate back">◀ 戻る</div><div class="head bot-title">ローカル役</div><div class="plate bot-count">使用中 10/16種</div>
+<div class="chips"><div class="chip sel">すべて</div><div class="chip">使用中</div><div class="chip">1〜2翻</div><div class="chip">3翻以上</div><div class="chip">役満</div><div class="chip">マイナス</div><div class="chip">自作</div></div>
+<div class="plate all" style="left:24px">表示中をすべて✖</div><div class="plate all" style="left:324px">表示中をすべて✔</div>
+<div class="plate row" style="left:24px;top:168px"><span class="box on">✔</span><span class="name on">燕返し</span></div>
+<div class="plate row" style="left:324px;top:168px"><span class="box on">✔</span><span class="name on">槓振り</span></div>
+<div class="plate row" style="left:24px;top:212px"><span class="box on">✔</span><span class="name on">三連刻</span></div>
+<div class="plate row" style="left:324px;top:212px"><span class="box on">✔</span><span class="name on">一色三順</span></div>
+<div class="plate row" style="left:24px;top:256px"><span class="box on">✔</span><span class="name on">人和</span></div>
+<div class="plate row" style="left:324px;top:256px"><span class="box on">✔</span><span class="name on">大車輪</span></div>
+<div class="plate row" style="left:24px;top:300px"><span class="box on">✔</span><span class="name on">石の上にも三年</span></div>
+<div class="plate row" style="left:324px;top:300px"><span class="box off">✖</span><span class="name off">大七星</span></div>
+<div class="plate row sel" style="left:24px;top:344px"><span class="box on">✔</span><span class="name on">偶数だけ</span><span class="sub">自作・3翻</span></div>
+<div class="plate row" style="left:324px;top:344px"><span class="box on">✔</span><span class="name on">端っこ偏り</span><span class="sub minus">自作・−1翻</span></div>
+<div class="plate row" style="left:24px;top:388px;width:592px;justify-content:center"><span class="name" style="color:#3ED8C8">＋ 自作役を作る</span></div>
+<div class="scrolltrack"></div><div class="scrollthumb"></div>
+<div class="bot-foot">L・Rで絞り込み　タップでも切り替えられます</div>
+</section>
+
+<p class="label">場面3: マイナス翻で絞り込んだ一覧（上画面）</p>
+<section class="top">
+<div class="head top-title">ローカル役 個別設定</div><div class="count">表示中 1件</div>
+<div class="plate descplate"></div>
+<div class="head yakuname">端っこ偏り<span class="badge">自作</span></div>
+<div class="han"><span class="minus">−1翻</span>　／　✔ 使用する</div>
+<div class="desc">1・9の牌を合計6枚以上使って和了すると成立します。翻数が1翻減ります。</div>
+<div class="example-label">成立例</div>
+<div class="example-note">1・9を合計8枚使用</div>
+<div class="tiles" data-tiles="p11199912378955"></div>
+<div class="win-label">和了牌</div>
+<div class="foot">合計0翻以下では和了できません　役満成立時は無効です</div>
+</section>
+
+<p class="label">場面3: マイナス翻で絞り込んだ一覧（下画面）</p>
+<section class="bottom">
+<div class="plate back">◀ 戻る</div><div class="head bot-title">ローカル役</div><div class="plate bot-count">表示中 1件</div>
+<div class="chips"><div class="chip">すべて</div><div class="chip">使用中</div><div class="chip">1〜2翻</div><div class="chip">3翻以上</div><div class="chip">役満</div><div class="chip sel">マイナス</div><div class="chip">自作</div></div>
+<div class="plate all" style="left:24px">表示中をすべて✖</div><div class="plate all" style="left:324px">表示中をすべて✔</div>
+<div class="plate row sel" style="left:24px;top:168px;width:592px"><span class="box on">✔</span><span class="name on">端っこ偏り</span><span class="sub minus">自作・−1翻</span></div>
+<div class="empty-note">マイナス翻の役は1件です<br>「＋ 自作役を作る」は「すべて」「自作」で表示されます</div>
+<div class="bot-foot">L・Rで絞り込み切り替え　Xで編集</div>
+</section>
+
+</div>
+<script>
+document.querySelectorAll('.tiles').forEach(function(el){
+  var spec = el.dataset.tiles, suit = spec[0], ranks = spec.slice(1);
+  for (var i = 0; i < ranks.length; i++) {
+    var img = document.createElement('img');
+    img.className = 'tile' + (i === ranks.length - 1 ? ' win' : '');
+    img.src = '../app-3ds/gfx/' + suit + ranks[i] + '.png';
+    var groupGap = Math.floor(i / 3) * 8;
+    img.style.left = (i * 46 + groupGap) + 'px';
+    el.appendChild(img);
+  }
+});
+</script>
+</body></html>

@@ -214,7 +214,21 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     }
     ctx.rinshan = (is_tsumo && g->turn == player && g->drawn_rinshan);
     ctx.aotenjou = g->aotenjou;
-    if (!mj_evaluate(&h, &ctx, out) || out->yaku_mask == 0) return 0;
+    ctx.local_yaku_mask = g->local_yaku_mask;
+    /* ローカル状況役はロン牌 (直近の捨て牌) に対してだけ立つ */
+    ctx.tsubame_gaeshi = (!is_tsumo && !g->pending_chankan &&
+                          g->last_discard_riichi_declaration &&
+                          g->last_discarder == 1 - player);
+    ctx.kanburi = (!is_tsumo && !g->pending_chankan &&
+                   g->last_discard_after_kan &&
+                   g->last_discarder == 1 - player);
+    /* 人和: 子が第1ツモ前にロン。鳴き・暗槓が入ると不成立
+       (any_call_made は暗槓でも立つ)。2人打ちでは親の第1打への
+       ロンだけが該当する */
+    ctx.renhou = (!is_tsumo && player != g->dealer &&
+                  g->discard_count[player] == 0 && !g->any_call_made);
+    if (!mj_evaluate(&h, &ctx, out) ||
+        (out->yaku_mask == 0 && out->local_yaku_mask == 0)) return 0;
     /* 和了縛り。翻数縛りは役の翻数 (ドラ・裏ドラ・赤ドラを除く) で見る。
      * 役満はどの縛りも満たす (役満縛りは役満のみ)。 */
     switch (g->shibari) {
@@ -389,6 +403,9 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->drawn_rinshan = 0;
     g->last_discard = -1;
     g->last_discarder = -1;
+    g->last_discard_riichi_declaration = 0;
+    g->last_discard_after_kan = 0;
+    g->just_kan_player = -1;
     g->ron_candidate = -1;
     g->call_candidate = -1;
     g->call_options = 0;
@@ -471,6 +488,7 @@ static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
     g->naki_rule = MJG_NAKI_ARI;
     g->dora_display = 1;
     g->shibari = MJG_SHIBARI_NONE;
+    g->local_yaku_mask = 0;
     g->scores[0] = g->scores[1] = mj_points_from_ll(
         aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE);
     g->kyoutaku = 0;
@@ -491,7 +509,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
                      const MjgRules *rules)
 {
     static const MjgRules defaults = {
-        MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE
+        MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE, 0
     };
     if (!g) return;
     if (!rules) rules = &defaults;
@@ -503,6 +521,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->shibari = rules->shibari < MJG_SHIBARI_NONE ? MJG_SHIBARI_NONE
                : rules->shibari > MJG_SHIBARI_YAKUMAN ? MJG_SHIBARI_YAKUMAN
                : rules->shibari;
+    g->local_yaku_mask = rules->local_yaku_mask & MJ_LOCAL_ALL;
     start_round(g, dealer, seed);
 }
 
@@ -660,6 +679,9 @@ static int do_discard(MjGame *g, int rank, int is_riichi_declaration)
     if (g->riichi[me] && !is_riichi_declaration) g->ippatsu[me] = 0;
     g->last_discard = rank;
     g->last_discarder = me;
+    g->last_discard_riichi_declaration = !!is_riichi_declaration;
+    g->last_discard_after_kan = (g->just_kan_player == me);
+    g->just_kan_player = -1;
     g->drawn_tile = -1;
     g->drawn_rinshan = 0;
     g->forbidden_discard = -1;
@@ -780,6 +802,17 @@ int mjg_do_ron(MjGame *g)
 {
     MjEvalResult r;
     if (!mjg_can_ron(g, &r)) return 0;
+    /* リーチ宣言牌でロンされたら宣言は不成立で、供託1000点は
+       宣言者へ戻る (雀魂・天鳳共通。燕返しの時も同じ) */
+    if (g->last_discard_riichi_declaration && !g->pending_chankan &&
+        valid_player(g->last_discarder) && g->kyoutaku > 0) {
+        g->kyoutaku--;
+        g->scores[g->last_discarder] =
+            mj_points_add_ll(g->scores[g->last_discarder], 1000);
+        g->riichi[g->last_discarder] = 0;
+        g->double_riichi[g->last_discarder] = 0;
+        g->ippatsu[g->last_discarder] = 0;
+    }
     apply_win(g, g->call_candidate, 0, g->last_discard, &r);
     return 1;
 }
@@ -834,6 +867,7 @@ static void kan_rinshan(MjGame *g, int player, int reveal_now)
     g->turn = player;
     g->drawn_tile = tile;
     g->drawn_rinshan = 1;
+    g->just_kan_player = player;   /* 次の打牌が槓振りの対象になる */
     g->forbidden_discard = -1;
     g->furiten_same_turn[player] = 0;
     g->phase = MJG_PHASE_DISCARD;
@@ -1093,6 +1127,8 @@ int mjg_do_kan_added(MjGame *g, int rank)
             opp = 1 - me;
             g->last_discard = rank;
             g->last_discarder = me;
+            g->last_discard_riichi_declaration = 0;
+            g->last_discard_after_kan = 0;   /* 槍槓は槓振りではない */
             if (ron_possible(g, opp, rank, NULL)) {
                 g->call_candidate = opp;
                 g->ron_candidate = opp;

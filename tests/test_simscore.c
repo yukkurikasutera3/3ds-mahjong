@@ -346,10 +346,13 @@ int main(void)
     CHECK(sim_evaluate(&in, &r) == SIM_OK);
     CHECK(has_yaku(&r, "九蓮宝燈") && r.yakuman_count == 1);
 
-    /* 大車輪 */
+    /* 大車輪 (ローカル役ONの時だけ付く) */
     in = base_input();
     set_hand(&in, "2233445566778p");
     set_win(&in, "8p");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(!has_yaku(&r, "大車輪") && r.yakuman_count == 0);
+    in.local_yaku_mask = MJ_LOCAL_DAISHARIN;
     CHECK(sim_evaluate(&in, &r) == SIM_OK);
     CHECK(has_yaku(&r, "大車輪") && r.yakuman_count == 1);
     CHECK(r.aotenjou_han == 22);   /* 13 + 七対子2 + 断ヤオ1 + 清一色6 */

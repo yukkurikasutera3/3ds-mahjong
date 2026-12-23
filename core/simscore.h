@@ -60,6 +60,10 @@ typedef struct {
     int chankan;         /* 槍槓 (ロン前提) */
     int tenhou;          /* 天和 (親・ツモ・門前前提) */
     int chiihou;         /* 地和 (子・ツモ・門前前提) */
+    unsigned local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
+    int tsubame_gaeshi;  /* 燕返し: リーチ宣言牌でロン */
+    int kanburi;         /* 槓振り: カン直後の打牌でロン */
+    int renhou;          /* 人和: 子の第1ツモ前ロン (鳴きなし前提) */
     int honba;           /* 本場数 */
     int kyotaku;         /* 供託 (リーチ棒) の本数 */
 } SimInput;
