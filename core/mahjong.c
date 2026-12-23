@@ -5,10 +5,31 @@
 #include <string.h>
 #include "mahjong.h"
 
+/* 境界漏れ硬化 (v1.18.2): 不変条件が壊れた入力でも増幅させない。
+ * counts は各0..4、meld_count は0..4 が前提で、範囲外は安全な値を返す。 */
+static int counts_valid(const int counts[MJ_RANKS])
+{
+    int i;
+    if (!counts) return 0;
+    for (i = 0; i < MJ_RANKS; i++)
+        if (counts[i] < 0 || counts[i] > MJ_MAX_COPIES) return 0;
+    return 1;
+}
+static int meld_count_valid(int meld_count)
+{
+    return meld_count >= 0 && meld_count <= 4;
+}
+
 int mj_tile_total(const int counts[MJ_RANKS])
 {
     int i, s = 0;
-    for (i = 0; i < MJ_RANKS; i++) s += counts[i];
+    if (!counts) return 0;
+    for (i = 0; i < MJ_RANKS; i++) {
+        int v = counts[i];
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;   /* 桁あふれ防止の飽和 */
+        s += v;
+    }
     return s;
 }
 
@@ -58,20 +79,28 @@ static MjPoints points_min(void)
 
 MjPoints mj_points_add(MjPoints a, MjPoints b)
 {
+    /* 飽和判定は符号付き加算が溢れる前に、符号なし演算で行う。
+     * 同符号同士で結果の符号が反転したら頭打ち。 */
     MjPoints r;
+    uint64_t carry, hi_u;
+    int sign_a = a.hi < 0, sign_b = b.hi < 0, sign_r;
     r.lo = a.lo + b.lo;
-    r.hi = a.hi + b.hi + (r.lo < a.lo ? 1 : 0);
-    /* 飽和: 同符号同士で符号が反転したら頭打ち */
-    if (a.hi >= 0 && b.hi >= 0 && r.hi < 0) return points_max();
-    if (a.hi < 0 && b.hi < 0 && r.hi >= 0) return points_min();
+    carry = (r.lo < a.lo) ? 1 : 0;
+    hi_u = (uint64_t)a.hi + (uint64_t)b.hi + carry;
+    sign_r = (hi_u >> 63) != 0;
+    if (sign_a == sign_b && sign_r != sign_a)
+        return sign_a ? points_min() : points_max();
+    memcpy(&r.hi, &hi_u, sizeof(r.hi));
     return r;
 }
 
 static MjPoints points_neg(MjPoints a)
 {
     MjPoints r;
+    uint64_t hi_u;
     r.lo = ~a.lo + 1;
-    r.hi = ~a.hi + (r.lo == 0 ? 1 : 0);
+    hi_u = ~(uint64_t)a.hi + (r.lo == 0 ? 1 : 0);
+    memcpy(&r.hi, &hi_u, sizeof(r.hi));
     return r;
 }
 
@@ -116,6 +145,7 @@ static MjPoints points_divmod_small(MjPoints a, unsigned int d,
 static MjPoints points_mul_small(MjPoints a, unsigned int m)
 {
     uint64_t limbs[4];
+    if (a.hi < 0) return a;   /* 本関数は非負専用 (呼び出し側の前提) */
     uint64_t carry = 0;
     int i;
     MjPoints r;
@@ -312,6 +342,8 @@ int mj_shanten_normal(const int counts_in[MJ_RANKS], int meld_count)
 {
     int counts[MJ_RANKS];
     int i;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count))
+        return 8;   /* 範囲外は最悪シャンテンとして扱う */
     for (i = 0; i < MJ_RANKS; i++) counts[i] = counts_in[i];
     st_max_groups = 4 - meld_count;
     st_best = 0;
@@ -325,6 +357,7 @@ int mj_shanten_normal(const int counts_in[MJ_RANKS], int meld_count)
 int mj_shanten_chiitoi(const int counts[MJ_RANKS])
 {
     int i, pairs = 0, types = 0, shanten;
+    if (!counts_valid(counts)) return 8;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] > 0) types++;
         if (counts[i] >= 2) pairs++;
@@ -334,13 +367,36 @@ int mj_shanten_chiitoi(const int counts[MJ_RANKS])
     return shanten;
 }
 
+/* シャンテン結果キャッシュ。描画のたびに同じ手牌を何十回も
+ * 評価するため (アシストパネル/リーチ可否は毎フレーム再計算)、
+ * counts を5進数で符号化してハッシュ表に覚える。衝突したら
+ * 上書きするだけなので、間違った値を返すことはない。
+ * 実測 (ホスト): アシストのおすすめ切りが約0.22ms/回から
+ * 約0.01ms/回へ。初回計算の重さは変わらない。 */
+#define SH_CACHE_SIZE 8192
+static uint32_t sh_cache_key[SH_CACHE_SIZE];
+static int8_t sh_cache_val[SH_CACHE_SIZE];
+static uint8_t sh_cache_valid[SH_CACHE_SIZE];
+
 int mj_shanten(const int counts[MJ_RANKS], int meld_count)
 {
-    int s = mj_shanten_normal(counts, meld_count);
+    int s, i;
+    uint32_t key, h;
+    if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 8;
+    key = (uint32_t)meld_count;
+    for (i = MJ_RANKS - 1; i >= 0; i--)
+        key = key * 5u + (uint32_t)counts[i];
+    h = (key * 2654435761u) >> 19;
+    if (sh_cache_valid[h] && sh_cache_key[h] == key)
+        return sh_cache_val[h];
+    s = mj_shanten_normal(counts, meld_count);
     if (meld_count == 0) {
         int c = mj_shanten_chiitoi(counts);
         if (c < s) s = c;
     }
+    sh_cache_valid[h] = 1;
+    sh_cache_key[h] = key;
+    sh_cache_val[h] = (int8_t)s;
     return s;
 }
 
@@ -384,10 +440,10 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
 {
     int c[MJ_RANKS];
     int r, n = 0;
-    for (r = 0; r < MJ_RANKS; r++) {
-        c[r] = counts[r];
-        out_waits[r] = 0;
-    }
+    if (!out_waits) return 0;
+    for (r = 0; r < MJ_RANKS; r++) out_waits[r] = 0;
+    if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 0;
+    for (r = 0; r < MJ_RANKS; r++) c[r] = counts[r];
     if (mj_tile_total(counts) != 13 - 3 * meld_count) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         if (c[r] >= 4) continue;
@@ -403,14 +459,19 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
 
 int mj_remaining_count(const int visible[MJ_RANKS], int rank)
 {
-    int left = 4 - visible[rank];
-    return left < 0 ? 0 : left;
+    int left;
+    if (!visible || rank < 0 || rank >= MJ_RANKS) return 0;
+    left = 4 - visible[rank];
+    if (left < 0) return 0;
+    if (left > MJ_MAX_COPIES) return MJ_MAX_COPIES;
+    return left;
 }
 
 int mj_is_chuuren_form(const int counts[MJ_RANKS])
 {
     static const int base[MJ_RANKS] = {3, 1, 1, 1, 1, 1, 1, 1, 3};
     int i;
+    if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) != 14) return 0;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] < base[i]) return 0;
@@ -422,6 +483,7 @@ int mj_is_all_green(const int counts[MJ_RANKS])
 {
     /* 緑牌は索子の 2,3,4,6,8 = 0-based で 1,2,3,5,7 */
     int i;
+    if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) == 0) return 0;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] > 0 && !(i == 1 || i == 2 || i == 3 || i == 5 || i == 7))
@@ -434,6 +496,7 @@ int mj_is_win(const int counts_in[MJ_RANKS], int meld_count)
 {
     int counts[MJ_RANKS];
     int i, p;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count)) return 0;
     if (mj_tile_total(counts_in) != 14 - 3 * meld_count) return 0;
     if (meld_count == 0 && is_chiitoi_form(counts_in)) return 1;
     for (i = 0; i < MJ_RANKS; i++) counts[i] = counts_in[i];
@@ -466,8 +529,10 @@ static MjPoints ceil100_points(MjPoints v)
 static MjPoints aotenjou_base(int han, int fu)
 {
     MjPoints base = mj_points_from_ll(fu > 0 ? fu : 30);
-    int i, n = han + 2;
-    if (n < 0) n = 0;
+    int i, n;
+    if (han < 0) han = 0;
+    if (han > 200) han = 200;
+    n = han + 2;
     for (i = 0; i < n; i++) {
         base = points_mul_small(base, 2);
         if (mj_points_cmp(base, MJ_AOTENJOU_CAP) >= 0)
@@ -482,6 +547,12 @@ static void compute_score(int han, int fu, int yakuman_count,
 {
     MjPoints base;
     MjPoints zero = mj_points_from_ll(0);
+    if (han < 0) han = 0;
+    if (han > 200) han = 200;
+    if (fu < 0) fu = 0;
+    if (fu > 1000) fu = 1000;
+    if (yakuman_count < 0) yakuman_count = 0;
+    if (yakuman_count > 16) yakuman_count = 16;
     r->han = han;
     r->fu = fu;
     r->is_yakuman = yakuman_count > 0;
@@ -543,6 +614,8 @@ MjPoints mj_total_points_ex(int han, int fu, int yakuman_count,
 {
     MjEvalResult r;
     memset(&r, 0, sizeof(r));
+    if (yakuman_count < 0) yakuman_count = 0;
+    if (yakuman_count > 16) yakuman_count = 16;
     if (aotenjou && yakuman_count > 0 && han < 13 * yakuman_count)
         han = 13 * yakuman_count;
     compute_score(han, fu, yakuman_count, is_dealer, is_tsumo, aotenjou, &r);
@@ -577,6 +650,331 @@ static int ev_chuuren;      /* 九蓮宝燈形か */
 static int ev_junsei_chuuren; /* 純正九蓮宝燈 (13面待ち) か */
 static MjEvalResult ev_best;
 static int ev_found;        /* 役あり候補が見つかったか */
+static int ev_full[MJ_RANKS]; /* 副露 (槓子は4枚) 込みの全牌枚数 */
+static int ev_digit_sum;      /* ev_full の数字合計 (槓子は4枚分) */
+static int ev_meld_count;     /* 副露数 (暗槓含む) */
+static int ev_open_meld_count;/* 暗槓を除く副露数 */
+static int ev_custom_count;   /* 有効範囲に丸めた自作役の件数 */
+static int ev_custom_ok[CUSTOM_YAKU_MAX]; /* enabled かつ定義が妥当か */
+
+static int ev_enabled(MjLocalMask bit)
+{
+    return (ev_ctx->local_yaku_mask & bit) != 0;
+}
+
+/* 全牌が allowed[] の数字だけで構成されているか */
+static int full_only(const int allowed[MJ_RANKS])
+{
+    int i;
+    for (i = 0; i < MJ_RANKS; i++)
+        if (ev_full[i] > 0 && !allowed[i]) return 0;
+    return 1;
+}
+
+/* 状況役 (通常形・七対子共通)。wait は WAIT_*、menzen は門前か */
+static void eval_situational(int wait, int menzen, unsigned *mask,
+                             MjLocalMask *local, int *han, int *yakuman)
+{
+    int renhou_awarded = 0;
+    /* リーチ / オープンリーチ (置換: 通常リーチ翻と二重にしない) */
+    if (ev_ctx->riichi && menzen) {
+        if (ev_ctx->open_riichi && ev_enabled(MJ_LOCAL_OPEN_RIICHI)) {
+            *local |= MJ_LOCAL_OPEN_RIICHI;
+            *han += ev_ctx->double_riichi ? 3 : 2;
+        } else if (ev_ctx->double_riichi) {
+            *mask |= MJ_YAKU_DOUBLE_RIICHI; *han += 2;
+        } else {
+            *mask |= MJ_YAKU_RIICHI; *han += 1;
+        }
+    }
+    if (ev_ctx->is_tsumo && menzen) { *mask |= MJ_YAKU_TSUMO; *han += 1; }
+    /* 嶺上開花 / 連開花 (置換) / 五筒開花 (置換・最優先) */
+    if (ev_ctx->is_tsumo && ev_ctx->rinshan) {
+        if (ev_enabled(MJ_LOCAL_GOUPIN_KAIHOU) &&
+            ev_ctx->suit == MJ_SUIT_PIN && ev_ctx->win_tile == 4) {
+            *local |= MJ_LOCAL_GOUPIN_KAIHOU; *han += 5;
+        } else if (ev_enabled(MJ_LOCAL_RENKAIHOU) &&
+                   ev_ctx->consecutive_kan >= 2) {
+            *local |= MJ_LOCAL_RENKAIHOU; *han += 2;
+        } else {
+            *mask |= MJ_YAKU_RINSHAN; *han += 1;
+        }
+    }
+    if (ev_ctx->ippatsu && ev_ctx->riichi && menzen) {
+        *mask |= MJ_YAKU_IPPATSU; *han += 1;
+    }
+    /* 槍槓 / 二索槍槓 (置換) */
+    if (ev_ctx->chankan && !ev_ctx->is_tsumo) {
+        if (ev_enabled(MJ_LOCAL_RYANSOU_CHANKAN) &&
+            ev_ctx->suit == MJ_SUIT_SOU && ev_ctx->win_tile == 1) {
+            *local |= MJ_LOCAL_RYANSOU_CHANKAN; *han += 5;
+        } else {
+            *mask |= MJ_YAKU_CHANKAN; *han += 1;
+        }
+    }
+    /* 一筒摸月/九筒撈魚は海底/河底の上位役で、複合せず5翻に置き換わる */
+    if (ev_ctx->haitei && ev_ctx->is_tsumo && !ev_ctx->rinshan) {
+        if (ev_enabled(MJ_LOCAL_IPPIN) &&
+            ev_ctx->suit == MJ_SUIT_PIN && ev_ctx->win_tile == 0) {
+            *local |= MJ_LOCAL_IPPIN; *han += 5;
+        } else { *mask |= MJ_YAKU_HAITEI; *han += 1; }
+    }
+    if (ev_ctx->houtei && !ev_ctx->is_tsumo && !ev_ctx->chankan) {
+        if (ev_enabled(MJ_LOCAL_KYUUPIN) &&
+            ev_ctx->suit == MJ_SUIT_PIN && ev_ctx->win_tile == 8) {
+            *local |= MJ_LOCAL_KYUUPIN; *han += 5;
+        } else { *mask |= MJ_YAKU_HOUTEI; *han += 1; }
+    }
+    if (ev_ctx->tenhou) { *mask |= MJ_YAKU_TENHOU; *yakuman += 1; }
+    if (ev_ctx->chiihou) { *mask |= MJ_YAKU_CHIIHOU; *yakuman += 1; }
+    if (ev_enabled(MJ_LOCAL_TSUBAME) &&
+        !ev_ctx->is_tsumo && ev_ctx->tsubame_gaeshi) {
+        *local |= MJ_LOCAL_TSUBAME; *han += 1;
+    }
+    if (ev_enabled(MJ_LOCAL_KANBURI) &&
+        !ev_ctx->is_tsumo && ev_ctx->kanburi && !ev_ctx->chankan) {
+        *local |= MJ_LOCAL_KANBURI; *han += 1;
+    }
+    /* 人和: 子の第1ツモ前ロン (鳴き・暗槓が入ったら不成立は
+       呼び出し側で renhou を立てないことで保証する) */
+    if (ev_enabled(MJ_LOCAL_RENHOU) &&
+        !ev_ctx->is_tsumo && ev_ctx->renhou && !ev_ctx->is_dealer && menzen) {
+        *local |= MJ_LOCAL_RENHOU; *yakuman += 1; renhou_awarded = 1;
+    }
+    /* 石の上にも三年: ダブルリーチ+海底摸月/河底撈魚 */
+    if (ev_enabled(MJ_LOCAL_ISHINOU) &&
+        menzen && ev_ctx->riichi && ev_ctx->double_riichi &&
+        ((ev_ctx->is_tsumo && ev_ctx->haitei && !ev_ctx->rinshan) ||
+         (!ev_ctx->is_tsumo && ev_ctx->houtei && !ev_ctx->chankan))) {
+        *local |= MJ_LOCAL_ISHINOU; *yakuman += 1;
+    }
+    /* 頭槓和: 第1巡の槓からの嶺上和了。天和・地和・人和とは複合しない */
+    if (ev_enabled(MJ_LOCAL_TOUKANHOU) && ev_ctx->first_turn_kan &&
+        ev_ctx->is_tsumo && ev_ctx->rinshan &&
+        !ev_ctx->tenhou && !ev_ctx->chiihou && !renhou_awarded) {
+        *local |= MJ_LOCAL_TOUKANHOU; *yakuman += 1;
+    }
+    /* 八連荘: この和了が8連勝目以降 */
+    if (ev_enabled(MJ_LOCAL_HACHIRENCHAN) && ev_ctx->win_streak >= 8) {
+        *local |= MJ_LOCAL_HACHIRENCHAN; *yakuman += 1;
+    }
+    /* 欠牌和: 辺張/嵌張/単騎待ちで待ち牌が3枚以上見えている */
+    if (ev_enabled(MJ_LOCAL_KEPPAIHOU) && ev_ctx->keppai_visible >= 3 &&
+        (wait == WAIT_PENCHAN || wait == WAIT_KANCHAN ||
+         wait == WAIT_TANKI)) {
+        *local |= MJ_LOCAL_KEPPAIHOU; *han += 1;
+    }
+}
+
+/* 牌集合で決まる手役 (通常形・七対子共通)。pair_rank は雀頭 (七対子は -1) */
+static void eval_tileset(int pair_rank, unsigned *mask, MjLocalMask *local,
+                         int *han, int *yakuman)
+{
+    /* 推不倒: 筒1234589 / 索245689 のみ */
+    if (ev_enabled(MJ_LOCAL_TOIPUTAO)) {
+        static const int pin_ok[MJ_RANKS] = {1,1,1,1,1,0,0,1,1};
+        static const int sou_ok[MJ_RANKS] = {0,1,0,1,1,1,0,1,1};
+        if ((ev_ctx->suit == MJ_SUIT_PIN && full_only(pin_ok)) ||
+            (ev_ctx->suit == MJ_SUIT_SOU && full_only(sou_ok))) {
+            *local |= MJ_LOCAL_TOIPUTAO; *han += 1;
+        }
+    }
+    /* 断紅和: 筒248のみ / 索23468のみ。索は緑一色 (役満) が優先 */
+    if (ev_enabled(MJ_LOCAL_TANFONHOU)) {
+        static const int pin_ok[MJ_RANKS] = {0,1,0,1,0,0,0,1,0};
+        static const int sou_ok[MJ_RANKS] = {0,1,1,1,0,1,0,1,0};
+        if ((ev_ctx->suit == MJ_SUIT_PIN && full_only(pin_ok)) ||
+            (ev_ctx->suit == MJ_SUIT_SOU && !ev_all_green &&
+             full_only(sou_ok))) {
+            *local |= MJ_LOCAL_TANFONHOU;
+            *han += ev_is_menzen ? 3 : 2;
+        }
+    }
+    /* 百万石: 萬子で数字合計100以上 (槓子は4枚分、ちょうど100も役満1倍) */
+    if (ev_enabled(MJ_LOCAL_HYAKUMANGOKU) &&
+        ev_ctx->suit == MJ_SUIT_MAN && ev_digit_sum >= 100) {
+        *local |= MJ_LOCAL_HYAKUMANGOKU; *yakuman += 1;
+    }
+    /* 緑一色輪: 索子、雀頭5で他は全て緑牌 (5は雀頭の2枚のみ) */
+    if (ev_enabled(MJ_LOCAL_RYUUIISOURIN) && ev_ctx->suit == MJ_SUIT_SOU &&
+        pair_rank == 4 && ev_full[4] == 2) {
+        static const int green_or5[MJ_RANKS] = {0,1,1,1,1,1,0,1,0};
+        if (full_only(green_or5)) {
+            *local |= MJ_LOCAL_RYUUIISOURIN; *yakuman += 1;
+        }
+    }
+    /* 緑一色 / 純正緑一色 (ダブル役満化、通常緑一色と二重表示しない) */
+    if (ev_all_green) {
+        if (ev_enabled(MJ_LOCAL_JUNSEI_RYUU)) {
+            *local |= MJ_LOCAL_JUNSEI_RYUU; *yakuman += 2;
+        } else {
+            *mask |= MJ_YAKU_RYUU; *yakuman += 1;
+        }
+    }
+}
+
+/* 自作役の判定結果 (解釈1件ぶん) */
+typedef struct {
+    uint32_t mask;      /* 成立した自作役のビット */
+    int han;            /* 通常翻の自作役の合計 (マイナス含む) */
+    int yakuman;        /* 役満の自作役の倍数合計 */
+    int positive;       /* 正の自作役 (通常翻>0 または役満) があるか */
+} CustomEval;
+
+/* 解釈ごとに特徴量を作って自作役を判定する。
+   groups は通常形の面子 (副露含む)、七対子では NULL。
+   wait は WAIT_* (CUSTOM_WAIT_* と同じ並び)。 */
+static void eval_custom(int form, const EvalGroup *groups, int ngroups,
+                        int pair_rank, int wait, int win_slot,
+                        unsigned mask, MjLocalMask local,
+                        CustomEval *out)
+{
+    CustomFeatures f;
+    int i;
+    memset(out, 0, sizeof(*out));
+    if (ev_custom_count <= 0) return;
+    memset(&f, 0, sizeof(f));
+    f.form = form;
+    f.group_count = groups ? ngroups : 0;
+    for (i = 0; i < f.group_count; i++) {
+        const EvalGroup *g = &groups[i];
+        f.groups[i].kind = g->kind == MJ_GROUP_SHUNTSU ? 0 : 1;
+        f.groups[i].tile = (int)ev_ctx->suit * 9 + g->rank;
+        f.groups[i].kan = g->is_kan;
+        f.groups[i].meld = g->from_meld;
+        if (g->kind == MJ_GROUP_SHUNTSU) {
+            f.groups[i].closed = !(g->from_meld && !g->meld_closed);
+        } else if (g->from_meld) {
+            f.groups[i].closed = g->meld_closed;
+        } else {
+            /* ロンで完成した刻子は明刻扱い (暗刻判定と同じ) */
+            f.groups[i].closed = (ev_ctx->is_tsumo || i != win_slot);
+        }
+    }
+    f.pair_tile = pair_rank >= 0 ? (int)ev_ctx->suit * 9 + pair_rank : -1;
+    for (i = 0; i < MJ_RANKS; i++)
+        f.counts[(int)ev_ctx->suit * 9 + i] = ev_full[i];
+    f.wait = wait;
+    f.menzen = ev_is_menzen;
+    f.is_tsumo = ev_ctx->is_tsumo;
+    f.riichi = ev_ctx->riichi && ev_is_menzen;
+    f.meld_count = ev_meld_count;
+    f.open_meld_count = ev_open_meld_count;
+    if (ev_ctx->haitei && ev_ctx->is_tsumo && !ev_ctx->rinshan)
+        f.situation_flags |= CUSTOM_SIT_HAITEI;
+    if (ev_ctx->houtei && !ev_ctx->is_tsumo && !ev_ctx->chankan)
+        f.situation_flags |= CUSTOM_SIT_HOUTEI;
+    if (ev_ctx->rinshan && ev_ctx->is_tsumo)
+        f.situation_flags |= CUSTOM_SIT_RINSHAN;
+    if (ev_ctx->ippatsu && ev_ctx->riichi && ev_is_menzen)
+        f.situation_flags |= CUSTOM_SIT_IPPATSU;
+    f.yaku_mask = mask;
+    f.local_mask = local;
+    for (i = 0; i < ev_custom_count; i++) {
+        const CustomYaku *y;
+        if (!ev_custom_ok[i]) continue;
+        y = &ev_ctx->custom[i];
+        if (!custom_yaku_match(y, &f)) continue;
+        out->mask |= 1u << i;
+        if (y->yakuman_mult > 0) {
+            out->yakuman += y->yakuman_mult;
+            out->positive = 1;
+        } else {
+            out->han += y->han;
+            if (y->han > 0) out->positive = 1;
+        }
+    }
+}
+
+/* 候補の最終化: ドラ加算・数え役満・青天井・点数。
+   han は既存役の翻合計 (ドラ前、自作役は含まない)。
+   マイナス自作役の仕様 (DESIGN §4):
+   - 正の役が最低1つ必要。役翻+ドラの合計0以下は和了不可
+     (is_win=1, yaku/local マスク0, han=0。custom_mask/custom_han は
+      成立分を残して理由を表示できるようにする)。
+   - 通常役満はマイナスで崩れない (custom_mask には残し無効表示)。
+   - 数え役満はマイナス込み合計13翻以上で成立し、割れたら通常計算。
+   - 青天井は全加算。役満成立時は合計13翻未満でも is_yakuman を
+     維持するが、合計0以下は和了不可。 */
+static void finalize_candidate(unsigned mask, MjLocalMask local, int han,
+                               int yakuman_count, int fu,
+                               const CustomEval *custom, MjEvalResult *r)
+{
+    int dora_total = ev_ctx->dora_count + ev_ctx->uradora_count
+                   + ev_ctx->aka_count;
+    int total_yakuman = yakuman_count + custom->yakuman;
+    int positive = mask != 0 || local != 0 || custom->positive ||
+                   total_yakuman > 0;
+    memset(r, 0, sizeof(*r));
+    r->is_win = 1;
+    r->custom_mask = custom->mask;
+    r->custom_han = custom->han;
+    if (ev_ctx->aotenjou) {
+        int total = han + custom->han + 13 * total_yakuman + dora_total;
+        if (!positive || total <= 0) return;    /* 和了不可 */
+        han = total;
+        yakuman_count = total_yakuman;
+        if (yakuman_count == 0 && han >= 13) {
+            mask |= MJ_YAKU_KAZOE;
+            yakuman_count = 1;
+        }
+        compute_score(han, fu, yakuman_count, ev_ctx->is_dealer,
+                      ev_ctx->is_tsumo, 1, r);
+        r->is_win = 1;
+        r->yaku_mask = mask;
+        r->local_yaku_mask = local;
+        r->custom_mask = custom->mask;
+        r->custom_han = custom->han;
+        r->dora_count = ev_ctx->dora_count;
+        r->uradora_count = ev_ctx->uradora_count;
+        r->aka_count = ev_ctx->aka_count;
+        return;
+    }
+    if (total_yakuman > 0) {
+        /* 通常役満: 一般役・ドラ・マイナス自作役は無効 */
+        compute_score(13 * total_yakuman, fu, total_yakuman,
+                      ev_ctx->is_dealer, ev_ctx->is_tsumo, 0, r);
+        r->is_win = 1;
+        r->yaku_mask = mask;
+        r->local_yaku_mask = local;
+        r->custom_mask = custom->mask;
+        r->custom_han = custom->han;
+        return;
+    }
+    han += custom->han + dora_total;
+    if (!positive || han <= 0) return;          /* 和了不可 */
+    if (han >= 13) {
+        mask |= MJ_YAKU_KAZOE;
+        yakuman_count = 1;
+        han = 13;
+    }
+    compute_score(han, fu, yakuman_count, ev_ctx->is_dealer,
+                  ev_ctx->is_tsumo, 0, r);
+    r->is_win = 1;
+    r->yaku_mask = mask;
+    r->local_yaku_mask = local;
+    r->custom_mask = custom->mask;
+    r->custom_han = custom->han;
+    r->dora_count = ev_ctx->dora_count;
+    r->uradora_count = ev_ctx->uradora_count;
+    r->aka_count = ev_ctx->aka_count;
+}
+
+static void consider_candidate(const MjEvalResult *r)
+{
+    if (!ev_found ||
+        mj_points_cmp(r->total_points, ev_best.total_points) > 0 ||
+        (mj_points_cmp(r->total_points, ev_best.total_points) == 0 &&
+         (r->han > ev_best.han ||
+          (r->han == ev_best.han &&
+           (r->is_yakuman > ev_best.is_yakuman ||
+            (r->is_yakuman == ev_best.is_yakuman &&
+             r->fu > ev_best.fu)))))) {
+        ev_best = *r;
+        ev_found = 1;
+    }
+}
+
 
 /* 候補1件を評価し、最良なら ev_best に残す */
 static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
@@ -589,14 +987,22 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     int all_groups_terminal = 1;
     int is_tanyao = 1;
     int shuntsu_count_by_rank[MJ_RANKS];
+    int pon_count_by_rank[MJ_RANKS];
+    int open_meld_groups = 0;
     int dup_pairs = 0;
+    int kan_count = 0;
+    int issoku = 0;
     unsigned mask = 0;
+    MjLocalMask local_mask = 0;
     int han = 0;
     int fu;
     int yakuman_count = 0;
     MjEvalResult r;
 
-    for (i = 0; i < MJ_RANKS; i++) shuntsu_count_by_rank[i] = 0;
+    for (i = 0; i < MJ_RANKS; i++) {
+        shuntsu_count_by_rank[i] = 0;
+        pon_count_by_rank[i] = 0;
+    }
 
     /* 待ちの形 */
     if (win_slot == ngroups) {
@@ -614,6 +1020,8 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     for (i = 0; i < ngroups; i++) {
         const EvalGroup *g = &groups[i];
         int contains_terminal;
+        if (g->from_meld && !g->meld_closed) open_meld_groups++;
+        if (g->is_kan) kan_count++;
         if (g->kind == MJ_GROUP_SHUNTSU) {
             all_pon = 0;
             has_shuntsu = 1;
@@ -623,6 +1031,7 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         } else {
             int is_ankou;
             all_shuntsu = 0;
+            pon_count_by_rank[g->rank]++;
             contains_terminal = (g->rank == 0 || g->rank == 8);
             if (contains_terminal) is_tanyao = 0;
             if (g->from_meld) {
@@ -632,7 +1041,6 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
                 is_ankou = (ev_ctx->is_tsumo || i != win_slot);
             }
             if (is_ankou) ankou++;
-            (void)ankou;
         }
         if (!contains_terminal) all_groups_terminal = 0;
     }
@@ -641,41 +1049,119 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
 
     for (i = 0; i < MJ_RANKS; i++) dup_pairs += shuntsu_count_by_rank[i] / 2;
 
-    /* ---- 役 ---- */
-    if (ev_ctx->riichi && ev_is_menzen) {
-        if (ev_ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
-        else { mask |= MJ_YAKU_RIICHI; han += 1; }
-    }
-    if (ev_ctx->is_tsumo && ev_is_menzen) { mask |= MJ_YAKU_TSUMO; han += 1; }
-    if (ev_ctx->is_tsumo && ev_ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
-    if (ev_ctx->ippatsu && ev_ctx->riichi && ev_is_menzen) { mask |= MJ_YAKU_IPPATSU; han += 1; }
-    if (ev_ctx->chankan && !ev_ctx->is_tsumo) { mask |= MJ_YAKU_CHANKAN; han += 1; }
-    if (ev_ctx->haitei && ev_ctx->is_tsumo && !ev_ctx->rinshan) { mask |= MJ_YAKU_HAITEI; han += 1; }
-    if (ev_ctx->houtei && !ev_ctx->is_tsumo) { mask |= MJ_YAKU_HOUTEI; han += 1; }
-    if (ev_ctx->tenhou) { mask |= MJ_YAKU_TENHOU; yakuman_count += 1; }
-    if (ev_ctx->chiihou) { mask |= MJ_YAKU_CHIIHOU; yakuman_count += 1; }
+    /* ---- 状況役 ---- */
+    eval_situational(wait, ev_is_menzen, &mask, &local_mask, &han,
+                     &yakuman_count);
 
     /* 平和: 門前・全順子・両面待ち (役牌雀頭は字牌なしの本変種では不問) */
     if (ev_is_menzen && all_shuntsu && wait == WAIT_RYANMEN) {
         mask |= MJ_YAKU_PINFU; han += 1;
     }
     if (is_tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
-    if (dup_pairs == 1) { mask |= MJ_YAKU_IIPEIKOU; han += 1; }
-    if (dup_pairs >= 2 && ev_is_menzen) { mask |= MJ_YAKU_RYANPEIKOU; han += 3; }
-    else if (dup_pairs >= 2) { mask |= MJ_YAKU_IIPEIKOU; han += 1; }
+    /* 一色四順 (役満・門前) は一色三順/二盃口/一盃口と二重にしない。
+       一色三順は一盃口の上位役で、複合しない */
+    {
+        int yonjun = 0;
+        if (ev_enabled(MJ_LOCAL_ISSOKU_YONJUN) && ev_is_menzen) {
+            for (i = 0; i < MJ_RANKS; i++)
+                if (shuntsu_count_by_rank[i] >= 4) yonjun = 1;
+        }
+        if (yonjun) {
+            local_mask |= MJ_LOCAL_ISSOKU_YONJUN; yakuman_count += 1;
+        } else {
+            if (ev_enabled(MJ_LOCAL_ISSOKU)) {
+                for (i = 0; i < MJ_RANKS; i++)
+                    if (shuntsu_count_by_rank[i] >= 3) issoku = 1;
+            }
+            if (issoku) {
+                local_mask |= MJ_LOCAL_ISSOKU;
+                han += ev_is_menzen ? 3 : 2;
+            } else if (dup_pairs == 1) { mask |= MJ_YAKU_IIPEIKOU; han += 1; }
+            else if (dup_pairs >= 2 && ev_is_menzen) {
+                mask |= MJ_YAKU_RYANPEIKOU; han += 3;
+            } else if (dup_pairs >= 2) { mask |= MJ_YAKU_IIPEIKOU; han += 1; }
+        }
+    }
+    /* 五心通貫: 123・46・789 で5の嵌張待ち (一気通貫と複合) */
+    if (ev_enabled(MJ_LOCAL_GOUSHIN) && wait == WAIT_KANCHAN &&
+        ev_ctx->win_tile == 4 && win_slot < ngroups &&
+        groups[win_slot].kind == MJ_GROUP_SHUNTSU &&
+        groups[win_slot].rank == 3 &&
+        shuntsu_count_by_rank[0] > 0 && shuntsu_count_by_rank[6] > 0) {
+        local_mask |= MJ_LOCAL_GOUSHIN; han += 1;
+    }
+    /* 刻子系ローカル役。四連刻 (役満) は三連刻と二重にしない */
+    {
+        int suuren = 0;
+        if (ev_enabled(MJ_LOCAL_SUURENKOU)) {
+            for (i = 0; i + 3 < MJ_RANKS; i++)
+                if (pon_count_by_rank[i] && pon_count_by_rank[i + 1] &&
+                    pon_count_by_rank[i + 2] && pon_count_by_rank[i + 3])
+                    suuren = 1;
+        }
+        if (suuren) {
+            local_mask |= MJ_LOCAL_SUURENKOU; yakuman_count += 1;
+        } else if (ev_enabled(MJ_LOCAL_SANRENKOU)) {
+            for (i = 0; i + 2 < MJ_RANKS; i++) {
+                if (pon_count_by_rank[i] && pon_count_by_rank[i + 1] &&
+                    pon_count_by_rank[i + 2]) {
+                    local_mask |= MJ_LOCAL_SANRENKOU; han += 2;
+                    break;
+                }
+            }
+        }
+        /* 跳牌刻: 1つ飛ばしの3刻子 */
+        if (ev_enabled(MJ_LOCAL_CHOUPAIKOU)) {
+            for (i = 0; i + 4 < MJ_RANKS; i++) {
+                if (pon_count_by_rank[i] && pon_count_by_rank[i + 2] &&
+                    pon_count_by_rank[i + 4]) {
+                    local_mask |= MJ_LOCAL_CHOUPAIKOU; han += 2;
+                    break;
+                }
+            }
+        }
+        /* 筋牌刻: 3つ飛ばしの3刻子 */
+        if (ev_enabled(MJ_LOCAL_SUJIPAIKOU)) {
+            for (i = 0; i + 6 < MJ_RANKS; i++) {
+                if (pon_count_by_rank[i] && pon_count_by_rank[i + 3] &&
+                    pon_count_by_rank[i + 6]) {
+                    local_mask |= MJ_LOCAL_SUJIPAIKOU; han += 2;
+                    break;
+                }
+            }
+        }
+        /* 頂三刻: 1・5・9の刻子 */
+        if (ev_enabled(MJ_LOCAL_CHOUSANKOU) &&
+            pon_count_by_rank[0] && pon_count_by_rank[4] &&
+            pon_count_by_rank[8]) {
+            local_mask |= MJ_LOCAL_CHOUSANKOU; han += 2;
+        }
+    }
+    /* 金門橋: 123・345・567・789 */
+    if (ev_enabled(MJ_LOCAL_KINMONKYOU) &&
+        shuntsu_count_by_rank[0] > 0 && shuntsu_count_by_rank[2] > 0 &&
+        shuntsu_count_by_rank[4] > 0 && shuntsu_count_by_rank[6] > 0) {
+        local_mask |= MJ_LOCAL_KINMONKYOU; yakuman_count += 1;
+    }
+    /* 金鶏独立 (索1の裸単騎・4副露) は十二落抬と二重にしない。
+       十二落抬: 4面子すべて副露 (暗槓は不可) の単騎待ち */
+    if (open_meld_groups == 4 && wait == WAIT_TANKI) {
+        if (ev_enabled(MJ_LOCAL_KINKEI) && ev_ctx->suit == MJ_SUIT_SOU &&
+            pair_rank == 0) {
+            local_mask |= MJ_LOCAL_KINKEI; han += 5;
+        } else if (ev_enabled(MJ_LOCAL_SHIIN)) {
+            local_mask |= MJ_LOCAL_SHIIN; han += 1;
+        }
+    }
     if (all_pon) { mask |= MJ_YAKU_TOITOI; han += 2; }
     /* 一気通貫: 123・456・789 の順子が揃う */
     if (shuntsu_count_by_rank[0] > 0 && shuntsu_count_by_rank[3] > 0 &&
         shuntsu_count_by_rank[6] > 0) {
         mask |= MJ_YAKU_IKKI; han += ev_is_menzen ? 2 : 1;
     }
-    /* 三槓子 */
-    {
-        int kan_count = 0;
-        for (i = 0; i < ngroups; i++) if (groups[i].is_kan) kan_count++;
-        if (kan_count == 3) { mask |= MJ_YAKU_SANKANTSU; han += 2; }
-        if (kan_count == 4) { mask |= MJ_YAKU_SUUKANTSU; yakuman_count += 1; }
-    }
+    /* 三槓子・四槓子 */
+    if (kan_count == 3) { mask |= MJ_YAKU_SANKANTSU; han += 2; }
+    if (kan_count == 4) { mask |= MJ_YAKU_SUUKANTSU; yakuman_count += 1; }
     /* 混老頭: 全牌ヤオ九 (字牌なし本変種では対々形のみ) */
     if (all_pon && all_groups_terminal) { mask |= MJ_YAKU_HONROUTOU; han += 2; }
     if (ankou == 3) { mask |= MJ_YAKU_SANANKOU; han += 2; }
@@ -698,7 +1184,8 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (ev_junsei_chuuren) { mask |= MJ_YAKU_JUNSEI_CHUUREN; yakuman_count += 2; }
         else { mask |= MJ_YAKU_CHUUREN; yakuman_count += 1; }
     }
-    if (ev_all_green) { mask |= MJ_YAKU_RYUU; yakuman_count += 1; }
+    /* 推不倒・断紅和・百万石・緑一色輪・緑一色/純正緑一色 */
+    eval_tileset(pair_rank, &mask, &local_mask, &han, &yakuman_count);
 
     /* ---- 符 ---- */
     if (mask & MJ_YAKU_PINFU) {
@@ -723,35 +1210,14 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (!ev_ctx->is_tsumo && fu == 20) fu = 30;  /* 20符ロンは30符扱い */
     }
 
-    if (mask != 0 && (yakuman_count == 0 || ev_ctx->aotenjou))
-        han += ev_ctx->dora_count + ev_ctx->uradora_count + ev_ctx->aka_count;
-    if (ev_ctx->aotenjou) {
-        /* 青天井: 数え役満に丸めず実翻数のまま伸ばす。
-         * 役満は 13翻×倍数として、一般役 (清一色・対々和等) と
-         * ドラ類も複合加算する (2026-12-23 本人指示)。 */
-        if (yakuman_count > 0)
-            han += 13 * yakuman_count;
-    } else {
-        /* 数え役満は役満と複合しない */
-        if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
-        if (yakuman_count > 0) han = 13 * yakuman_count;
+    {
+        CustomEval custom;
+        eval_custom(CUSTOM_FORM_NORMAL, groups, ngroups, pair_rank, wait,
+                    win_slot, mask, local_mask, &custom);
+        finalize_candidate(mask, local_mask, han, yakuman_count, fu,
+                           &custom, &r);
     }
-    compute_score(han, fu, yakuman_count, ev_ctx->is_dealer, ev_ctx->is_tsumo,
-                  ev_ctx->aotenjou, &r);
-    r.is_win = 1;
-    r.yaku_mask = mask;
-    r.dora_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->dora_count;
-    r.uradora_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->uradora_count;
-    r.aka_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->aka_count;
-
-    if (!ev_found ||
-        mj_points_cmp(r.total_points, ev_best.total_points) > 0 ||
-        (mj_points_cmp(r.total_points, ev_best.total_points) == 0 &&
-         (r.han > ev_best.han ||
-          (r.han == ev_best.han && r.fu > ev_best.fu)))) {
-        ev_best = r;
-        ev_found = 1;
-    }
+    consider_candidate(&r);
 }
 
 /* 分解の列挙 */
@@ -810,35 +1276,54 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     EvalGroup all_groups[4];
     int closed_counts[MJ_RANKS];
 
-    result->is_win = 0;
-    result->yaku_mask = 0;
-    result->han = 0;
-    result->fu = 0;
-    result->is_yakuman = 0;
-    result->yakuman_count = 0;
-    result->dora_count = 0;
-    result->uradora_count = 0;
-    result->aka_count = 0;
-    result->ron_points = mj_points_from_ll(0);
-    result->tsumo_all = mj_points_from_ll(0);
-    result->tsumo_dealer_pay = mj_points_from_ll(0);
-    result->tsumo_child_pay = mj_points_from_ll(0);
-    result->total_points = mj_points_from_ll(0);
-
-    if (hand->meld_count < 0 || hand->meld_count > 4) return 0;
-    if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
-    for (i = 0; i < MJ_RANKS; i++) {
-        if (hand->counts[i] < 0 || hand->counts[i] > MJ_MAX_COPIES) return 0;
+    if (!result) return 0;
+    memset(result, 0, sizeof(*result));
+    if (!hand || !ctx) return 0;
+    if (!meld_count_valid(hand->meld_count)) return 0;
+    if (!counts_valid(hand->counts)) return 0;
+    if (ctx->win_tile < 0 || ctx->win_tile >= MJ_RANKS) return 0;
+    if (ctx->suit != MJ_SUIT_MAN && ctx->suit != MJ_SUIT_PIN &&
+        ctx->suit != MJ_SUIT_SOU) return 0;
+    if (ctx->dora_count < 0 || ctx->dora_count > 100 ||
+        ctx->uradora_count < 0 || ctx->uradora_count > 100 ||
+        ctx->aka_count < 0 || ctx->aka_count > 100) return 0;
+    /* 副露の kind/rank 検証 (順子は先頭0..6、刻子/槓子は0..8)。
+     * 範囲外 rank は面子集計の配列添字になるため入口で弾く。 */
+    for (i = 0; i < hand->meld_count; i++) {
+        const MjMeld *m = &hand->melds[i];
+        if (m->kind == MJ_MELD_CHI) {
+            if (m->rank < 0 || m->rank > 6) return 0;
+        } else if (m->kind == MJ_MELD_PON ||
+                   m->kind == MJ_MELD_KAN_OPEN ||
+                   m->kind == MJ_MELD_KAN_CLOSED) {
+            if (m->rank < 0 || m->rank >= MJ_RANKS) return 0;
+        } else {
+            return 0;
+        }
     }
+    if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
     if (!mj_is_win(hand->counts, hand->meld_count)) return 0;
     result->is_win = 1;
 
     ev_ctx = ctx;
     ev_is_menzen = 1;
+    ev_meld_count = hand->meld_count;
+    ev_open_meld_count = 0;
     for (i = 0; i < hand->meld_count; i++) {
-        if (!hand->melds[i].closed && hand->melds[i].kind != MJ_MELD_KAN_CLOSED)
+        /* 門前を保つのは暗槓だけ。closed フラグ単独では門前にしない */
+        if (hand->melds[i].kind != MJ_MELD_KAN_CLOSED) {
             ev_is_menzen = 0;
+            ev_open_meld_count++;
+        }
     }
+    /* 自作役: 件数を丸め、enabled かつ定義が妥当なものだけ判定する */
+    ev_custom_count = ctx->custom_count;
+    if (!ctx->custom || ev_custom_count < 0) ev_custom_count = 0;
+    if (ev_custom_count > CUSTOM_YAKU_MAX)
+        ev_custom_count = CUSTOM_YAKU_MAX;
+    for (i = 0; i < ev_custom_count; i++)
+        ev_custom_ok[i] = ctx->custom[i].enabled &&
+                          custom_yaku_valid(&ctx->custom[i]);
     need_groups = 4 - hand->meld_count;
 
     /* 緑一色 (副露含む全牌で判定) */
@@ -869,11 +1354,27 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
         ev_junsei_chuuren = ok;
     }
 
+    /* 全牌 (副露込み、槓子は4枚) と数字合計 */
+    for (i = 0; i < MJ_RANKS; i++) ev_full[i] = hand->counts[i];
+    for (i = 0; i < hand->meld_count; i++) {
+        const MjMeld *m = &hand->melds[i];
+        if (m->kind == MJ_MELD_CHI) {
+            ev_full[m->rank]++; ev_full[m->rank + 1]++; ev_full[m->rank + 2]++;
+        } else if (m->kind == MJ_MELD_PON) {
+            ev_full[m->rank] += 3;
+        } else {
+            ev_full[m->rank] += 4;
+        }
+    }
+    ev_digit_sum = 0;
+    for (i = 0; i < MJ_RANKS; i++) ev_digit_sum += (i + 1) * ev_full[i];
+
     ev_found = 0;
 
     /* 七対子候補 (門前のみ) */
     if (hand->meld_count == 0 && is_chiitoi_form(hand->counts)) {
         unsigned mask = MJ_YAKU_CHIITOI | MJ_YAKU_CHINITSU;
+        MjLocalMask local_mask = 0;
         int yakuman_count = 0;
         int han = 2 + 6;
         int tanyao = 1;
@@ -882,18 +1383,23 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
             if (hand->counts[i] > 0 && (i == 0 || i == 8)) tanyao = 0;
         }
         if (tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
-        if (ctx->riichi) {
-            if (ctx->double_riichi) { mask |= MJ_YAKU_DOUBLE_RIICHI; han += 2; }
-            else { mask |= MJ_YAKU_RIICHI; han += 1; }
+        /* 状況役 (待ちは単騎扱い: 欠牌和の判定に使う) */
+        eval_situational(WAIT_TANKI, 1, &mask, &local_mask, &han,
+                         &yakuman_count);
+        if (ctx->local_yaku_mask) {
+            /* 大車輪系: 2-8が全部対子。色で役名が変わる */
+            int ok = 1;
+            MjLocalMask bit;
+            for (i = 1; i <= 7; i++)
+                if (hand->counts[i] != 2) ok = 0;
+            bit = ctx->suit == MJ_SUIT_PIN ? MJ_LOCAL_DAISHARIN
+                : ctx->suit == MJ_SUIT_SOU ? MJ_LOCAL_DAICHIKURIN
+                : MJ_LOCAL_DAISUURIN;
+            if (ok && (ctx->local_yaku_mask & bit)) {
+                local_mask |= bit;
+                yakuman_count++;
+            }
         }
-        if (ctx->is_tsumo) { mask |= MJ_YAKU_TSUMO; han += 1; }
-        if (ctx->is_tsumo && ctx->rinshan) { mask |= MJ_YAKU_RINSHAN; han += 1; }
-        if (ctx->ippatsu && ctx->riichi) { mask |= MJ_YAKU_IPPATSU; han += 1; }
-        if (ctx->chankan && !ctx->is_tsumo) { mask |= MJ_YAKU_CHANKAN; han += 1; }
-        if (ctx->haitei && ctx->is_tsumo && !ctx->rinshan) { mask |= MJ_YAKU_HAITEI; han += 1; }
-        if (ctx->houtei && !ctx->is_tsumo) { mask |= MJ_YAKU_HOUTEI; han += 1; }
-        if (ctx->tenhou) { mask |= MJ_YAKU_TENHOU; }
-        if (ctx->chiihou) { mask |= MJ_YAKU_CHIIHOU; }
         /* 混老頭 (七対子形): 全牌ヤオ九 */
         {
             int honroutou = 1;
@@ -901,30 +1407,17 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
                 if (hand->counts[i] > 0 && i != 0 && i != 8) honroutou = 0;
             if (honroutou) { mask |= MJ_YAKU_HONROUTOU; han += 2; }
         }
-        if (!ev_all_green || ctx->aotenjou)
-            han += ctx->dora_count + ctx->uradora_count + ctx->aka_count;
-        if (ev_all_green) { mask |= MJ_YAKU_RYUU; }
+        /* 七対子形でも成立する手役: 推不倒・断紅和・百万石・緑系
+           (雀頭が定まらないので緑一色輪は pair_rank=-1 で不成立) */
+        eval_tileset(-1, &mask, &local_mask, &han, &yakuman_count);
         {
-            yakuman_count = (ev_all_green ? 1 : 0) +
-                            (ctx->tenhou ? 1 : 0) + (ctx->chiihou ? 1 : 0);
-            if (ctx->aotenjou) {
-                /* 青天井: 役満でも一般役・ドラ類を複合加算 */
-                if (yakuman_count > 0)
-                    han += 13 * yakuman_count;
-            } else {
-                if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
-                if (yakuman_count > 0) han = 13 * yakuman_count;
-            }
-            compute_score(han, 25, yakuman_count, ctx->is_dealer,
-                          ctx->is_tsumo, ctx->aotenjou, &r);
+            CustomEval custom;
+            eval_custom(CUSTOM_FORM_CHIITOI, NULL, 0, -1, WAIT_TANKI, -1,
+                        mask, local_mask, &custom);
+            finalize_candidate(mask, local_mask, han, yakuman_count, 25,
+                               &custom, &r);
         }
-        r.is_win = 1;
-        r.yaku_mask = mask;
-        r.dora_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->dora_count;
-        r.uradora_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->uradora_count;
-        r.aka_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->aka_count;
-        ev_best = r;
-        ev_found = 1;
+        consider_candidate(&r);
     }
 
     /* 通常形候補: 副露面子を固定し、門前部分を分解する */
@@ -976,6 +1469,7 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
     int r, t;
     int best_rank = -1, best_shanten = 99, best_ukeire = -1, best_support = 99;
     int best_edge = -1;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count)) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS];
         int i, shanten, ukeire_tiles = 0, support = 0, edge;
@@ -1073,4 +1567,128 @@ int mj_yaku_han(unsigned bit, int menzen)
     case MJ_YAKU_KAZOE:         return 0;   /* 単独の役ではない */
     default:                    return 0;
     }
+}
+
+int mj_local_yaku_is_yakuman(MjLocalMask bit)
+{
+    switch (bit) {
+    case MJ_LOCAL_RENHOU:
+    case MJ_LOCAL_DAISHARIN:
+    case MJ_LOCAL_DAICHIKURIN:
+    case MJ_LOCAL_DAISUURIN:
+    case MJ_LOCAL_ISHINOU:
+    case MJ_LOCAL_DAISHICHISEI:
+    case MJ_LOCAL_TOUKANHOU:
+    case MJ_LOCAL_HACHIRENCHAN:
+    case MJ_LOCAL_SUURENKOU:
+    case MJ_LOCAL_ISSOKU_YONJUN:
+    case MJ_LOCAL_KINMONKYOU:
+    case MJ_LOCAL_HYAKUMANGOKU:
+    case MJ_LOCAL_RYUUIISOURIN:
+    case MJ_LOCAL_JUNSEI_RYUU:
+    case MJ_LOCAL_SHISANPUTA:
+    case MJ_LOCAL_SHISANWUKAO:
+    case MJ_LOCAL_BENIKUJAKU:
+    case MJ_LOCAL_KOUITTEN:
+    case MJ_LOCAL_KUROISSHOKU:
+    case MJ_LOCAL_TOUHOKU_SHINKANSEN:
+    case MJ_LOCAL_TOUHOKU_JIDOUSHADOU:
+    case MJ_LOCAL_KACHOU_FUUGETSU:
+    case MJ_LOCAL_FUUKA_SETSUGETSU:
+    case MJ_LOCAL_AONODOMON:
+    case MJ_LOCAL_NANBOKU_SENSOU:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int mj_local_yaku_han(MjLocalMask bit, int menzen)
+{
+    switch (bit) {
+    case MJ_LOCAL_TSUBAME:
+    case MJ_LOCAL_KANBURI:
+    case MJ_LOCAL_SHIIN:
+    case MJ_LOCAL_KEPPAIHOU:
+    case MJ_LOCAL_GOUSHIN:
+    case MJ_LOCAL_TOIPUTAO:
+    case MJ_LOCAL_SANGEN_CHIITOI:
+    case MJ_LOCAL_SUUSHI_CHIITOI:    return 1;
+    case MJ_LOCAL_SANRENKOU:
+    case MJ_LOCAL_UUMENCHII:
+    case MJ_LOCAL_RENKAIHOU:
+    case MJ_LOCAL_OPEN_RIICHI:       return 2;  /* オープンダブルは3翻だが
+                                                   同一ビットのため区別不可 */
+    case MJ_LOCAL_CHOUPAIKOU:
+    case MJ_LOCAL_SUJIPAIKOU:
+    case MJ_LOCAL_CHOUSANKOU:
+    case MJ_LOCAL_RYAN_DOUKOU:
+    case MJ_LOCAL_SANSHOKU_RENKOU:   return 2;
+    case MJ_LOCAL_ISSOKU:            return menzen ? 3 : 2;
+    case MJ_LOCAL_TANFONHOU:         return menzen ? 3 : 2;
+    case MJ_LOCAL_SANSHOKU_TSUUKAN:  return menzen ? 2 : 1;
+    case MJ_LOCAL_KYOUDONHOU:
+    case MJ_LOCAL_AKA_SANSHOKU:      return 2;
+    case MJ_LOCAL_CHINPEIKOU:        return 4;
+    case MJ_LOCAL_IPPIN:
+    case MJ_LOCAL_KYUUPIN:
+    case MJ_LOCAL_GOUPIN_KAIHOU:
+    case MJ_LOCAL_RYANSOU_CHANKAN:
+    case MJ_LOCAL_KINKEI:
+    case MJ_LOCAL_DOKUCHOU:
+    case MJ_LOCAL_SHICHISEI_WUKAO:
+    case MJ_LOCAL_SOURYUU:           return 5;
+    case MJ_LOCAL_RENHOU:
+    case MJ_LOCAL_DAISHARIN:
+    case MJ_LOCAL_DAICHIKURIN:
+    case MJ_LOCAL_DAISUURIN:
+    case MJ_LOCAL_ISHINOU:
+    case MJ_LOCAL_TOUKANHOU:
+    case MJ_LOCAL_HACHIRENCHAN:
+    case MJ_LOCAL_SUURENKOU:
+    case MJ_LOCAL_ISSOKU_YONJUN:
+    case MJ_LOCAL_KINMONKYOU:
+    case MJ_LOCAL_HYAKUMANGOKU:
+    case MJ_LOCAL_RYUUIISOURIN:
+    case MJ_LOCAL_SHISANPUTA:
+    case MJ_LOCAL_SHISANWUKAO:
+    case MJ_LOCAL_BENIKUJAKU:
+    case MJ_LOCAL_KOUITTEN:
+    case MJ_LOCAL_KUROISSHOKU:
+    case MJ_LOCAL_TOUHOKU_SHINKANSEN:
+    case MJ_LOCAL_TOUHOKU_JIDOUSHADOU:
+    case MJ_LOCAL_KACHOU_FUUGETSU:
+    case MJ_LOCAL_FUUKA_SETSUGETSU:
+    case MJ_LOCAL_AONODOMON:
+    case MJ_LOCAL_NANBOKU_SENSOU:    return 13;
+    case MJ_LOCAL_DAISHICHISEI:
+    case MJ_LOCAL_JUNSEI_RYUU:       return 26;
+    default:                         return 0;
+    }
+}
+
+int mj_result_plate_layout(int row_count, MjResultPlateLayout *out)
+{
+    if (!out || row_count < 0) return 0;
+    out->cols = row_count <= 4 ? 1 : 2;
+    out->rows_per_col = row_count == 0 ? 0
+        : (row_count + out->cols - 1) / out->cols;
+    out->pitch = out->rows_per_col > 0
+        ? 84.0f / (float)out->rows_per_col : 20.0f;
+    if (out->pitch > 20.0f) out->pitch = 20.0f;
+    out->scale = out->pitch / 34.0f;
+    if (out->scale > 0.58f) out->scale = 0.58f;
+    out->col_w = out->cols == 1 ? 332.0f : 164.0f;
+    out->col_x[0] = 34.0f;
+    out->col_x[1] = 202.0f;
+    return 1;
+}
+
+void mj_sideways_tile_origin(float slot_x, float y, float w,
+                             float *out_x, float *out_y)
+{
+    float h = w * 56.0f / 42.0f;
+    float d = (h - w) / 2.0f;
+    if (out_x) *out_x = slot_x + d;
+    if (out_y) *out_y = y + d;
 }
