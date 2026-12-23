@@ -1,0 +1,224 @@
+{
+  "versions": [
+    {
+      "version": "1.18.0",
+      "version_code": 11800,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.0/mahjong-3ds.cia",
+      "cia_size": 2143168,
+      "cia_sha256": "756271c37d33719b7238efec15ebc80547efad8f550b149720622b20738ae3f1",
+      "blocked": false,
+      "reason": "",
+      "note": "好きなバージョン取得"
+    },
+    {
+      "version": "1.17.0",
+      "version_code": 11700,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.17.0/mahjong-3ds.cia",
+      "cia_size": 2139072,
+      "cia_sha256": "bd8bc76a418ee6813598335aa58909100719ef2124ecd59c70dc5d21bddbac3e",
+      "blocked": false,
+      "reason": "",
+      "note": "フォントを筆文字＋明朝に"
+    },
+    {
+      "version": "1.16.0",
+      "version_code": 11600,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.16.0/mahjong-3ds.cia",
+      "cia_size": 1602496,
+      "cia_sha256": "c323b0db2fc1fcad23efa435a4574e7deb55ab83c7f4f39df5d225ba00e7444a",
+      "blocked": false,
+      "reason": "",
+      "note": "結果画面リメイク・和了演出"
+    },
+    {
+      "version": "1.15.0",
+      "version_code": 11500,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.15.0/mahjong-3ds.cia",
+      "cia_size": 1577920,
+      "cia_sha256": "1368626d3edb8807d0c3c72d8eb2dd0d91a5dc93f03274ba2ac9bf0ea38c0585",
+      "blocked": false,
+      "reason": "",
+      "note": "点数シミュレーション追加"
+    },
+    {
+      "version": "1.14.0",
+      "version_code": 11400,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.14.0/mahjong-3ds.cia",
+      "cia_size": 1541056,
+      "cia_sha256": "d91aa1ced94a7739025af63fd62da63e796380e07c3160040159b9c96384b30e",
+      "blocked": false,
+      "reason": "",
+      "note": "選択フロー追加"
+    },
+    {
+      "version": "1.13.0",
+      "version_code": 11300,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.13.0/mahjong-3ds.cia",
+      "cia_size": 1532864,
+      "cia_sha256": "3e79fe33e45a7f274625fd77a28e3a93572a7cad4eea9a8b0c78142b5ce7c735",
+      "blocked": false,
+      "reason": "",
+      "note": "青天井・設定画面"
+    },
+    {
+      "version": "1.12.7",
+      "version_code": 11207,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.7/mahjong-3ds.cia",
+      "cia_size": 1504192,
+      "cia_sha256": "55e4d3211bf142af6174e8013dcafcc5cb22fff2d4e99ad2c415ea42fe38a45e",
+      "blocked": false,
+      "reason": "",
+      "note": "リーチ宣言牌を横向きに"
+    },
+    {
+      "version": "1.12.6",
+      "version_code": 11206,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.6/mahjong-3ds.cia",
+      "cia_size": 1504192,
+      "cia_sha256": "042093d440dccca2e2caec56e7c68db44f15c743a573118d9766a5708444dde0",
+      "blocked": false,
+      "reason": "",
+      "note": "2人打ち精算を全額払いに"
+    },
+    {
+      "version": "1.12.5",
+      "version_code": 11205,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.5/mahjong-3ds.cia",
+      "cia_size": 1504192,
+      "cia_sha256": "ad75132c0002bf9ffc8bf0a402f1a02e7a8acaa094ecf33f3e3541a8e5130c8f",
+      "blocked": false,
+      "reason": "",
+      "note": "雀魂ルール役・裏ドラ・赤ドラ"
+    },
+    {
+      "version": "1.12.4",
+      "version_code": 11204,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.4/mahjong-3ds.cia",
+      "cia_size": 1504192,
+      "cia_sha256": "4283c4cf157df91ae783632409d9ec850e04f8ba38e609e14c06b99d2f715bcb",
+      "blocked": false,
+      "reason": "",
+      "note": "ダブルリーチ追加"
+    },
+    {
+      "version": "1.12.3",
+      "version_code": 11203,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.3/mahjong-3ds.cia",
+      "cia_size": 1504192,
+      "cia_sha256": "ed74ac2ba3d4aa2fca414b4ec929cefe753e22a09163d188e302c0066497e9e9",
+      "blocked": false,
+      "reason": "",
+      "note": "アシストパネル常時表示"
+    },
+    {
+      "version": "1.12.2",
+      "version_code": 11202,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.2/mahjong-3ds.cia",
+      "cia_size": 1500096,
+      "cia_sha256": "142ad072748f30879556da7d10d7adca94c7b06d1d5a3953d007db6efce18354",
+      "blocked": false,
+      "reason": "",
+      "note": "ボタン素材を刷新"
+    },
+    {
+      "version": "1.12.1",
+      "version_code": 11201,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12.1/mahjong-3ds.cia",
+      "cia_size": 1405888,
+      "cia_sha256": "6f6cf20ae79925e3859cb256979ddbd6cc716dff54132bc19abbc45ed2415178",
+      "blocked": false,
+      "reason": "",
+      "note": "文字化け修正・待ち表示"
+    },
+    {
+      "version": "1.12.0",
+      "version_code": 11200,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.12/mahjong-3ds.cia",
+      "cia_size": 1405888,
+      "cia_sha256": "41d488c33cc9fc25435ee853b99daebfddfac52892ea306b14661ca94d3e0642",
+      "blocked": false,
+      "reason": "",
+      "note": "鳴き・ドラ・フリテン"
+    },
+    {
+      "version": "1.11.0",
+      "version_code": 11100,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.11/mahjong-3ds.cia",
+      "cia_size": 1397696,
+      "cia_sha256": "39ffefb513051dec3183898b77d1801d59f5f43a8a2e3aa31f4a08ddc009abbb",
+      "blocked": false,
+      "reason": "",
+      "note": "手牌位置を固定"
+    },
+    {
+      "version": "1.10.0",
+      "version_code": 11000,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.10/mahjong-3ds.cia",
+      "cia_size": 1397696,
+      "cia_sha256": "528374d4763ccea4cd324c1e81fec7ab31e6f7f44ff7921f9d0847b124635456",
+      "blocked": false,
+      "reason": "",
+      "note": "牌素材を刷新・拡大"
+    },
+    {
+      "version": "1.9.0",
+      "version_code": 10900,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.9/mahjong-3ds.cia",
+      "cia_size": 1246144,
+      "cia_sha256": "e59892839ff8c5af4af478bbd5da605ac504abbbda646613f8b2d05dc9563164",
+      "blocked": false,
+      "reason": "",
+      "note": "牌を画像表示に"
+    },
+    {
+      "version": "1.8.0",
+      "version_code": 10800,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.8/mahjong-3ds.cia",
+      "cia_size": 1233856,
+      "cia_sha256": "5403095cb2b633429764d5dc9f9cb1acce17d590fff3eb53430d20c6507f3b51",
+      "blocked": false,
+      "reason": "",
+      "note": "更新後に自動再起動"
+    },
+    {
+      "version": "1.7.0",
+      "version_code": 10700,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.7/mahjong-3ds.cia",
+      "cia_size": 1229760,
+      "cia_sha256": "7811b507f4792fc3e10342351057987a4f41c92d65d7b95cd451da7c397c102a",
+      "blocked": false,
+      "reason": "",
+      "note": "自己更新が通るよう修正"
+    },
+    {
+      "version": "1.6.0",
+      "version_code": 10600,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.6/mahjong-3ds.cia",
+      "cia_size": 1229760,
+      "cia_sha256": "6f79efce2bc21cb336aeb663c9a6896fc247feb905af9ff57f650084673b56b6",
+      "blocked": true,
+      "reason": "自己更新のインストールで止まる不具合",
+      "note": ""
+    },
+    {
+      "version": "1.5.0",
+      "version_code": 10500,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.5/mahjong-3ds.cia",
+      "cia_size": 1229760,
+      "cia_sha256": "1ccdcdcc04ab321cff65cea8d5807fb9a170a73c0f2179260b5fbb32b3973e3f",
+      "blocked": true,
+      "reason": "自己更新のインストールで止まる不具合",
+      "note": ""
+    },
+    {
+      "version": "1.2.0",
+      "version_code": 10200,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.2/mahjong-3ds.cia",
+      "cia_size": 721856,
+      "cia_sha256": "2ad65e417334888e28162c492d1303d2f05fa9a63a632966e4e73a5acc956a40",
+      "blocked": true,
+      "reason": "日本語が表示されない不具合",
+      "note": ""
+    }
+  ]
+}
