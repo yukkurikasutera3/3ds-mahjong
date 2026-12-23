@@ -49,24 +49,41 @@ static int add_meld_tiles(const MjMeld melds[4], int meld_count,
                           int all[MJ_RANKS], int *open_out, int *kan_out)
 {
     int i, closed_kan = 0;
+    if (!open_out || !kan_out || !all) return 0;
     *open_out = 0;
     *kan_out = 0;
+    if (!melds) return 0;
+    if (meld_count < 0) meld_count = 0;
+    if (meld_count > 4) meld_count = 4;
     for (i = 0; i < meld_count; i++) {
         const MjMeld *m = &melds[i];
+        /* kind/rank 検証: 範囲外は all[] の添字になるため読み飛ばす */
         if (m->kind == MJ_MELD_CHI) {
+            if (m->rank < 0 || m->rank > 6) continue;
             all[m->rank]++; all[m->rank + 1]++; all[m->rank + 2]++;
             *open_out = 1;
         } else if (m->kind == MJ_MELD_PON) {
+            if (m->rank < 0 || m->rank >= MJ_RANKS) continue;
             all[m->rank] += 3;
             *open_out = 1;
-        } else { /* カン */
+        } else if (m->kind == MJ_MELD_KAN_OPEN ||
+                   m->kind == MJ_MELD_KAN_CLOSED) {
+            if (m->rank < 0 || m->rank >= MJ_RANKS) continue;
             all[m->rank] += 4;
             (*kan_out)++;
-            if (m->closed) closed_kan++;
+            if (m->kind == MJ_MELD_KAN_CLOSED) closed_kan++;
             else *open_out = 1;
         }
+        /* 不正な kind は無視する */
     }
     return closed_kan;
+}
+
+/* meld_count を容量内へ丸める (melds が NULL なら0) */
+static int clamp_meld_count(const MjMeld melds[4], int meld_count)
+{
+    if (!melds || meld_count < 0) return 0;
+    return meld_count > 4 ? 4 : meld_count;
 }
 
 void mj_assist_evaluate(const int counts13[MJ_RANKS],
@@ -78,18 +95,30 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
                         MjAssistEval *out)
 {
     int all[MJ_RANKS];
+    int counts[MJ_RANKS];
     int open, kans, closed_kan, menzen;
     int r, i, pairs = 0, triplets = 0, quads = 0;
     int terminals, seq_dup = 0, seq_starts = 0;
     int score = 0;
 
+    if (!out) return;
     memset(out, 0, sizeof(*out));
+    if (!counts13) { out->shanten = 8; return; }
+    /* 枚数は0..4へ丸めてから使う (巨大値の演算増幅防止) */
+    for (r = 0; r < MJ_RANKS; r++) {
+        int v = counts13[r];
+        counts[r] = v < 0 ? 0 : (v > MJ_MAX_COPIES ? MJ_MAX_COPIES : v);
+    }
+    counts13 = counts;
+    meld_count = clamp_meld_count(melds, meld_count);
+    if (!dora_ranks || dora_rank_count < 0) dora_rank_count = 0;
+    if (dora_rank_count > 5) dora_rank_count = 5;
     memcpy(all, counts13, sizeof(all));
     closed_kan = add_meld_tiles(melds, meld_count, all, &open, &kans);
     menzen = !open;
 
     out->shanten = mj_shanten(counts13, meld_count);
-    out->aka_held = aka_held > 0 ? aka_held : 0;
+    out->aka_held = aka_held < 0 ? 0 : (aka_held > 4 ? 4 : aka_held);
 
     /* ドラ保持 (手牌+副露) */
     out->dora_held = 0;
@@ -279,6 +308,18 @@ int mj_assist_best_discard(const int counts14[MJ_RANKS],
     MjAssistEval evals[MJ_RANKS];
     int valid[MJ_RANKS];
 
+    if (!counts14) return 0;
+    for (r = 0; r < MJ_RANKS; r++)
+        if (counts14[r] < 0 || counts14[r] > MJ_MAX_COPIES) return 0;
+    meld_count = clamp_meld_count(melds, meld_count);
+    if (!dora_ranks || dora_rank_count < 0) dora_rank_count = 0;
+    if (dora_rank_count > 5) dora_rank_count = 5;
+    if (aka_in_hand < 0) aka_in_hand = 0;
+    if (aka_in_hand > 4) aka_in_hand = 4;
+    if (aka_in_meld < 0) aka_in_meld = 0;
+    if (aka_in_meld > 4) aka_in_meld = 4;
+    if (forbidden_rank < -1 || forbidden_rank >= MJ_RANKS)
+        forbidden_rank = -1;
     memset(valid, 0, sizeof(valid));
     for (r = 0; r < MJ_RANKS; r++) {
         int c[MJ_RANKS];

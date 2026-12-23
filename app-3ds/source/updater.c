@@ -20,6 +20,8 @@
 #include <3ds.h>
 #include <3ds/services/ac.h>
 #include <3ds/services/am.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,8 +54,28 @@ static void sha_final(Sha256*s,u8 out[32]){u64 bits=s->bits;s->buf[s->used++]=0x
 static void hex32(const u8*d,char*out){static const char*x="0123456789abcdef";for(int i=0;i<32;i++){out[i*2]=x[d[i]>>4];out[i*2+1]=x[d[i]&15];}out[64]=0;}
 
 /* ---------- JSON 簡易パース (MIDI Player と同じ) ---------- */
-static bool json_string(const char*j,const char*k,char*out,size_t cap){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')p++;if(*p!='\"')return false;p++;size_t n=0;while(*p&&*p!='\"'&&n+1<cap){if(*p=='\\'&&p[1])p++;out[n++]=*p++;}out[n]=0;return *p=='\"';}
-static bool json_u64(const char*j,const char*k,u64*out){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t')p++;char*e;unsigned long long v=strtoull(p,&e,10);if(e==p)return false;*out=v;return true;}
+/* 切り詰めで UTF-8 の途中を切らないよう、不完全な末尾シーケンスを落とす
+ * (note/reason の日本語が化けたまま表示されるのを防ぐ)。 */
+static void utf8_trim_incomplete(char *out, size_t *np)
+{
+    size_t n = *np, i = 0, last = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)out[i];
+        size_t len = c < 0x80 ? 1 : c < 0xC0 ? 0 :
+                     c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 0;
+        size_t j;
+        if (len == 0 || i + len > n) break;
+        for (j = 1; j < len; j++)
+            if (((unsigned char)out[i + j] & 0xC0) != 0x80) break;
+        if (j < len) break;
+        i += len;
+        last = i;
+    }
+    *np = last;
+    out[last] = 0;
+}
+static bool json_string(const char*j,const char*k,char*out,size_t cap){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')p++;if(*p!='\"')return false;p++;size_t n=0;while(*p&&*p!='\"'&&n+1<cap){if(*p=='\\'&&p[1])p++;out[n++]=*p++;}out[n]=0;utf8_trim_incomplete(out,&n);return *p=='\"';}
+static bool json_u64(const char*j,const char*k,u64*out){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t')p++;if(*p=='-'||*p=='+')return false;char*e;errno=0;unsigned long long v=strtoull(p,&e,10);if(e==p||errno==ERANGE)return false;*out=v;return true;}
 
 /* ---------- 状態 ---------- */
 static UpdaterState g_state = UPDATER_IDLE;
@@ -100,9 +122,11 @@ static u32 *g_soc_buffer = NULL;
 static size_t memory_write(void *ptr, size_t size, size_t count, void *userdata)
 {
     MemorySink *sink = (MemorySink *)userdata;
-    size_t bytes = size * count;
+    size_t bytes;
+    if (count && size > (size_t)-1 / count) return 0;
+    bytes = size * count;
     if (!bytes) return 0;
-    if (sink->used + bytes >= sink->cap) {
+    if (bytes >= sink->cap || sink->used >= sink->cap - bytes) {
         sink->overflow = true;
         return 0;
     }
@@ -115,8 +139,20 @@ static size_t memory_write(void *ptr, size_t size, size_t count, void *userdata)
 static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
 {
     FileSink *sink = (FileSink *)userdata;
-    size_t bytes = size * count;
+    size_t bytes;
+    if (count && size > (size_t)-1 / count) {
+        sink->write_failed = true;
+        return 0;
+    }
+    bytes = size * count;
     if (!bytes) return 0;
+    /* 期待サイズを超えたら、その場で中断する (SD を埋めさせない) */
+    if (sink->expected &&
+        (u64)bytes > sink->expected - (sink->written < sink->expected
+                                       ? sink->written : sink->expected)) {
+        sink->write_failed = true;
+        return 0;
+    }
     if (fwrite(ptr, 1, bytes, sink->file) != bytes) {
         sink->write_failed = true;
         return 0;
@@ -429,7 +465,8 @@ static void check_worker(void *arg)
     free(json);
     network_stop();
 
-    if (!ok || size == 0 || size > 256ULL * 1024 * 1024) {
+    if (!ok || code > (u64)INT_MAX ||
+        size == 0 || size > 256ULL * 1024 * 1024) {
         g_state = UPDATER_ERROR;
         set_message("更新情報の形式が不正です (%u bytes)", (unsigned)got);
         g_busy = false;
@@ -708,7 +745,8 @@ static int parse_versions(char *json)
                   json_u64(obj, "cia_size", &size) &&
                   json_string(obj, "cia_sha256", e->cia_sha256,
                               sizeof(e->cia_sha256));
-        if (ok && size > 0 && size <= 256ULL * 1024 * 1024 &&
+        if (ok && code <= (u64)INT_MAX &&
+            size > 0 && size <= 256ULL * 1024 * 1024 &&
             strlen(e->cia_sha256) == 64) {
             e->version_code = (int)code;
             e->cia_size = size;

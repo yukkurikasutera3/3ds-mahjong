@@ -5,10 +5,31 @@
 #include <string.h>
 #include "mahjong.h"
 
+/* 境界漏れ硬化 (v1.18.2): 不変条件が壊れた入力でも増幅させない。
+ * counts は各0..4、meld_count は0..4 が前提で、範囲外は安全な値を返す。 */
+static int counts_valid(const int counts[MJ_RANKS])
+{
+    int i;
+    if (!counts) return 0;
+    for (i = 0; i < MJ_RANKS; i++)
+        if (counts[i] < 0 || counts[i] > MJ_MAX_COPIES) return 0;
+    return 1;
+}
+static int meld_count_valid(int meld_count)
+{
+    return meld_count >= 0 && meld_count <= 4;
+}
+
 int mj_tile_total(const int counts[MJ_RANKS])
 {
     int i, s = 0;
-    for (i = 0; i < MJ_RANKS; i++) s += counts[i];
+    if (!counts) return 0;
+    for (i = 0; i < MJ_RANKS; i++) {
+        int v = counts[i];
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;   /* 桁あふれ防止の飽和 */
+        s += v;
+    }
     return s;
 }
 
@@ -58,20 +79,28 @@ static MjPoints points_min(void)
 
 MjPoints mj_points_add(MjPoints a, MjPoints b)
 {
+    /* 飽和判定は符号付き加算が溢れる前に、符号なし演算で行う。
+     * 同符号同士で結果の符号が反転したら頭打ち。 */
     MjPoints r;
+    uint64_t carry, hi_u;
+    int sign_a = a.hi < 0, sign_b = b.hi < 0, sign_r;
     r.lo = a.lo + b.lo;
-    r.hi = a.hi + b.hi + (r.lo < a.lo ? 1 : 0);
-    /* 飽和: 同符号同士で符号が反転したら頭打ち */
-    if (a.hi >= 0 && b.hi >= 0 && r.hi < 0) return points_max();
-    if (a.hi < 0 && b.hi < 0 && r.hi >= 0) return points_min();
+    carry = (r.lo < a.lo) ? 1 : 0;
+    hi_u = (uint64_t)a.hi + (uint64_t)b.hi + carry;
+    sign_r = (hi_u >> 63) != 0;
+    if (sign_a == sign_b && sign_r != sign_a)
+        return sign_a ? points_min() : points_max();
+    memcpy(&r.hi, &hi_u, sizeof(r.hi));
     return r;
 }
 
 static MjPoints points_neg(MjPoints a)
 {
     MjPoints r;
+    uint64_t hi_u;
     r.lo = ~a.lo + 1;
-    r.hi = ~a.hi + (r.lo == 0 ? 1 : 0);
+    hi_u = ~(uint64_t)a.hi + (r.lo == 0 ? 1 : 0);
+    memcpy(&r.hi, &hi_u, sizeof(r.hi));
     return r;
 }
 
@@ -116,6 +145,7 @@ static MjPoints points_divmod_small(MjPoints a, unsigned int d,
 static MjPoints points_mul_small(MjPoints a, unsigned int m)
 {
     uint64_t limbs[4];
+    if (a.hi < 0) return a;   /* 本関数は非負専用 (呼び出し側の前提) */
     uint64_t carry = 0;
     int i;
     MjPoints r;
@@ -312,6 +342,8 @@ int mj_shanten_normal(const int counts_in[MJ_RANKS], int meld_count)
 {
     int counts[MJ_RANKS];
     int i;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count))
+        return 8;   /* 範囲外は最悪シャンテンとして扱う */
     for (i = 0; i < MJ_RANKS; i++) counts[i] = counts_in[i];
     st_max_groups = 4 - meld_count;
     st_best = 0;
@@ -325,6 +357,7 @@ int mj_shanten_normal(const int counts_in[MJ_RANKS], int meld_count)
 int mj_shanten_chiitoi(const int counts[MJ_RANKS])
 {
     int i, pairs = 0, types = 0, shanten;
+    if (!counts_valid(counts)) return 8;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] > 0) types++;
         if (counts[i] >= 2) pairs++;
@@ -336,7 +369,9 @@ int mj_shanten_chiitoi(const int counts[MJ_RANKS])
 
 int mj_shanten(const int counts[MJ_RANKS], int meld_count)
 {
-    int s = mj_shanten_normal(counts, meld_count);
+    int s;
+    if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 8;
+    s = mj_shanten_normal(counts, meld_count);
     if (meld_count == 0) {
         int c = mj_shanten_chiitoi(counts);
         if (c < s) s = c;
@@ -384,10 +419,10 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
 {
     int c[MJ_RANKS];
     int r, n = 0;
-    for (r = 0; r < MJ_RANKS; r++) {
-        c[r] = counts[r];
-        out_waits[r] = 0;
-    }
+    if (!out_waits) return 0;
+    for (r = 0; r < MJ_RANKS; r++) out_waits[r] = 0;
+    if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 0;
+    for (r = 0; r < MJ_RANKS; r++) c[r] = counts[r];
     if (mj_tile_total(counts) != 13 - 3 * meld_count) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         if (c[r] >= 4) continue;
@@ -403,14 +438,19 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
 
 int mj_remaining_count(const int visible[MJ_RANKS], int rank)
 {
-    int left = 4 - visible[rank];
-    return left < 0 ? 0 : left;
+    int left;
+    if (!visible || rank < 0 || rank >= MJ_RANKS) return 0;
+    left = 4 - visible[rank];
+    if (left < 0) return 0;
+    if (left > MJ_MAX_COPIES) return MJ_MAX_COPIES;
+    return left;
 }
 
 int mj_is_chuuren_form(const int counts[MJ_RANKS])
 {
     static const int base[MJ_RANKS] = {3, 1, 1, 1, 1, 1, 1, 1, 3};
     int i;
+    if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) != 14) return 0;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] < base[i]) return 0;
@@ -422,6 +462,7 @@ int mj_is_all_green(const int counts[MJ_RANKS])
 {
     /* 緑牌は索子の 2,3,4,6,8 = 0-based で 1,2,3,5,7 */
     int i;
+    if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) == 0) return 0;
     for (i = 0; i < MJ_RANKS; i++) {
         if (counts[i] > 0 && !(i == 1 || i == 2 || i == 3 || i == 5 || i == 7))
@@ -434,6 +475,7 @@ int mj_is_win(const int counts_in[MJ_RANKS], int meld_count)
 {
     int counts[MJ_RANKS];
     int i, p;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count)) return 0;
     if (mj_tile_total(counts_in) != 14 - 3 * meld_count) return 0;
     if (meld_count == 0 && is_chiitoi_form(counts_in)) return 1;
     for (i = 0; i < MJ_RANKS; i++) counts[i] = counts_in[i];
@@ -466,8 +508,10 @@ static MjPoints ceil100_points(MjPoints v)
 static MjPoints aotenjou_base(int han, int fu)
 {
     MjPoints base = mj_points_from_ll(fu > 0 ? fu : 30);
-    int i, n = han + 2;
-    if (n < 0) n = 0;
+    int i, n;
+    if (han < 0) han = 0;
+    if (han > 200) han = 200;
+    n = han + 2;
     for (i = 0; i < n; i++) {
         base = points_mul_small(base, 2);
         if (mj_points_cmp(base, MJ_AOTENJOU_CAP) >= 0)
@@ -482,6 +526,12 @@ static void compute_score(int han, int fu, int yakuman_count,
 {
     MjPoints base;
     MjPoints zero = mj_points_from_ll(0);
+    if (han < 0) han = 0;
+    if (han > 200) han = 200;
+    if (fu < 0) fu = 0;
+    if (fu > 1000) fu = 1000;
+    if (yakuman_count < 0) yakuman_count = 0;
+    if (yakuman_count > 16) yakuman_count = 16;
     r->han = han;
     r->fu = fu;
     r->is_yakuman = yakuman_count > 0;
@@ -543,6 +593,8 @@ MjPoints mj_total_points_ex(int han, int fu, int yakuman_count,
 {
     MjEvalResult r;
     memset(&r, 0, sizeof(r));
+    if (yakuman_count < 0) yakuman_count = 0;
+    if (yakuman_count > 16) yakuman_count = 16;
     if (aotenjou && yakuman_count > 0 && han < 13 * yakuman_count)
         han = 13 * yakuman_count;
     compute_score(han, fu, yakuman_count, is_dealer, is_tsumo, aotenjou, &r);
@@ -810,33 +862,40 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     EvalGroup all_groups[4];
     int closed_counts[MJ_RANKS];
 
-    result->is_win = 0;
-    result->yaku_mask = 0;
-    result->han = 0;
-    result->fu = 0;
-    result->is_yakuman = 0;
-    result->yakuman_count = 0;
-    result->dora_count = 0;
-    result->uradora_count = 0;
-    result->aka_count = 0;
-    result->ron_points = mj_points_from_ll(0);
-    result->tsumo_all = mj_points_from_ll(0);
-    result->tsumo_dealer_pay = mj_points_from_ll(0);
-    result->tsumo_child_pay = mj_points_from_ll(0);
-    result->total_points = mj_points_from_ll(0);
-
-    if (hand->meld_count < 0 || hand->meld_count > 4) return 0;
-    if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
-    for (i = 0; i < MJ_RANKS; i++) {
-        if (hand->counts[i] < 0 || hand->counts[i] > MJ_MAX_COPIES) return 0;
+    if (!result) return 0;
+    memset(result, 0, sizeof(*result));
+    if (!hand || !ctx) return 0;
+    if (!meld_count_valid(hand->meld_count)) return 0;
+    if (!counts_valid(hand->counts)) return 0;
+    if (ctx->win_tile < 0 || ctx->win_tile >= MJ_RANKS) return 0;
+    if (ctx->suit != MJ_SUIT_MAN && ctx->suit != MJ_SUIT_PIN &&
+        ctx->suit != MJ_SUIT_SOU) return 0;
+    if (ctx->dora_count < 0 || ctx->dora_count > 100 ||
+        ctx->uradora_count < 0 || ctx->uradora_count > 100 ||
+        ctx->aka_count < 0 || ctx->aka_count > 100) return 0;
+    /* 副露の kind/rank 検証 (順子は先頭0..6、刻子/槓子は0..8)。
+     * 範囲外 rank は面子集計の配列添字になるため入口で弾く。 */
+    for (i = 0; i < hand->meld_count; i++) {
+        const MjMeld *m = &hand->melds[i];
+        if (m->kind == MJ_MELD_CHI) {
+            if (m->rank < 0 || m->rank > 6) return 0;
+        } else if (m->kind == MJ_MELD_PON ||
+                   m->kind == MJ_MELD_KAN_OPEN ||
+                   m->kind == MJ_MELD_KAN_CLOSED) {
+            if (m->rank < 0 || m->rank >= MJ_RANKS) return 0;
+        } else {
+            return 0;
+        }
     }
+    if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
     if (!mj_is_win(hand->counts, hand->meld_count)) return 0;
     result->is_win = 1;
 
     ev_ctx = ctx;
     ev_is_menzen = 1;
     for (i = 0; i < hand->meld_count; i++) {
-        if (!hand->melds[i].closed && hand->melds[i].kind != MJ_MELD_KAN_CLOSED)
+        /* 門前を保つのは暗槓だけ。closed フラグ単独では門前にしない */
+        if (hand->melds[i].kind != MJ_MELD_KAN_CLOSED)
             ev_is_menzen = 0;
     }
     need_groups = 4 - hand->meld_count;
@@ -976,6 +1035,7 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
     int r, t;
     int best_rank = -1, best_shanten = 99, best_ukeire = -1, best_support = 99;
     int best_edge = -1;
+    if (!counts_valid(counts_in) || !meld_count_valid(meld_count)) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS];
         int i, shanten, ukeire_tiles = 0, support = 0, edge;

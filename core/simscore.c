@@ -48,7 +48,7 @@ int sim_can_add_to_hand(int hand_n, int meld_n, int has_win)
 void sim_sort_tiles(SimTile *tiles, int n)
 {
     int i, j;
-    if (!tiles) return;
+    if (!tiles || n <= 0) return;
     if (n > 13) n = 13;
     for (i = 0; i < n; i++)
         for (j = i + 1; j < n; j++)
@@ -63,6 +63,7 @@ void sim_sort_tiles(SimTile *tiles, int n)
 
 int sim_palette_tile(int row, int col, int *tile, int *red)
 {
+    if (!tile || !red) return 0;
     if (row < 0 || row > 3 || col < 0 || col > 9) return 0;
     *red = 0;
     if (row < 3) {
@@ -78,9 +79,11 @@ int sim_palette_tile(int row, int col, int *tile, int *red)
 
 int sim_tile_sprite_index(int tile, int red, int face_up)
 {
+    /* 範囲外は裏面 (30) へ丸める。シート外添字を描画へ渡さない */
     if (!face_up) return 30;
+    if (tile < 0 || tile >= SIM_TILE_TYPES) return 30;
     if (tile >= 27) return 31 + (tile - 27);
-    if (red) return (tile / 9) * 10;
+    if (red && tile % 9 == 4) return (tile / 9) * 10;
     return (tile / 9) * 10 + (tile % 9) + 1;
 }
 
@@ -139,6 +142,12 @@ static void compute_points(int han, int fu, int yakuman_count,
                            SimPoints *out)
 {
     MjPoints base, zero = mj_points_from_ll(0);
+    if (han < 0) han = 0;
+    if (han > 200) han = 200;
+    if (fu < 0) fu = 0;
+    if (fu > 1000) fu = 1000;
+    if (yakuman_count < 0) yakuman_count = 0;
+    if (yakuman_count > 16) yakuman_count = 16;
     memset(out, 0, sizeof(*out));
     out->total = out->ron = out->tsumo_all = zero;
     out->tsumo_dealer = out->tsumo_child = zero;
@@ -697,6 +706,7 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
     int i, concealed_n = 0, shape_n;
     int counts[SIM_TILE_TYPES];
 
+    if (!out) return SIM_INVALID;
     memset(out, 0, sizeof(*out));
     out->limit_name = "";
     if (!in) { out->status = SIM_INVALID; return out->status; }
@@ -710,14 +720,19 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
         in->seat_wind < 0 || in->seat_wind > 3 ||
         in->riichi < 0 || in->riichi > 2 ||
         in->aka_count < 0 || in->aka_count > 3 ||
-        in->honba < 0 || in->kyotaku < 0) {
+        in->honba < 0 || in->honba > 999 ||
+        in->kyotaku < 0 || in->kyotaku > 999) {
         out->status = SIM_INVALID;
         return out->status;
     }
 
     memset(g_all, 0, sizeof(g_all));
     for (i = 0; i < SIM_TILE_TYPES; i++) {
-        if (in->concealed[i] < 0) { out->status = SIM_INVALID; return out->status; }
+        /* 加算前に上限を確認する (巨大値での concealed_n 溢れ防止)。
+         * 同種は物理的に4枚までなので、それ以上は入力不正。 */
+        if (in->concealed[i] < 0 || in->concealed[i] > 4) {
+            out->status = SIM_INVALID; return out->status;
+        }
         concealed_n += in->concealed[i];
         g_all[i] = in->concealed[i];
     }
