@@ -261,6 +261,18 @@ int mj_best_discard(const int counts[MJ_RANKS], int meld_count,
  */
 int mj_format_points(char *buf, size_t buf_size, MjPoints points);
 
+/* 役1つの翻数 (結果画面の役一覧用)。menzen は門前かどうかで
+ * 食い下がり (清一色6->5、一気通貫2->1、純チャン3->2、混チャン2->1)
+ * を切り替える。役満役は13、ダブル役満役 (四暗刻単騎・純正九蓮) は26。
+ * 数え役満は単独の役ではないので0を返す (表示は役満ラベルのみ)。
+ * 青天井では全役の合計+ドラ類が EvalResult.han と一致し、通常の
+ * 役満では役満役だけの合計が han (13x倍数) と一致する。 */
+int mj_yaku_han(unsigned bit, int menzen);
+
+/* 役満役 (数え役満含む) なら 1。結果画面で通常時に一般役を
+ * 表示しない判定に使う。 */
+int mj_yaku_is_yakuman(unsigned bit);
+
 /* 色名 ("man"/"pin"/"sou") を返す。表示用 */
 const char *mj_suit_name(MjSuit suit);
 

@@ -478,6 +478,89 @@ int main(void)
         }
     }
 
+
+    /* ---------- 役ごとの翻数 (v1.16 結果画面の役一覧) ---------- */
+    {
+        unsigned bit;
+        int sum;
+        check("yaku han: chinitsu menzen 6 / open 5",
+              mj_yaku_han(MJ_YAKU_CHINITSU, 1) == 6 &&
+              mj_yaku_han(MJ_YAKU_CHINITSU, 0) == 5);
+        check("yaku han: ikki menzen 2 / open 1, junchan 3/2",
+              mj_yaku_han(MJ_YAKU_IKKI, 1) == 2 &&
+              mj_yaku_han(MJ_YAKU_IKKI, 0) == 1 &&
+              mj_yaku_han(MJ_YAKU_JUNCHAN, 1) == 3 &&
+              mj_yaku_han(MJ_YAKU_JUNCHAN, 0) == 2);
+        check("yaku han: yakuman 13 / double 26 / kazoe 0",
+              mj_yaku_han(MJ_YAKU_SUUANKOU, 1) == 13 &&
+              mj_yaku_han(MJ_YAKU_SUUANKOU_TANKI, 1) == 26 &&
+              mj_yaku_han(MJ_YAKU_JUNSEI_CHUUREN, 1) == 26 &&
+              mj_yaku_han(MJ_YAKU_KAZOE, 1) == 0);
+        check("yaku is_yakuman: general 0 / yakuman 1",
+              !mj_yaku_is_yakuman(MJ_YAKU_CHINITSU) &&
+              !mj_yaku_is_yakuman(MJ_YAKU_RIICHI) &&
+              mj_yaku_is_yakuman(MJ_YAKU_RYUU) &&
+              mj_yaku_is_yakuman(MJ_YAKU_KAZOE) &&
+              mj_yaku_is_yakuman(MJ_YAKU_TENHOU));
+
+        /* 青天井・四暗刻単騎ツモ+ドラ3: 役一覧の合計+ドラ = han */
+        {
+            MjHand hand; MjEvalContext ctx;
+            memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+            parse("11122233344455", hand.counts);
+            ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 4; ctx.is_tsumo = 1;
+            ctx.aotenjou = 1; ctx.dora_count = 3;
+            mj_evaluate(&hand, &ctx, &r);
+            sum = r.dora_count + r.uradora_count + r.aka_count;
+            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1)
+                if (r.yaku_mask & bit) sum += mj_yaku_han(bit, 1);
+            check("yaku han sum == han (aotenjou yakuman+general+dora)",
+                  sum == r.han && r.han == 38);
+            /* 通常時は役満役だけの合計が han と一致する */
+            ctx.aotenjou = 0; ctx.dora_count = 0;
+            mj_evaluate(&hand, &ctx, &r);
+            sum = 0;
+            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1)
+                if ((r.yaku_mask & bit) && mj_yaku_is_yakuman(bit))
+                    sum += mj_yaku_han(bit, 1);
+            check("yaku han sum == han (normal double yakuman only)",
+                  sum == r.han && r.han == 26);
+        }
+        /* 副露あり清一色+一気通貫ロン: 食い下がり込みで合計が合う */
+        {
+            MjHand hand; MjEvalContext ctx;
+            memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+            parse("12345678999", hand.counts);
+            hand.melds[0].kind = MJ_MELD_PON;
+            hand.melds[0].rank = 8;
+            hand.meld_count = 1;
+            ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 8; ctx.is_tsumo = 0;
+            ctx.dora_count = 1; ctx.aka_count = 1;
+            mj_evaluate(&hand, &ctx, &r);
+            sum = r.dora_count + r.uradora_count + r.aka_count;
+            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1)
+                if (r.yaku_mask & bit) sum += mj_yaku_han(bit, 0);
+            check("yaku han sum == han (open chinitsu+ikki+dora+aka)",
+                  (r.yaku_mask & MJ_YAKU_CHINITSU) &&
+                  (r.yaku_mask & MJ_YAKU_IKKI) && sum == r.han);
+        }
+        /* 緑一色 (索子) 青天井: 13 + 清一色6 + 断ヤオ1 の複合 */
+        {
+            MjHand hand; MjEvalContext ctx;
+            memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+            parse("22233344466688", hand.counts);
+            ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 7; ctx.is_tsumo = 0;
+            ctx.riichi = 1; ctx.aotenjou = 1;
+            ctx.dora_count = 2; ctx.uradora_count = 3;
+            mj_evaluate(&hand, &ctx, &r);
+            sum = r.dora_count + r.uradora_count + r.aka_count;
+            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1)
+                if (r.yaku_mask & bit) sum += mj_yaku_han(bit, 1);
+            check("yaku han sum == han (aotenjou ryuuiisou composite)",
+                  (r.yaku_mask & MJ_YAKU_RYUU) && sum == r.han);
+        }
+    }
+
     printf("\n%d/%d passed\n", g_pass, g_run);
     return (g_pass == g_run) ? 0 : 1;
 }

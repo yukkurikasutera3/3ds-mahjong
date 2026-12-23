@@ -169,6 +169,35 @@ static void setup_pay_case(MjGame *g, int dealer, int yakuman, int is_tsumo)
     }
 }
 
+/* --- v1.16 精算シナリオ用: 流局局面を作る ---
+   tenpai[p]=1: 1234567891233 (聴牌) / 0: 1111444477779 (ノーテン) */
+static void setup_ryuukyoku_case(MjGame *g, int dealer, int tenpai0, int tenpai1)
+{
+    int p;
+    mjg_setup(g, MJ_SUIT_MAN, dealer, 16000u + (unsigned)dealer);
+    memset(g->hands, 0, sizeof(g->hands));
+    memset(g->melds, 0, sizeof(g->melds));
+    g->meld_count[0] = g->meld_count[1] = 0;
+    g->discard_count[0] = g->discard_count[1] = 0;
+    g->called_from[0] = g->called_from[1] = 0;
+    for (p = 0; p < 2; p++) {
+        int tenpai = p == 0 ? tenpai0 : tenpai1;
+        if (tenpai) {
+            g->hands[p][0] = 2; g->hands[p][1] = 2; g->hands[p][2] = 3;
+            g->hands[p][3] = g->hands[p][4] = g->hands[p][5] =
+            g->hands[p][6] = g->hands[p][7] = g->hands[p][8] = 1;
+        } else {
+            g->hands[p][0] = 4; g->hands[p][3] = 4;
+            g->hands[p][6] = 4; g->hands[p][8] = 1;
+        }
+    }
+    g->wall_pos = g->live_end;
+    g->phase = MJG_PHASE_RON_CHECK;
+    g->call_candidate = 0;
+    g->call_options = 0;
+    g->pending_chankan = 0;
+}
+
 int main(void)
 {
     int games = 0, wins = 0, ryuukyoku = 0, tsumo = 0, ron = 0;
@@ -956,6 +985,110 @@ int main(void)
         g.hands[0][3] = 1; g.hands[0][4] = 2; g.hands[0][5] = 1;
         g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 3;
         CHECK(mjg_can_tsumo(&g, NULL));
+    }
+
+
+    /* ---- v1.16: 本場・ノーテン罰符・精算スナップショット ---- */
+    {
+        MjGame g;
+        /* 親ツモ満貫 + 2本場 + 供託1本: 12000+600+1000 */
+        setup_pay_case(&g, 0, 0, 1);
+        g.honba = 2;
+        g.kyoutaku = 1;
+        g.scores[0] = mj_points_from_ll(25000);
+        g.scores[1] = mj_points_from_ll(24000);
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(mj_points_eq_ll(g.win_points, 12000));
+        CHECK(g.honba_at_result == 2 && g.honba_points == 600);
+        CHECK(g.kyoutaku_before == 1 && g.kyoutaku_gained == 1000);
+        CHECK(mj_points_eq_ll(g.scores_before[0], 25000));
+        CHECK(mj_points_eq_ll(g.scores_before[1], 24000));
+        CHECK(mj_points_eq_ll(g.score_delta[0], 13600));
+        CHECK(mj_points_eq_ll(g.score_delta[1], -12600));
+        CHECK(mj_points_eq_ll(g.scores[0], 38600));
+        CHECK(mj_points_eq_ll(g.scores[1], 11400));
+        CHECK(g.honba == 3);            /* 親和了で次局は3本場 */
+        mjg_next_round(&g, 0, 16100u);
+        CHECK(g.honba == 3);            /* 次局へ持ち越し */
+        CHECK(mj_points_eq_ll(g.score_delta[0], 0));
+    }
+    {
+        MjGame g;
+        /* 子ツモ満貫 + 2本場: 8000+600、親交代で本場は0に戻る */
+        setup_pay_case(&g, 1, 0, 1);
+        g.honba = 2;
+        g.scores[0] = mj_points_from_ll(25000);
+        g.scores[1] = mj_points_from_ll(25000);
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(mj_points_eq_ll(g.score_delta[0], 8600));
+        CHECK(mj_points_eq_ll(g.score_delta[1], -8600));
+        CHECK(g.honba == 0);
+    }
+    {
+        MjGame g;
+        /* 親ロン役満 + 1本場: 48000+300 */
+        setup_pay_case(&g, 0, 1, 0);
+        g.honba = 1;
+        CHECK(mjg_discard(&g, 8));
+        CHECK(g.call_options & MJG_CALL_RON);
+        CHECK(mjg_do_ron(&g));
+        CHECK(mj_points_eq_ll(g.win_points, 48000));
+        CHECK(mj_points_eq_ll(g.score_delta[0], 48300));
+        CHECK(mj_points_eq_ll(g.score_delta[1], -48300));
+        CHECK(g.honba == 2);
+    }
+    {
+        MjGame g;
+        /* 流局: 片方だけ聴牌でノーテン罰符3000、供託持ち越し、本場+1 */
+        setup_ryuukyoku_case(&g, 0, 1, 0);
+        g.honba = 2;
+        g.kyoutaku = 2;
+        g.scores[0] = mj_points_from_ll(23000);
+        g.scores[1] = mj_points_from_ll(23000);
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.phase == MJG_PHASE_OVER && g.winner == -1);
+        CHECK(g.tenpai[0] == 1 && g.tenpai[1] == 0);
+        CHECK(g.noten_penalty == 3000);
+        CHECK(mj_points_eq_ll(g.score_delta[0], 3000));
+        CHECK(mj_points_eq_ll(g.score_delta[1], -3000));
+        CHECK(mj_points_eq_ll(g.scores[0], 26000));
+        CHECK(mj_points_eq_ll(g.scores[1], 20000));
+        CHECK(g.kyoutaku == 2 && g.kyoutaku_before == 2);
+        CHECK(g.honba_at_result == 2 && g.honba == 3);
+    }
+    {
+        MjGame g;
+        /* 流局: 両者聴牌・両者ノーテンは罰符なし */
+        setup_ryuukyoku_case(&g, 0, 1, 1);
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.noten_penalty == 0);
+        CHECK(mj_points_eq_ll(g.score_delta[0], 0));
+        CHECK(mj_points_eq_ll(g.score_delta[1], 0));
+        setup_ryuukyoku_case(&g, 1, 0, 0);
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.noten_penalty == 0);
+        CHECK(mj_points_eq_ll(g.score_delta[0], 0));
+        CHECK(mj_points_eq_ll(g.score_delta[1], 0));
+        /* CPUだけ聴牌ならこちらが3000払う */
+        setup_ryuukyoku_case(&g, 0, 0, 1);
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.noten_penalty == 3000);
+        CHECK(mj_points_eq_ll(g.score_delta[0], -3000));
+        CHECK(mj_points_eq_ll(g.score_delta[1], 3000));
+    }
+    {
+        MjGame g;
+        /* 流し満貫成立時はノーテン罰符を付けない (親12000のみ) */
+        setup_ryuukyoku_case(&g, 0, 1, 0);
+        g.discards[0][0] = 0; g.discards[0][1] = 8; g.discards[0][2] = 0;
+        g.discard_count[0] = 3;
+        g.scores[0] = mj_points_from_ll(25000);
+        g.scores[1] = mj_points_from_ll(25000);
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.nagashi[0] == 1 && g.nagashi_points[0] == 12000);
+        CHECK(g.noten_penalty == 0);
+        CHECK(mj_points_eq_ll(g.score_delta[0], 12000));
+        CHECK(mj_points_eq_ll(g.score_delta[1], -12000));
     }
 
     printf("test_game: %d checks, %d failures\n", checks, failures);

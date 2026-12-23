@@ -213,6 +213,13 @@ static void finish_ryuukyoku(MjGame *g)
     g->win_by_tsumo = 0;
     g->win_points = mj_points_from_ll(0);
     g->kyoutaku_gained = 0;
+    g->honba_at_result = g->honba;
+    g->honba_points = 0;
+    g->kyoutaku_before = g->kyoutaku;
+    g->noten_penalty = 0;
+    g->nagashi_points[0] = g->nagashi_points[1] = 0;
+    g->scores_before[0] = g->scores[0];
+    g->scores_before[1] = g->scores[1];
     for (p = 0; p < MJG_PLAYERS; p++)
         g->tenpai[p] = (mj_shanten(g->hands[p], g->meld_count[p]) == 0);
     /* 流し満貫: 河が全てヤオ九牌で、1枚も鳴かれていない */
@@ -225,10 +232,26 @@ static void finish_ryuukyoku(MjGame *g)
         g->nagashi[p] = ok;
         if (ok) {
             int pay = (p == g->dealer) ? 12000 : 8000;
+            g->nagashi_points[p] = pay;
             g->scores[p] = mj_points_add_ll(g->scores[p], pay);
             g->scores[1 - p] = mj_points_add_ll(g->scores[1 - p], -pay);
         }
     }
+    /* ノーテン罰符: 片方だけ聴牌ならノーテンが3000点を払う。
+       両者聴牌・両者ノーテンは移動なし。流し満貫が成立した局は
+       満貫払いを優先し罰符は付けない。供託は次局へ持ち越す。 */
+    if (!g->nagashi[0] && !g->nagashi[1] && g->tenpai[0] != g->tenpai[1]) {
+        int tenpai_player = g->tenpai[0] ? 0 : 1;
+        g->noten_penalty = 3000;
+        g->scores[tenpai_player] =
+            mj_points_add_ll(g->scores[tenpai_player], 3000);
+        g->scores[1 - tenpai_player] =
+            mj_points_add_ll(g->scores[1 - tenpai_player], -3000);
+    }
+    for (p = 0; p < MJG_PLAYERS; p++)
+        g->score_delta[p] = mj_points_sub(g->scores[p], g->scores_before[p]);
+    /* 流局は本場が1つ増えて次局へ (親が替わるかどうかによらない) */
+    g->honba++;
 }
 
 /* 手番の人のツモを開始する。生牌が尽きていれば流局 */
@@ -310,6 +333,14 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->win_tile = -1;
     g->win_points = mj_points_from_ll(0);
     g->kyoutaku_gained = 0;
+    g->honba_at_result = g->honba;
+    g->honba_points = 0;
+    g->kyoutaku_before = g->kyoutaku;
+    g->noten_penalty = 0;
+    g->nagashi_points[0] = g->nagashi_points[1] = 0;
+    g->scores_before[0] = g->scores[0];
+    g->scores_before[1] = g->scores[1];
+    g->score_delta[0] = g->score_delta[1] = mj_points_from_ll(0);
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
@@ -375,6 +406,7 @@ static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
     g->scores[0] = g->scores[1] = mj_points_from_ll(
         aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE);
     g->kyoutaku = 0;
+    g->honba = 0;
     g->call_enabled[0] = 1;
     g->call_enabled[1] = 1;
 }
@@ -606,17 +638,34 @@ static void apply_win(MjGame *g, int winner, int is_tsumo, int win_tile,
                       const MjEvalResult *r)
 {
     int loser = 1 - winner;
+    int p;
     /* 二人打ち: ロン・ツモとも相手が総点数 (total_points) を全額支払う。
        ツモの各自支払い (tsumo_all 等) は四人打ちの内訳なので使わない。
-       例: 役満は親48000/子32000、親満貫ツモは4000オールではなく12000。 */
+       例: 役満は親48000/子32000、親満貫ツモは4000オールではなく12000。
+       本場は300点/本場を相手が全額負担する (ロン・ツモ共通)。 */
     MjPoints pay = r->total_points;
+    g->scores_before[0] = g->scores[0];
+    g->scores_before[1] = g->scores[1];
+    g->honba_at_result = g->honba;
+    g->honba_points = 300 * g->honba;
+    g->kyoutaku_before = g->kyoutaku;
+    g->noten_penalty = 0;
+    g->nagashi_points[0] = g->nagashi_points[1] = 0;
     g->scores[winner] = mj_points_add(g->scores[winner], pay);
     g->scores[loser] = mj_points_sub(g->scores[loser], pay);
+    g->scores[winner] = mj_points_add_ll(g->scores[winner],
+                                         g->honba_points);
+    g->scores[loser] = mj_points_add_ll(g->scores[loser],
+                                        -g->honba_points);
     g->win_points = pay;
     g->kyoutaku_gained = g->kyoutaku * 1000;
     g->scores[winner] = mj_points_add_ll(g->scores[winner],
                                          g->kyoutaku_gained);
     g->kyoutaku = 0;
+    for (p = 0; p < MJG_PLAYERS; p++)
+        g->score_delta[p] = mj_points_sub(g->scores[p], g->scores_before[p]);
+    /* 親の和了は連荘で本場+1、子の和了は親交代で本場0に戻る */
+    g->honba = (winner == g->dealer) ? g->honba + 1 : 0;
     g->winner = winner;
     g->win_by_tsumo = is_tsumo;
     g->win_tile = win_tile;

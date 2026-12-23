@@ -1,0 +1,200 @@
+<!doctype html><meta charset="utf-8"><title>結果画面リメイク案</title>
+<style>
+@font-face{font-family:Yuji;src:url(fonts/YujiSyuku.ttf)}
+@font-face{font-family:Shippori;src:url(fonts/ShipporiMincho.ttf)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0b0e13;color:#e8f0ea;font-family:Shippori,serif;padding:18px}
+h2{font-family:Yuji;font-size:22px;color:#f2d98c;margin:14px 0 8px}
+.note{font-size:13px;color:#9db8ab;margin:4px 0 10px;max-width:900px;line-height:1.6}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+.cap{font-size:12px;color:#9db8ab;margin-top:6px;text-align:center}
+.screen{position:relative;overflow:hidden;border:2px solid #c9a84c;border-radius:10px;
+ background:radial-gradient(120% 90% at 50% 0%,#1d2b26 0%,#10161d 55%,#0a0d12 100%)}
+.top{width:400px;height:240px}
+.bot{width:320px;height:240px;margin:0 auto;padding-top:24px}
+.screen:before{content:"";position:absolute;inset:5px;border:1px solid rgba(201,168,76,.45);border-radius:7px;pointer-events:none}
+.corner{position:absolute;width:16px;height:16px;border-color:#e8c96a;border-style:solid;z-index:3}
+.c-tl{top:3px;left:3px;border-width:2px 0 0 2px}.c-tr{top:3px;right:3px;border-width:2px 2px 0 0}
+.c-bl{bottom:3px;left:3px;border-width:0 0 2px 2px}.c-br{bottom:3px;right:3px;border-width:0 2px 2px 0}
+.head{display:flex;align-items:baseline;gap:12px;padding:12px 18px 0}
+.head .brush{font-family:Yuji;font-size:40px;line-height:1;color:#f6e3a1;text-shadow:0 2px 0 #6b5216,0 0 18px rgba(242,217,140,.35)}
+.head .brush.red{color:#ffb3a1;text-shadow:0 2px 0 #6e2418,0 0 18px rgba(255,120,90,.35)}
+.head .who{font-size:15px;color:#cfe3d8}
+.head .how{margin-left:auto;font-size:13px;color:#7fe3d0;border:1px solid #2c5a50;border-radius:4px;padding:2px 8px;background:rgba(10,30,26,.6)}
+.dora{position:absolute;top:54px;left:16px;display:flex;align-items:center;gap:4px;font-size:10px;color:#9db8ab}
+.dora img{width:16px;height:21px}
+.hand{position:absolute;left:0;right:0;top:82px;display:flex;justify-content:center;align-items:flex-end;gap:1px}
+.hand img{width:23px;height:31px}
+.hand .win{margin-left:9px;transform:translateY(-5px);filter:drop-shadow(0 0 6px #f2d98c) drop-shadow(0 0 2px #fff2c0)}
+.hand .meld{display:flex;align-items:flex-end;margin-left:14px;gap:1px}
+.hand .meld img{width:23px;height:31px}
+.hand .meld .side{transform:rotate(90deg);margin:0 4px 4px}
+.winlab{position:absolute;top:114px;right:64px;font-size:10px;color:#f2d98c}
+.plate{position:absolute;left:16px;right:16px;bottom:12px;background:linear-gradient(#171d26,#0d1118);border:1px solid rgba(201,168,76,.65);
+ border-radius:8px;padding:6px 14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 4px 10px rgba(0,0,0,.5)}
+.yaku{display:flex;justify-content:space-between;font-size:13.5px;line-height:1.45;color:#e8f0ea}
+.yaku .han{color:#f2d98c}
+.yaku.yakuman{font-family:Yuji;font-size:19px;color:#f6e3a1}
+.yaku.sub{font-size:12.5px;color:#b8c8c0}
+.total{display:flex;justify-content:space-between;border-top:1px solid rgba(201,168,76,.5);
+ margin-top:5px;padding-top:5px;font-size:15px;color:#7fe3d0}
+.pts{text-align:center;font-family:Yuji;font-size:34px;color:#f6e3a1;margin-top:2px;
+ text-shadow:0 2px 0 #6b5216,0 0 16px rgba(242,217,140,.3);white-space:nowrap}
+.pts.small{font-size:27px}
+.move{margin:10px 16px 0;font-size:14px}
+.move .r{display:flex;align-items:center;gap:8px;margin:5px 0}
+.move .nm{width:44px;color:#cfe3d8}
+.move .bar{flex:1;height:9px;background:#1a222d;border:1px solid #33404f;border-radius:5px;overflow:hidden}
+.move .fill{height:100%;background:linear-gradient(90deg,#0f7a68,#7fe3d0)}
+.move .fill.cpu{background:linear-gradient(90deg,#8a4a2a,#e09a5a)}
+.move .sc{width:112px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.move .delta{width:78px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.move.huge{font-size:11px}.move.huge .sc{width:158px;font-size:11px}.move.huge .delta{width:104px;font-size:11px}.move.huge .bar{display:none}
+.plus{color:#7fe3d0}.minus{color:#ff9d8a}
+.meta{text-align:center;font-size:12px;color:#9db8ab;margin-top:8px}
+.btns{display:flex;gap:14px;justify-content:center;margin-top:24px}
+.btn{font-family:Yuji;font-size:19px;color:#f6e3a1;padding:7px 26px;border-radius:6px;
+ background:linear-gradient(#232b38,#11161f);border:1px solid #c9a84c;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 3px 8px rgba(0,0,0,.55)}
+.btn.main{background:linear-gradient(#14524a,#0b2e2a);border-color:#7fe3d0;color:#eafff8}
+.btn small{font-family:Shippori;font-size:11px;color:#9db8ab;margin-left:6px}
+.waits{display:flex;justify-content:center;align-items:center;gap:3px;margin-top:8px;font-size:12px;color:#9db8ab}
+.waits img{width:17px;height:23px}
+.tenpai{display:flex;gap:14px;justify-content:center;margin-top:6px;font-size:15px}
+.tenpai .on{color:#7fe3d0}.tenpai .off{color:#8a97a3}
+.stamp{position:absolute;top:44px;left:50%;transform:translate(-50%,0) rotate(-4deg);
+ font-family:Yuji;font-size:15px;color:#ff8f76;border:2px solid #ff8f76;border-radius:6px;padding:1px 10px;
+ background:rgba(60,16,10,.35)}
+/* animation */
+.animwrap{width:440px;margin:0 auto}
+.animwrap .top{margin:0 auto}
+.animwrap .bot{margin-top:10px}
+</style>
+<body>
+<div id="app"></div>
+<script>
+const T=(s,n,cls='')=>`<img class="${cls}" src="../app-3ds/gfx/${s}${n}.png">`;
+const hand=(s,nums,win,meld='')=>{
+  let h=nums.map(n=>T(s,n)).join('');
+  if(win!==null&&win!==undefined)h+=T(s,win,'win');
+  if(meld)h+=`<span class="meld">${meld}</span>`;
+  return `<div class="hand">${h}</div>`;
+};
+const corners='<i class="corner c-tl"></i><i class="corner c-tr"></i><i class="corner c-bl"></i><i class="corner c-br"></i>';
+const yakuRows=rows=>rows.map(r=>`<div class="yaku ${r[2]||''}"><span>${r[0]}</span><span class="han">${r[1]}</span></div>`).join('');
+const move=(a0,a1,ad,c0,c1,cd,aw,cw,cls='')=>`<div class="move ${cls}">
+ <div class="r"><span class="nm">あなた</span><div class="bar"><div class="fill" style="width:${aw}%"></div></div>
+ <span class="sc">${a0} → ${a1}</span><span class="delta ${ad.startsWith('-')?'minus':'plus'}">${ad}</span></div>
+ <div class="r"><span class="nm">CPU</span><div class="bar"><div class="fill cpu" style="width:${cw}%"></div></div>
+ <span class="sc">${c0} → ${c1}</span><span class="delta ${cd.startsWith('-')?'minus':'plus'}">${cd}</span></div></div>`;
+const btns=`<div class="btns"><div class="btn main">次局へ<small>A</small></div><div class="btn">終了<small>B</small></div></div>`;
+
+/* 1 通常和了（副露あり） */
+const s1top=`<div class="screen top">${corners}
+ <div class="head"><span class="brush">和了</span><span class="who">あなた・子</span><span class="how">ロン 9索</span></div>
+ <div class="dora">ドラ表示${T('s',8)}</div>
+ ${hand('s',[1,2,3,4,5,6,7,8,6,6],9,T('s',0)+T('s',5,'side')+T('s',5))}
+ <div class="winlab">和了牌</div>
+ <div class="plate">${yakuRows([['清一色','5翻'],['一気通貫','1翻'],['ドラ 1・赤ドラ 1','2翻','sub']])}
+ <div class="total"><span>合計 8翻 30符</span><span>倍満</span></div></div></div>`;
+const s1bot=`<div class="screen bot">${corners}
+ <div class="pts">16,000点</div>
+ ${move('25,000','42,300','+17,300','25,000','8,700','-16,300',84,17)}
+ <div class="meta">本場 +300 ／ 供託 1本 +1,000</div>${btns}</div>`;
+
+/* 2 役満（通常時） */
+const s2top=`<div class="screen top">${corners}
+ <div class="head"><span class="brush red">和了</span><span class="who">CPU・子</span><span class="how">ツモ 5萬</span></div>
+ <div class="dora">ドラ表示${T('m',4)}</div>
+ ${hand('m',[1,1,1,2,2,2,3,3,3,4,4,4,5],5)}
+ <div class="winlab">和了牌</div>
+ <div class="plate">${yakuRows([['四暗刻単騎','ダブル役満','yakuman']])}
+ <div class="total"><span>ダブル役満</span><span>子ツモ</span></div></div></div>`;
+const s2bot=`<div class="screen bot">${corners}
+ <div class="pts">64,000点</div>
+ ${move('25,000','-39,000','-64,000','25,000','89,000','+64,000',4,96)}
+ <div class="meta">供託 0本 ／ 本場 0</div>${btns}</div>`;
+
+/* 3 青天井：役満＋一般役 */
+const s3top=`<div class="screen top">${corners}
+ <div class="head"><span class="brush">和了</span><span class="who">あなた・子</span><span class="how">ロン 2索</span></div>
+ <div class="stamp">青天井</div>
+ <div class="dora">ドラ表示${T('s',3)}裏 ${T('s',5)}</div>
+ ${hand('s',[2,2,2,3,3,4,4,6,6,6,8,8,8],2)}
+ <div class="winlab">和了牌</div>
+ <div class="plate">${yakuRows([['緑一色','13翻','yakuman'],['清一色 6翻・断ヤオ 1翻・リーチ 1翻','8翻','sub'],
+   ['ドラ 2・裏ドラ 3','5翻','sub']])}
+ <div class="total"><span>合計 26翻 40符</span><span>役満＋一般役</span></div></div></div>`;
+const s3bot=`<div class="screen bot">${corners}
+ <div class="pts small" id="aopts">42,949,672,960点</div>
+ ${move('25,000','42,949,697,960','+42,949,672,960','25,000','-42,949,647,960','-42,949,672,960',100,0,'huge')}
+ <div class="meta">青天井：役満13翻＋一般役＋ドラを複合加算</div>${btns}</div>`;
+
+/* 4 流局 */
+const s4top=`<div class="screen top">${corners}
+ <div class="head"><span class="brush">流局</span><span class="who">山が尽きました</span><span class="how">供託 2本</span></div>
+ <div class="tenpai"><span class="on">あなた 聴牌</span><span class="off">CPU ノーテン</span></div>
+ ${hand('s',[1,2,3,4,5,6,7,8,9,1,2,3,3],null).replace('class="hand"','class="hand" style="top:92px"')}
+ <div class="waits" style="margin-top:44px">待ち ${[1,2,3,6,9].map(n=>T('s',n)).join('')}</div>
+ <div class="plate">${yakuRows([['ノーテン罰符','3,000点']])}
+ <div class="total"><span>供託 2本は次局へ持ち越し</span><span></span></div></div></div>`;
+const s4bot=`<div class="screen bot">${corners}
+ <div class="pts">流局</div>
+ ${move('25,000','28,000','+3,000','25,000','22,000','-3,000',56,44)}
+ <div class="meta">聴牌料 ／ 供託 2本持ち越し</div>${btns}</div>`;
+
+const q=new URLSearchParams(location.search);
+if(q.has('anim')){
+  const t=+q.get('t')||0;
+  document.body.style.padding='10px';
+  document.getElementById('app').innerHTML=`<div class="animwrap" id="aw">${s3top}${s3bot}</div>`;
+  const aw=document.getElementById('aw');
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const ease=x=>1-Math.pow(1-x,3);
+  /* 見出しスタンプ */
+  const brush=aw.querySelector('.brush');
+  const p1=ease(clamp(t/350,0,1));
+  brush.style.transform=`scale(${2.2-1.2*p1}) rotate(${-8+8*p1}deg)`;
+  brush.style.opacity=p1; brush.style.display='inline-block';
+  /* 手牌スタッガ */
+  aw.querySelectorAll('.hand img').forEach((im,i)=>{
+    const p=ease(clamp((t-250-i*45)/300,0,1));
+    im.style.opacity=p;
+    const base=im.classList.contains('win')?-5:0;
+    im.style.transform=`translateY(${base+(1-p)*16}px)`;
+  });
+  /* 役行 */
+  aw.querySelectorAll('.plate .yaku,.plate .total').forEach((el,i)=>{
+    const p=ease(clamp((t-950-i*220)/300,0,1));
+    el.style.opacity=p; el.style.transform=`translateX(${(1-p)*-18}px)`;
+  });
+  /* 点数カウントアップ（対数スケール） */
+  const target=42949672960, p2=clamp((t-1750)/1100,0,1);
+  const val=p2>=1?target:Math.floor(Math.pow(10,Math.log10(target)*ease(p2))/100)*100;
+  document.getElementById('aopts').textContent=val.toLocaleString('ja-JP')+'点';
+  /* 点数移動・ボタン */
+  const p3=ease(clamp((t-2400)/500,0,1));
+  aw.querySelector('.move').style.opacity=p3;
+  aw.querySelector('.meta').style.opacity=p3;
+  const p4=ease(clamp((t-2750)/400,0,1));
+  aw.querySelector('.btns').style.opacity=p4;
+  aw.querySelector('.btns').style.transform=`translateY(${(1-p4)*10}px)`;
+}else{
+  document.getElementById('app').innerHTML=`
+  <h2>結果画面リメイク案</h2>
+  <div class="note">現行は上画面に文字だけ（役名・翻符点数・持ち点）、下画面は再戦／タイトルボタンのみ。
+  リメイク案は上画面に和了手牌（副露・和了牌強調）・ドラ表示・役一覧（翻数付き）、
+  下画面に点数・点数移動・供託／本場・次局／終了ボタン。見出しは筆文字（Yuji Syuku想定）、本文は明朝。</div>
+  <div class="row">
+   <div>${s1top}<div class="cap">上画面 400×240：通常和了（副露・赤ドラ）</div></div>
+   <div>${s1bot}<div class="cap">下画面 320×240：点数移動</div></div>
+   <div>${s2top}<div class="cap">役満（通常時：一般役は表示しない）</div></div>
+   <div>${s2bot}<div class="cap">ダブル役満 64,000</div></div>
+   <div>${s3top}<div class="cap">青天井：緑一色13翻＋清一色・断ヤオ・リーチ＋ドラ</div></div>
+   <div>${s3bot}<div class="cap">合計26翻40符・3桁区切り</div></div>
+   <div>${s4top}<div class="cap">流局：聴牌手牌と待ち表示</div></div>
+   <div>${s4bot}<div class="cap">ノーテン罰符・供託持ち越し</div></div>
+  </div>`;
+}
+</script>
+</body>

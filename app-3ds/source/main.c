@@ -17,7 +17,9 @@
  *         十字キー左右で選択, A で捨てる, X でツモ, Y でリーチ
  *         ロン可能時: A/X か RON ボタンでロン, B か PASS ボタンで見逃し
  *         START で人数選択へ戻る
- *   結果: A で再戦, B で人数選択へ
+ *   結果 (v1.16): 和了演出 (スタンプ->役名->カウントアップ、
+ *         任意ボタンでスキップ) の後に手牌・役一覧・点数移動を表示。
+ *         A で次局へ, B で終了 (人数選択へ)
  *   点数シミュレーション (v1.15): 人数選択の点数計算ボタン/L、
  *         または1人モードから。牌パレットで手牌・副露・暗槓・
  *         和了牌・ドラ表示・裏ドラ表示を組み、条件を指定すると
@@ -509,6 +511,10 @@ static unsigned g_seed_counter = 1;
 static int g_selected = -1;             /* 下画面で選択中の手牌インデックス */
 static int g_cpu_timer = 0;
 static int g_result_timer = 0;
+static int g_fx_frame = 0;      /* 結果演出の経過フレーム */
+static int g_fx_total = 0;      /* 結果演出の総フレーム */
+static int g_fx_yaku_n = 0;     /* 役一覧の行数 (演出の時間配分用) */
+static void enter_result(void);
 static int g_last_phase = -1;
 static int g_last_turn = -1;
 static char g_msg[128] = "";
@@ -641,6 +647,7 @@ static void start_game(void)
     g_selected = -1;
     g_cpu_timer = 0;
     g_result_timer = 0;
+    g_fx_frame = g_fx_total = 0;
     g_last_phase = -1;
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
 }
@@ -664,6 +671,7 @@ static void rematch(void)
     g_selected = -1;
     g_cpu_timer = 0;
     g_result_timer = 0;
+    g_fx_frame = g_fx_total = 0;
     g_last_phase = -1;
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
 }
@@ -812,7 +820,8 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
     }
 
     if (g->phase == MJG_PHASE_OVER) {
-        if (++g_result_timer > 50) g_ui = UI_RESULT;
+        /* 和了/流局の宣言を少し見せてから結果演出へ */
+        if (++g_result_timer > 18) enter_result();
         return;
     }
 
@@ -1807,8 +1816,12 @@ static void draw_game_top(void)
                      suit_name_jp(g->suit));
     draw_text_center(200, CENTER_Y + 44, 0.55f, COL_WHITE, "山 残り %d",
                      mjg_wall_remaining(g));
-    draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE, "供託 %d 本",
-                     g->kyoutaku);
+    if (g->honba > 0)
+        draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE,
+                         "供託 %d 本・%d本場", g->kyoutaku, g->honba);
+    else
+        draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE,
+                         "供託 %d 本", g->kyoutaku);
 
     /* メッセージ帯 */
     C2D_DrawRectSolid(0, 220, 0.5f, 400, 20, COL_PANEL);
@@ -2159,7 +2172,25 @@ static void draw_game_bottom(void)
     draw_assist_panel(g, list, n);
 }
 
-/* ---------- 描画: 結果 ---------- */
+/* ---------- 描画: 結果 (v1.16 リメイク + 和了演出) ---------- */
+/*
+ * mock/result-mock.html / win-effect-mock.png の案を実機へ移したもの。
+ * 上画面: 見出し (現行フォントで筆文字の代替) + 和了手牌 (副露は
+ * 横向き、和了牌は発光強調) + ドラ/裏ドラ表示 + 役一覧 (翻数付き)。
+ * 下画面: 点数 + 点数移動 (精算前 -> 精算後と増減) + 供託/本場 +
+ * 次局へ/終了ボタン。流局は聴牌手牌・待ち・ノーテン罰符・供託持ち越し。
+ * 演出: ロン/ツモのスタンプ拡大 -> 手牌スタッガ -> 役名を1つずつ ->
+ * 点数カウントアップ (青天井は対数スケール) -> 点数移動/ボタン。
+ * 役満は放射光 + フラッシュ + ダブル役満表示。任意ボタン/タッチで
+ * スキップでき、全体で約2.5〜3.5秒に収める。
+ * 通常時の役満は一般役を表示せず、青天井時は全部複合表示する。
+ */
+#define RESULT_BTN_Y 180
+#define RESULT_BTN_H 40
+#define RESULT_BTN_W 128
+#define RESULT_BTN_X0 24
+#define RESULT_BTN_X1 168
+
 static const char *yaku_name(unsigned bit)
 {
     switch (bit) {
@@ -2197,114 +2228,838 @@ static const char *yaku_name(unsigned bit)
     }
 }
 
+/* 役一覧の1行 */
+typedef struct {
+    char name[64];
+    char han[32];
+    int yakuman;
+} ResultRow;
+
+/* 役一覧を作る。役満役を先に、一般役、最後にドラ類を1行にまとめる。
+ * 通常時の役満は一般役とドラ類を出さない (青天井は全部出す)。 */
+static int build_result_rows(ResultRow *rows, int max_rows)
+{
+    MjGame *g = &g_game;
+    MjEvalResult *r = &g->win_result;
+    int n = 0, pass, menzen;
+    unsigned bit;
+    if (g->winner < 0) return 0;
+    menzen = mjg_is_menzen(g, g->winner);
+    for (pass = 0; pass < 2; pass++) {
+        for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1) {
+            int is_yakuman = mj_yaku_is_yakuman(bit);
+            if (!(r->yaku_mask & bit)) continue;
+            if (pass == 0 && !is_yakuman) continue;
+            if (pass == 1 && is_yakuman) continue;
+            if (r->is_yakuman && !r->aotenjou && !is_yakuman) continue;
+            if (n >= max_rows) return n;
+            snprintf(rows[n].name, sizeof(rows[n].name), "%s",
+                     yaku_name(bit));
+            rows[n].yakuman = is_yakuman;
+            if (is_yakuman && !r->aotenjou) {
+                int han = mj_yaku_han(bit, menzen);
+                snprintf(rows[n].han, sizeof(rows[n].han), "%s",
+                         bit == MJ_YAKU_KAZOE ? "役満"
+                         : han >= 26 ? "ダブル役満" : "役満");
+            } else {
+                snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                         mj_yaku_han(bit, menzen));
+            }
+            n++;
+        }
+    }
+    if (!(r->is_yakuman && !r->aotenjou) &&
+        (r->dora_count > 0 || r->uradora_count > 0 || r->aka_count > 0) &&
+        n < max_rows) {
+        char *p = rows[n].name;
+        size_t left = sizeof(rows[n].name);
+        int wrote = 0;
+        rows[n].name[0] = '\0';
+        if (r->dora_count > 0) {
+            int k = snprintf(p, left, "ドラ %d", r->dora_count);
+            p += k; left -= (size_t)k; wrote = 1;
+        }
+        if (r->uradora_count > 0) {
+            int k = snprintf(p, left, "%s裏ドラ %d", wrote ? "・" : "",
+                             r->uradora_count);
+            p += k; left -= (size_t)k; wrote = 1;
+        }
+        if (r->aka_count > 0)
+            snprintf(p, left, "%s赤ドラ %d", wrote ? "・" : "",
+                     r->aka_count);
+        snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                 r->dora_count + r->uradora_count + r->aka_count);
+        rows[n].yakuman = 0;
+        n++;
+    }
+    return n;
+}
+
+static int result_yaku_count(void)
+{
+    ResultRow rows[24];
+    return build_result_rows(rows, 24);
+}
+
+/* 演出の時間配分 (フレーム単位、60fps想定) */
+static int fx_yaku_interval(void)
+{
+    int n = g_fx_yaku_n > 0 ? g_fx_yaku_n : 1;
+    int iv = 96 / n;
+    if (iv > 15) iv = 15;
+    if (iv < 7) iv = 7;
+    return iv;
+}
+static int fx_yaku_start(void) { return 48; }
+static int fx_count_start(void)
+{
+    if (g_game.winner < 0) return 72;
+    return fx_yaku_start() + g_fx_yaku_n * fx_yaku_interval() + 8;
+}
+#define FX_COUNT_DUR 52
+static int result_fx_total_calc(void)
+{
+    if (g_game.winner < 0) return 124;
+    return fx_count_start() + FX_COUNT_DUR + 16;
+}
+
+static void enter_result(void)
+{
+    g_ui = UI_RESULT;
+    g_fx_frame = 0;
+    g_fx_yaku_n = result_yaku_count();
+    g_fx_total = result_fx_total_calc();
+}
+
+static float fx_clamp01(float v)
+{
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+/* start から dur フレームで 0->1 (ease-out cubic) */
+static float fx_progress(int start, int dur)
+{
+    float t = fx_clamp01((float)(g_fx_frame - start) / (float)dur);
+    float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+static u32 fx_col(int r, int gg, int b, float alpha)
+{
+    int a = (int)(fx_clamp01(alpha) * 255.0f);
+    return C2D_Color32(r, gg, b, a);
+}
+
+/* 右寄せテキスト */
+static void draw_text_right(float x_right, float y, float scale,
+                            u32 color, const char *str)
+{
+    C2D_Text t;
+    float w = 0, h = 0;
+    if (text_parse(&t, str) == NULL) return;
+    C2D_TextOptimize(&t);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    C2D_DrawText(&t, C2D_WithColor, x_right - w, y, 0.5f,
+                 scale, scale, color);
+}
+/* 中央寄せ + 幅に収まるよう縮小 */
+static void draw_text_center_fit(float cx, float y, float max_w,
+                                 float scale, u32 color, const char *str)
+{
+    C2D_Text t;
+    float w = 0, h = 0;
+    if (text_parse(&t, str) == NULL) return;
+    C2D_TextOptimize(&t);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    if (w > max_w && w > 0) scale *= max_w / w;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    C2D_DrawText(&t, C2D_WithColor, cx - w / 2.0f, y, 0.5f,
+                 scale, scale, color);
+}
+
+/* 結果画面の背景: 暗い緑のグラデーション + 金枠 + 四隅のL字 */
+static void draw_result_bg(float w)
+{
+    int i;
+    static const int band_rgb[4][3] = {
+        { 0x1D, 0x2B, 0x26 }, { 0x14, 0x20, 0x1E },
+        { 0x0E, 0x16, 0x16 }, { 0x0A, 0x0D, 0x12 }
+    };
+    for (i = 0; i < 4; i++)
+        C2D_DrawRectSolid(0, i * 60.0f, 0.5f, w, 60,
+                          C2D_Color32(band_rgb[i][0], band_rgb[i][1],
+                                      band_rgb[i][2], 0xFF));
+    /* 内側の細い金枠 */
+    {
+        u32 gold = C2D_Color32(0xC9, 0xA8, 0x4C, 0x88);
+        C2D_DrawRectSolid(5, 5, 0.5f, w - 10, 1, gold);
+        C2D_DrawRectSolid(5, 234, 0.5f, w - 10, 1, gold);
+        C2D_DrawRectSolid(5, 5, 0.5f, 1, 230, gold);
+        C2D_DrawRectSolid(w - 6, 5, 0.5f, 1, 230, gold);
+    }
+    /* 四隅の金L字 */
+    {
+        u32 gold = C2D_Color32(0xE8, 0xC9, 0x6A, 0xFF);
+        C2D_DrawRectSolid(3, 3, 0.5f, 16, 2, gold);
+        C2D_DrawRectSolid(3, 3, 0.5f, 2, 16, gold);
+        C2D_DrawRectSolid(w - 19, 3, 0.5f, 16, 2, gold);
+        C2D_DrawRectSolid(w - 5, 3, 0.5f, 2, 16, gold);
+        C2D_DrawRectSolid(3, 235, 0.5f, 16, 2, gold);
+        C2D_DrawRectSolid(3, 221, 0.5f, 2, 16, gold);
+        C2D_DrawRectSolid(w - 19, 235, 0.5f, 16, 2, gold);
+        C2D_DrawRectSolid(w - 5, 221, 0.5f, 2, 16, gold);
+    }
+}
+
+/* 役満の放射光 */
+static void draw_rays(float cx, float cy, float alpha, float rot)
+{
+    int i;
+    for (i = 0; i < 16; i++) {
+        float a = rot + i * 0.3926991f;   /* 22.5度ずつ */
+        float len = (i % 2 == 0) ? 330.0f : 240.0f;
+        u32 col = fx_col(0xF2, 0xD9, 0x8C, alpha * (i % 2 == 0 ? 1.0f : 0.6f));
+        C2D_DrawLine(cx, cy, col, cx + cosf(a) * len, cy + sinf(a) * len,
+                     fx_col(0xF2, 0xD9, 0x8C, 0.0f), 2.0f, 0.5f);
+    }
+}
+
+/* 副露1組の幅 (牌幅 w のとき) */
+static float result_meld_width(const MjMeld *m, float w)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    if (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON)
+        return 2 * w + h + 2;
+    if (m->kind == MJ_MELD_KAN_CLOSED)
+        return 4 * w + 3;
+    return 3 * w + h + 3;
+}
+
+/* 結果画面用の副露描画 (横向き牌あり、スタッガ付き)。
+ * *tile_idx は演出の通し番号で、描いた枚数ぶん進める。 */
+static float draw_result_meld(float x, float y, float w, const MjMeld *m,
+                              MjSuit suit, int red_count, int *tile_idx)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    float cx = x;
+    int i, count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
+    int side_idx = (m->kind == MJ_MELD_CHI) ? 0 :
+                   (m->kind == MJ_MELD_PON) ? 1 :
+                   (m->kind == MJ_MELD_KAN_OPEN) ? 1 : -1;
+    for (i = 0; i < count; i++) {
+        int rank = (m->kind == MJ_MELD_CHI) ? m->rank + i : m->rank;
+        int face = 1;
+        float alpha = fx_progress(20 + (*tile_idx) * 3, 14);
+        float dy = (1.0f - alpha) * 14.0f;
+        (*tile_idx)++;
+        if (red_count > 0 && rank == 4 &&
+            !(m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3))) {
+            g_next_tile_red = 1;
+            red_count--;
+        }
+        if (m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3)) face = 0;
+        if (i == side_idx) {
+            draw_tile_tex(cx, y + h - w + dy, w, rank, suit, face,
+                          1.5707963f,
+                          C2D_Color32(0x0A, 0x12, 0x10, 0xFF),
+                          1.0f - alpha);
+            cx += h + 1;
+        } else {
+            draw_tile_tex(cx, y + dy, w, rank, suit, face, 0.0f,
+                          C2D_Color32(0x0A, 0x12, 0x10, 0xFF),
+                          1.0f - alpha);
+            cx += w + 1;
+        }
+    }
+    return cx - x;
+}
+
+/*
+ * 手牌+副露を中央寄せで描く。win_tile >= 0 なら和了牌を右に離して
+ * 発光強調する (ツモは手牌から1枚抜き、ロンは手牌の外から足す)。
+ * 牌幅は max_w に収まるよう自動で縮める。
+ */
+static void draw_result_hand(int player, float cx, float y, float max_w,
+                             float max_tile_w, int win_tile)
+{
+    MjGame *g = &g_game;
+    int counts[MJ_RANKS];
+    int list[14], n, i, tile_idx = 0;
+    int red_left = g->red_in_hand[player];
+    int win_red = 0;
+    float w = max_tile_w, total, x;
+
+    memcpy(counts, g->hands[player], sizeof(counts));
+    if (win_tile >= 0 && g->win_by_tsumo && counts[win_tile] > 0)
+        counts[win_tile]--;
+    n = expand_hand(counts, list);
+
+    /* 和了牌が赤5かどうか */
+    if (win_tile == 4) {
+        if (g->win_by_tsumo) {
+            if (red_left > 0) { win_red = 1; red_left--; }
+        } else if (g->pending_chankan && g->red_added_kan) {
+            win_red = 1;
+        } else {
+            int opp = 1 - player;
+            if (g->discard_count[opp] > 0 &&
+                g->red_discard[opp][g->discard_count[opp] - 1])
+                win_red = 1;
+        }
+    }
+
+    total = n * w + (n > 0 ? n - 1 : 0);
+    if (win_tile >= 0) total += 9 + w;
+    for (i = 0; i < g->meld_count[player]; i++)
+        total += 10 + result_meld_width(&g->melds[player][i], w);
+    if (total > max_w && total > 0) {
+        w *= max_w / total;
+        total = n * w + (n > 0 ? n - 1 : 0);
+        if (win_tile >= 0) total += 9 + w;
+        for (i = 0; i < g->meld_count[player]; i++)
+            total += 10 + result_meld_width(&g->melds[player][i], w);
+    }
+    x = cx - total / 2.0f;
+
+    for (i = 0; i < n; i++) {
+        float alpha = fx_progress(20 + tile_idx * 3, 14);
+        float dy = (1.0f - alpha) * 14.0f;
+        tile_idx++;
+        if (list[i] == 4 && red_left > 0) {
+            g_next_tile_red = 1;
+            red_left--;
+        }
+        draw_tile_tex(x, y + dy, w, list[i], g->suit, 1, 0.0f,
+                      C2D_Color32(0x0A, 0x12, 0x10, 0xFF), 1.0f - alpha);
+        x += w + 1;
+    }
+    if (win_tile >= 0) {
+        float alpha = fx_progress(20 + tile_idx * 3, 14);
+        float dy = (1.0f - alpha) * 14.0f;
+        float h = w * TILE_IMG_H / TILE_IMG_W;
+        float wx = x + 8, wy = y - 5 + dy;
+        tile_idx++;
+        /* 発光: 金の円を重ねてにじませる */
+        C2D_DrawCircleSolid(wx + w / 2.0f, wy + h / 2.0f, 0.5f, w * 0.95f,
+                            fx_col(0xF2, 0xD9, 0x8C, 0.16f * alpha));
+        C2D_DrawCircleSolid(wx + w / 2.0f, wy + h / 2.0f, 0.5f, w * 0.72f,
+                            fx_col(0xF2, 0xD9, 0x8C, 0.22f * alpha));
+        if (win_red) g_next_tile_red = 1;
+        if (alpha < 1.0f)
+            draw_tile_tex(wx, wy, w, win_tile, g->suit, 1, 0.0f,
+                          C2D_Color32(0x0A, 0x12, 0x10, 0xFF), 1.0f - alpha);
+        else
+            draw_tile_tex(wx, wy, w, win_tile, g->suit, 1, 0.0f,
+                          C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.32f);
+        draw_text_center(wx + w / 2.0f, y + h + 2, 0.38f,
+                         fx_col(0xF2, 0xD9, 0x8C, alpha), "和了牌");
+        x = wx + w + 1;
+    }
+    for (i = 0; i < g->meld_count[player]; i++) {
+        x += 9;
+        x += draw_result_meld(x, y, w, &g->melds[player][i], g->suit,
+                              g->red_meld_count[player][i], &tile_idx);
+    }
+}
+
+/* ドラ表示・裏ドラ表示の行 */
+static void draw_result_dora(float x, float y, int show_ura)
+{
+    MjGame *g = &g_game;
+    int i;
+    float cx = x;
+    if (g->dora_display <= 0) {
+        draw_text(cx, y + 2, 0.45f, COL_DIM_TEXT, "ドラなし");
+        return;
+    }
+    draw_text(cx, y + 2, 0.45f, COL_DIM_TEXT, "ドラ表示");
+    cx += 62;
+    for (i = 0; i < g->dora_indicator_count; i++) {
+        draw_tile_tex(cx, y, 15, g->dora_indicators[i], g->suit, 1, 0.0f,
+                      COL_WHITE, 0.0f);
+        cx += 17;
+    }
+    if (show_ura) {
+        cx += 8;
+        draw_text(cx, y + 2, 0.45f, COL_DIM_TEXT, "裏ドラ表示");
+        cx += 78;
+        for (i = 0; i < g->dora_indicator_count; i++) {
+            draw_tile_tex(cx, y, 15, g->ura_indicators[i], g->suit, 1,
+                          0.0f, COL_WHITE, 0.0f);
+            cx += 17;
+        }
+    }
+}
+
+/* 役満の倍数ラベル (ダブル役満など) */
+static void yakuman_label(char *buf, size_t size, int count)
+{
+    const char *prefix = count >= 6 ? "六倍"
+                       : count == 5 ? "五倍"
+                       : count == 4 ? "四倍"
+                       : count == 3 ? "トリプル"
+                       : count == 2 ? "ダブル" : "";
+    if (count >= 7)
+        snprintf(buf, size, "%d倍役満", count);
+    else
+        snprintf(buf, size, "%s役満", prefix);
+}
+
+/* 満貫・跳満などのラベル */
+static const char *limit_label(const MjEvalResult *r, char *buf, size_t size)
+{
+    if (r->aotenjou)
+        return r->is_yakuman ? "役満＋一般役" : "青天井";
+    if (r->is_yakuman) {
+        yakuman_label(buf, size, r->yakuman_count);
+        return buf;
+    }
+    if (r->han >= 11) return "三倍満";
+    if (r->han >= 8)  return "倍満";
+    if (r->han >= 6)  return "跳満";
+    if (r->han >= 5 || (r->han == 4 && r->fu >= 40) ||
+        (r->han == 3 && r->fu >= 70))
+        return "満貫";
+    return "";
+}
+
+/* 役一覧プレート (上画面下部) */
+static void draw_result_yaku_plate(void)
+{
+    MjGame *g = &g_game;
+    MjEvalResult *r = &g->win_result;
+    ResultRow rows[24];
+    int n = build_result_rows(rows, 24);
+    int cols = n <= 4 ? 1 : 2;
+    int rows_per_col = (n + cols - 1) / cols;
+    float pitch = rows_per_col > 0 ? 68.0f / rows_per_col : 20.0f;
+    float scale = rows_per_col <= 4 ? 0.58f
+                : rows_per_col <= 6 ? 0.50f : 0.44f;
+    int i;
+    char buf[64], label_buf[32];
+    float total_alpha;
+
+    if (pitch > 20.0f) pitch = 20.0f;
+    draw_plate(16, 124, 368, 104, r->is_yakuman ? 1 : 0);
+    for (i = 0; i < n; i++) {
+        int col = cols == 1 ? 0 : i / rows_per_col;
+        int row = cols == 1 ? i : i % rows_per_col;
+        float x = 34 + col * 184;
+        float y = 132 + (68.0f - rows_per_col * pitch) / 2.0f
+                + row * pitch;
+        float han_right = cols == 1 ? 366.0f : x + 168.0f;
+        float alpha = fx_progress(fx_yaku_start() + i * fx_yaku_interval(),
+                                  12);
+        float dx = (1.0f - alpha) * -18.0f;
+        float s = scale + (rows[i].yakuman && cols == 1 ? 0.10f : 0.0f);
+        u32 name_col = rows[i].yakuman
+            ? fx_col(0xF6, 0xE3, 0xA1, alpha)
+            : fx_col(0xE8, 0xF0, 0xEA, alpha);
+        /* 長い役名 (ドラ内訳など) は翻数と重ならないよう縮める */
+        draw_text_fit(x + dx, y, han_right - x - 64.0f, s, name_col,
+                      rows[i].name);
+        draw_text_right(han_right + dx, y, s,
+                        fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
+    }
+    /* 合計行 */
+    total_alpha = fx_progress(fx_yaku_start() + n * fx_yaku_interval(), 12);
+    C2D_DrawRectSolid(32, 202, 0.5f, 336, 1,
+                      fx_col(0xC9, 0xA8, 0x4C, 0.6f * total_alpha));
+    if (r->is_yakuman && !r->aotenjou)
+        yakuman_label(buf, sizeof(buf), r->yakuman_count);
+    else
+        snprintf(buf, sizeof(buf), "合計 %d翻 %d符", r->han, r->fu);
+    draw_text(34, 206, 0.55f, fx_col(0x7F, 0xE3, 0xD0, total_alpha),
+              "%s", buf);
+    draw_text_right(366, 206, 0.55f,
+                    fx_col(0x7F, 0xE3, 0xD0, total_alpha),
+                    limit_label(r, label_buf, sizeof(label_buf)));
+}
+
+/* スタンプ演出 (ロン/ツモ/流局の拡大表示) */
+static void draw_result_stamp(const char *main_text, const char *sub_text,
+                              int red)
+{
+    float p, scale, alpha;
+    if (g_fx_frame >= 42) return;
+    p = fx_progress(0, 30);
+    scale = 2.6f - 1.1f * p;
+    alpha = fx_clamp01(g_fx_frame / 6.0f) *
+            (g_fx_frame > 34 ? fx_clamp01((42 - g_fx_frame) / 8.0f) : 1.0f);
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240,
+                      fx_col(0x00, 0x00, 0x00, 0.55f * alpha));
+    draw_text_center(200, 84, scale,
+                     red ? fx_col(0xFF, 0xB3, 0xA1, alpha)
+                         : fx_col(0xF6, 0xE3, 0xA1, alpha),
+                     "%s", main_text);
+    draw_text_center(200, 84 + scale * 34.0f, 0.55f,
+                     fx_col(0xCF, 0xE3, 0xD8, alpha), "%s", sub_text);
+}
+
 static void draw_result_top(void)
 {
     MjGame *g = &g_game;
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    if (g->winner < 0) {
-        draw_text_center(200, 30, 1.1f, COL_WHITE, "流局");
-        draw_text_center(200, 90, 0.6f, COL_WHITE,
-                         "あなた: %s / CPU: %s",
-                         g->tenpai[0] ? "テンパイ" : "ノーテン",
-                         g->tenpai[1] ? "テンパイ" : "ノーテン");
-        if (g->nagashi[0] || g->nagashi[1]) {
-            draw_text_center(200, 118, 0.7f, COL_ACCENT, "流し満貫%s",
-                             g->nagashi[0] && g->nagashi[1] ? " (両者)"
-                             : g->nagashi[0] ? " (あなた)" : " (CPU)");
-            draw_text_center(200, 146, 0.55f, COL_WHITE,
-                             "供託 %d 本は次局へ持ち越し", g->kyoutaku);
-        } else {
-            draw_text_center(200, 130, 0.55f, COL_WHITE,
-                             "供託 %d 本は次局へ持ち越し", g->kyoutaku);
-        }
-    } else {
+    draw_result_bg(400);
+
+    if (g->winner >= 0) {
         MjEvalResult *r = &g->win_result;
-        unsigned bit;
-        float y = 86;
-        int col = 0;
-        draw_text_center(200, 16, 1.0f, COL_ACCENT,
-                         g->winner == 0 ? "あなたの和了！" : "CPU の和了");
-        draw_text_center(200, 56, 0.6f, COL_WHITE, "%s・%s %d%s",
-                         g->winner == g->dealer ? "親" : "子",
-                         g->win_by_tsumo ? "ツモ" : "ロン",
-                         g->win_tile + 1, suit_kanji(g->suit));
-        /* 役一覧 (3つずつ改行) */
-        {
-            char line[128] = "";
-            for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1) {
-                const char *nm;
-                if (!(r->yaku_mask & bit)) continue;
-                nm = yaku_name(bit);
-                if (col == 3) {
-                    draw_text_center(200, y, 0.6f, COL_WHITE, "%s", line);
-                    y += 26;
-                    line[0] = '\0';
-                    col = 0;
-                }
-                if (line[0]) strncat(line, " ", sizeof(line) - strlen(line) - 1);
-                strncat(line, nm, sizeof(line) - strlen(line) - 1);
-                col++;
-            }
-            if (line[0]) {
-                draw_text_center(200, y, 0.6f, COL_WHITE, "%s", line);
-                y += 26;
-            }
+        int winner = g->winner;
+        char pill[32], sub[64];
+        if (r->is_yakuman) {
+            float pulse = 0.20f + 0.10f * sinf(g_fx_frame * 0.08f);
+            draw_rays(200, 112, pulse, g_fx_frame * 0.0022f);
         }
-        {
-            char bonus[64] = "";
-            const char *prefix = r->yakuman_count >= 6 ? "六倍"
-                               : r->yakuman_count == 5 ? "五倍"
-                               : r->yakuman_count == 4 ? "四倍"
-                               : r->yakuman_count == 3 ? "トリプル"
-                               : r->yakuman_count == 2 ? "ダブル" : "";
-            if (r->dora_count > 0)
-                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
-                         "ドラ%d ", r->dora_count);
-            if (r->uradora_count > 0)
-                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
-                         "裏ドラ%d ", r->uradora_count);
-            if (r->aka_count > 0)
-                snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
-                         "赤ドラ%d ", r->aka_count);
-            if (r->aotenjou) {
-                /* 青天井: 役満でも翻・符と実点数を出す */
-                draw_text_center(200, y + 4, 0.62f, COL_ACCENT,
-                                 "青天井 %s%s %d翻 %d符",
-                                 prefix, r->is_yakuman ? "役満" : "",
-                                 r->han, r->fu);
-                draw_text_center(200, y + 30, 0.72f, COL_ACCENT, "%s点%s",
-                                 fmt_points(g->win_points),
-                                 bonus[0] ? " " : "");
-                if (bonus[0])
-                    draw_text_center(200, y + 56, 0.5f, COL_WHITE,
-                                     "(%s)", bonus);
-            } else if (r->is_yakuman) {
-                draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%s役満 %s点",
-                                 prefix, fmt_points(g->win_points));
-            } else if (bonus[0]) {
-                draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
-                                 "%d翻 %d符 %s点 (%s)",
-                                 r->han, r->fu, fmt_points(g->win_points),
-                                 bonus);
-            } else
-                draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
-                                 "%d翻 %d符 %s点",
-                                 r->han, r->fu, fmt_points(g->win_points));
+        /* 見出し */
+        draw_text(18, 8, 1.15f,
+                  winner == 0 ? C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF)
+                              : C2D_Color32(0xFF, 0xB3, 0xA1, 0xFF),
+                  "和了");
+        draw_text(92, 22, 0.58f, C2D_Color32(0xCF, 0xE3, 0xD8, 0xFF),
+                  "%s・%s", winner == 0 ? "あなた" : "CPU",
+                  winner == g->dealer ? "親" : "子");
+        if (r->aotenjou) {
+            /* 青天井スタンプ */
+            C2D_DrawRectSolid(196, 12, 0.5f, 64, 24,
+                              C2D_Color32(0x3C, 0x10, 0x0A, 0x99));
+            C2D_DrawRectSolid(196, 12, 0.5f, 64, 2,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(196, 34, 0.5f, 64, 2,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(196, 12, 0.5f, 2, 24,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(258, 12, 0.5f, 2, 24,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            draw_text_center(228, 16, 0.5f,
+                             C2D_Color32(0xFF, 0x8F, 0x76, 0xFF), "青天井");
         }
-        if (g->kyoutaku_gained > 0)
-            draw_text_center(200, y + 36, 0.55f, COL_WHITE,
-                             "供託 +%d点", g->kyoutaku_gained);
+        snprintf(pill, sizeof(pill), "%s %d%s",
+                 g->win_by_tsumo ? "ツモ" : "ロン", g->win_tile + 1,
+                 suit_kanji(g->suit));
+        draw_plate(296, 10, 88, 26, 0);
+        draw_text_center(340, 15, 0.52f, COL_PLATE_TEAL, "%s", pill);
+
+        draw_result_dora(16, 48, g->riichi[winner]);
+        draw_result_hand(winner, 200, 76, 368, 23, g->win_tile);
+        draw_result_yaku_plate();
+
+        /* 役満フラッシュ (スタンプが決まる頃) */
+        if (r->is_yakuman && g_fx_frame >= 26 && g_fx_frame < 44) {
+            float a = fx_clamp01(1.0f - (g_fx_frame - 26) / 18.0f);
+            C2D_DrawRectSolid(0, 0, 0.5f, 400, 240,
+                              fx_col(0xFF, 0xF6, 0xD8, 0.45f * a));
+        }
+        snprintf(sub, sizeof(sub), "%s・%s %d%s",
+                 winner == g->dealer ? "親" : "子",
+                 g->win_by_tsumo ? "ツモ" : "ロン", g->win_tile + 1,
+                 suit_kanji(g->suit));
+        draw_result_stamp(g->win_by_tsumo ? "ツモ" : "ロン", sub,
+                          winner != 0);
+        return;
     }
-    draw_text_center(200, 208, 0.55f, COL_WHITE, "あなた: %s / CPU: %s",
-                     fmt_points(g->scores[0]), fmt_points(g->scores[1]));
+
+    /* ---- 流局 ---- */
+    {
+        int show[2], nshow = 0, p, i;
+        ResultRow rows[6];
+        int nrows = 0;
+        draw_text(18, 8, 1.15f, C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
+                  "流局");
+        draw_text(92, 22, 0.58f, C2D_Color32(0xCF, 0xE3, 0xD8, 0xFF),
+                  "山が尽きました");
+        draw_plate(296, 10, 88, 26, 0);
+        draw_text_center(340, 15, 0.52f, COL_PLATE_TEAL, "供託 %d本",
+                         g->kyoutaku_before);
+        /* 聴牌/ノーテン表示 */
+        for (p = 0; p < 2; p++) {
+            draw_text_center(p == 0 ? 130 : 270, 46, 0.58f,
+                             g->tenpai[p]
+                                 ? C2D_Color32(0x7F, 0xE3, 0xD0, 0xFF)
+                                 : C2D_Color32(0x8A, 0x97, 0xA3, 0xFF),
+                             "%s %s", p == 0 ? "あなた" : "CPU",
+                             g->tenpai[p] ? "聴牌" : "ノーテン");
+            if (g->tenpai[p]) show[nshow++] = p;
+        }
+        if (nshow == 0) show[nshow++] = 0;  /* 両者ノーテンは自分の手だけ */
+
+        for (i = 0; i < nshow; i++) {
+            float block_y = nshow == 1 ? 74.0f : 68.0f + i * 52.0f;
+            int player = show[i];
+            draw_text(18, block_y, 0.48f, COL_DIM_TEXT, "%sの手牌",
+                      player == 0 ? "あなた" : "CPU");
+            draw_result_hand(player, 234, block_y + 2, 316,
+                             nshow == 1 ? 21 : 16, -1);
+            if (g->tenpai[player]) {
+                int waits[MJ_RANKS];
+                int visible[MJ_RANKS];
+                float wx;
+                int r2, q;
+                memset(visible, 0, sizeof(visible));
+                for (q = 0; q < 2; q++) {
+                    int d, m;
+                    for (d = 0; d < g->discard_count[q]; d++)
+                        visible[g->discards[q][d]]++;
+                    for (m = 0; m < g->meld_count[q]; m++) {
+                        const MjMeld *meld = &g->melds[q][m];
+                        if (meld->kind == MJ_MELD_CHI) {
+                            visible[meld->rank]++;
+                            visible[meld->rank + 1]++;
+                            visible[meld->rank + 2]++;
+                        } else {
+                            visible[meld->rank] +=
+                                meld->kind == MJ_MELD_PON ? 3 : 4;
+                        }
+                    }
+                }
+                for (r2 = 0; r2 < MJ_RANKS; r2++)
+                    visible[r2] += g->hands[player][r2];
+                for (r2 = 0; r2 < g->dora_indicator_count; r2++)
+                    visible[g->dora_indicators[r2]]++;
+                mj_waits(g->hands[player], g->meld_count[player], waits);
+                draw_text(18, block_y + 30, 0.48f, COL_DIM_TEXT, "待ち");
+                wx = 62;
+                for (r2 = 0; r2 < MJ_RANKS; r2++) {
+                    int remain;
+                    if (!waits[r2]) continue;
+                    remain = 4 - visible[r2];
+                    draw_tile_tex(wx, block_y + 28, 14, r2, g->suit, 1,
+                                  0.0f, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
+                                  remain <= 0 ? 0.65f : 0.0f);
+                    wx += 16;
+                }
+            }
+        }
+
+        /* 罰符・流し満貫・持ち越しプレート */
+        if (g->nagashi[0] || g->nagashi[1]) {
+            for (p = 0; p < 2; p++) {
+                if (!g->nagashi[p]) continue;
+                snprintf(rows[nrows].name, sizeof(rows[nrows].name),
+                         "流し満貫 (%s)", p == 0 ? "あなた" : "CPU");
+                snprintf(rows[nrows].han, sizeof(rows[nrows].han),
+                         "%s点", fmt_points(mj_points_from_ll(
+                                     g->nagashi_points[p])));
+                rows[nrows].yakuman = 0;
+                nrows++;
+            }
+        } else if (g->noten_penalty > 0) {
+            snprintf(rows[nrows].name, sizeof(rows[nrows].name),
+                     "ノーテン罰符");
+            snprintf(rows[nrows].han, sizeof(rows[nrows].han), "%s点",
+                     fmt_points(mj_points_from_ll(g->noten_penalty)));
+            rows[nrows].yakuman = 0;
+            nrows++;
+        } else {
+            snprintf(rows[nrows].name, sizeof(rows[nrows].name), "%s",
+                     g->tenpai[0] && g->tenpai[1] ? "両者聴牌"
+                                                  : "両者ノーテン");
+            snprintf(rows[nrows].han, sizeof(rows[nrows].han), "罰符なし");
+            rows[nrows].yakuman = 0;
+            nrows++;
+        }
+        draw_plate(16, 176, 368, 56, 0);
+        for (i = 0; i < nrows; i++) {
+            float alpha = fx_progress(48 + i * 15, 12);
+            float dx = (1.0f - alpha) * -18.0f;
+            draw_text(34 + dx, 182 + i * 18, 0.55f,
+                      fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", rows[i].name);
+            draw_text_right(366 + dx, 182 + i * 18, 0.55f,
+                            fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
+        }
+        {
+            float alpha = fx_progress(48 + nrows * 15, 12);
+            draw_text(34, 206, 0.52f, fx_col(0x7F, 0xE3, 0xD0, alpha),
+                      "供託 %d本は次局へ持ち越し", g->kyoutaku_before);
+            draw_text_right(366, 206, 0.52f,
+                            fx_col(0x7F, 0xE3, 0xD0, alpha),
+                            "次局は本場+1");
+        }
+        draw_result_stamp("流局", "山が尽きました", 0);
+    }
+}
+
+/* MjPoints を double へ (カウントアップの近似表示用) */
+static double points_to_double(MjPoints v)
+{
+    return (double)v.hi * 18446744073709551616.0 + (double)v.lo;
+}
+
+/* カウントアップ中の点数文字列 (最後は正確な表記) */
+static void countup_points_str(char *buf, size_t size)
+{
+    MjGame *g = &g_game;
+    float p = fx_progress(fx_count_start(), FX_COUNT_DUR);
+    double target, val;
+    if (p >= 1.0f) {
+        snprintf(buf, size, "%s点", fmt_points(g->win_points));
+        return;
+    }
+    target = points_to_double(g->win_points);
+    if (target <= 0) {
+        snprintf(buf, size, "0点");
+        return;
+    }
+    /* 青天井 (と大きな点数) は対数スケールで数える */
+    if (g->win_result.aotenjou || target > 1000000.0)
+        val = exp(log(target) * p);
+    else
+        val = target * p;
+    val = floor(val / 100.0) * 100.0;
+    if (val < 1.0e16) {
+        snprintf(buf, size, "%s点",
+                 fmt_points(mj_points_from_ll((long long)val)));
+    } else {
+        int exp10 = (int)floor(log10(val));
+        double mant = val / pow(10.0, (double)exp10);
+        if (mant >= 9.995) { mant /= 10.0; exp10++; }
+        snprintf(buf, size, "%.2f×10^%d点", mant, exp10);
+    }
+}
+
+/* 点数移動の1行 (名前・バー・精算前->精算後・増減) */
+static void draw_score_move_row(int player, float y, float alpha,
+                                int stacked)
+{
+    MjGame *g = &g_game;
+    char before[96], after[96], delta[112], move[224];
+    const char *name = player == 0 ? "あなた" : "CPU";
+    int positive = mj_points_cmp(g->score_delta[player],
+                                 mj_points_from_ll(0)) >= 0;
+    u32 delta_col = positive ? fx_col(0x7F, 0xE3, 0xD0, alpha)
+                             : fx_col(0xFF, 0x9D, 0x8A, alpha);
+    snprintf(before, sizeof(before), "%s",
+             fmt_points(g->scores_before[player]));
+    snprintf(after, sizeof(after), "%s", fmt_points(g->scores[player]));
+    snprintf(delta, sizeof(delta), "%s%s", positive ? "+" : "",
+             fmt_points(g->score_delta[player]));
+    snprintf(move, sizeof(move), "%s → %s", before, after);
+
+    if (stacked) {
+        /* 青天井など長い表記は2段に分ける (バーは出さない) */
+        draw_text(20, y, 0.52f, fx_col(0xCF, 0xE3, 0xD8, alpha),
+                  "%s", name);
+        draw_text_right(304, y, 0.52f, delta_col, delta);
+        draw_text_right(304, y + 18, 0.46f,
+                        fx_col(0xB8, 0xC8, 0xC0, alpha), move);
+        return;
+    }
+    draw_text(20, y, 0.52f, fx_col(0xCF, 0xE3, 0xD8, alpha), "%s", name);
+    /* バー: 精算後の持ち点の分け前 */
+    {
+        double a0 = points_to_double(g->scores[0]);
+        double a1 = points_to_double(g->scores[1]);
+        double denom = (a0 > 0 ? a0 : 0) + (a1 > 0 ? a1 : 0);
+        double mine = player == 0 ? a0 : a1;
+        float frac = denom > 0 && mine > 0 ? (float)(mine / denom) : 0.0f;
+        C2D_DrawRectSolid(64, y + 4, 0.5f, 48, 9,
+                          fx_col(0x1A, 0x22, 0x2D, alpha));
+        if (frac > 0)
+            C2D_DrawRectSolid(64, y + 4, 0.5f, 48 * frac, 9,
+                              player == 0
+                                  ? fx_col(0x2E, 0xB8, 0xA6, alpha)
+                                  : fx_col(0xE0, 0x9A, 0x5A, alpha));
+    }
+    draw_text(118, y, 0.44f, fx_col(0xE8, 0xF0, 0xEA, alpha), "%s", move);
+    draw_text_right(304, y, 0.48f, delta_col, delta);
 }
 
 static void draw_result_bottom(void)
 {
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    draw_button(30, 90, 120, 44, "再戦 (A)", 1, COL_BTN);
-    draw_button(170, 90, 120, 44, "人数選択 (B)", 1, COL_BTN);
-    draw_text_center(160, 160, 0.5f, COL_WHITE, "再戦は点数持ち越し・親交代あり");
+    MjGame *g = &g_game;
+    float move_alpha = fx_progress(fx_count_start() + 28, 18);
+    float btn_alpha = fx_progress(fx_count_start() + 40, 16);
+    char buf[160];
+    int stacked = 0, p;
+
+    draw_result_bg(320);
+    if (g->winner >= 0 && g->win_result.is_yakuman)
+        draw_rays(160, 44, 0.16f, g_fx_frame * 0.0022f);
+
+    if (g->winner >= 0) {
+        countup_points_str(buf, sizeof(buf));
+        draw_text_center_fit(160, 16, 292, 1.05f,
+                             C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF), buf);
+        if (g->win_result.is_yakuman && g->win_result.yakuman_count >= 2) {
+            float alpha = fx_progress(fx_count_start(), 16);
+            char label[32];
+            yakuman_label(label, sizeof(label),
+                          g->win_result.yakuman_count);
+            draw_text_center(160, 54, 0.62f,
+                             fx_col(0xFF, 0x8F, 0x76, alpha), "%s", label);
+        }
+    } else {
+        draw_text_center(160, 16, 1.05f,
+                         C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF), "流局");
+    }
+
+    /* 点数移動 (長い表記なら2段組み) */
+    for (p = 0; p < 2; p++) {
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), "%s", fmt_points(g->scores[p]));
+        if (strlen(tmp) > 13) stacked = 1;
+        snprintf(tmp, sizeof(tmp), "%s",
+                 fmt_points(g->scores_before[p]));
+        if (strlen(tmp) > 13) stacked = 1;
+    }
+    draw_score_move_row(0, stacked ? 76 : 82, move_alpha, stacked);
+    draw_score_move_row(1, stacked ? 112 : 112, move_alpha, stacked);
+
+    /* 供託・本場などの内訳 */
+    if (g->winner >= 0) {
+        if (g->honba_at_result > 0 && g->kyoutaku_before > 0)
+            snprintf(buf, sizeof(buf), "本場 +%s点 / 供託 %d本 +%s点",
+                     fmt_points(mj_points_from_ll(g->honba_points)),
+                     g->kyoutaku_before,
+                     fmt_points(mj_points_from_ll(g->kyoutaku_gained)));
+        else if (g->honba_at_result > 0)
+            snprintf(buf, sizeof(buf), "%d本場 +%s点 / 供託 0本",
+                     g->honba_at_result,
+                     fmt_points(mj_points_from_ll(g->honba_points)));
+        else if (g->kyoutaku_before > 0)
+            snprintf(buf, sizeof(buf), "供託 %d本 +%s点 / 本場 0",
+                     g->kyoutaku_before,
+                     fmt_points(mj_points_from_ll(g->kyoutaku_gained)));
+        else
+            snprintf(buf, sizeof(buf), "供託 0本 / 本場 0");
+        draw_text_center_fit(160, 146, 292, 0.48f,
+                             fx_col(0x9D, 0xB8, 0xAB, move_alpha), buf);
+        if (g->win_result.aotenjou)
+            draw_text_center_fit(
+                160, 164, 292, 0.42f, fx_col(0x9D, 0xB8, 0xAB, move_alpha),
+                g->win_result.is_yakuman
+                    ? "青天井: 役満13翻＋一般役＋ドラを複合加算"
+                    : "青天井: 満貫打ち切りなし");
+    } else {
+        if (g->nagashi[0] || g->nagashi[1])
+            snprintf(buf, sizeof(buf), "流し満貫 / 供託 %d本持ち越し",
+                     g->kyoutaku_before);
+        else if (g->noten_penalty > 0)
+            snprintf(buf, sizeof(buf), "聴牌料 / 供託 %d本持ち越し",
+                     g->kyoutaku_before);
+        else
+            snprintf(buf, sizeof(buf), "供託 %d本持ち越し",
+                     g->kyoutaku_before);
+        draw_text_center_fit(160, 146, 292, 0.48f,
+                             fx_col(0x9D, 0xB8, 0xAB, move_alpha), buf);
+        snprintf(buf, sizeof(buf), "次局は%d本場", g->honba);
+        draw_text_center(160, 164, 0.42f,
+                         fx_col(0x9D, 0xB8, 0xAB, move_alpha), "%s", buf);
+    }
+
+    /* 次局へ / 終了ボタン */
+    {
+        float dy = (1.0f - btn_alpha) * 10.0f;
+        draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
+                   RESULT_BTN_H, 1);
+        draw_text_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
+                         RESULT_BTN_Y + 9 + dy, 0.62f,
+                         fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "次局へ (A)");
+        draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
+                   RESULT_BTN_H, 0);
+        draw_text_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
+                         RESULT_BTN_Y + 9 + dy, 0.62f,
+                         fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "終了 (B)");
+        if (g_fx_frame < g_fx_total)
+            draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
+                             "ボタンでスキップ");
+    }
 }
 
 /* ---------- 描画: アップデート ---------- */
@@ -3683,11 +4438,22 @@ int main(int argc, char *argv[])
                 update_game(down, touch_down, tx, ty);
             }
         } else if (g_ui == UI_RESULT) {
-            if (down & KEY_A) rematch();
+            if (g_fx_frame < g_fx_total) {
+                /* 演出中: 任意ボタン/タッチでスキップ (その入力では
+                   次局へ進まない) */
+                if (down || touch_down) g_fx_frame = g_fx_total;
+                else g_fx_frame++;
+            } else if (down & KEY_A) rematch();
             else if (down & KEY_B) g_ui = UI_PLAYERS;
             else if (touch_down) {
-                if (tx >= 30 && tx < 150 && ty >= 90 && ty < 134) rematch();
-                else if (tx >= 170 && tx < 290 && ty >= 90 && ty < 134)
+                if (tx >= RESULT_BTN_X0 &&
+                    tx < RESULT_BTN_X0 + RESULT_BTN_W &&
+                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H)
+                    rematch();
+                else if (tx >= RESULT_BTN_X1 &&
+                         tx < RESULT_BTN_X1 + RESULT_BTN_W &&
+                         ty >= RESULT_BTN_Y &&
+                         ty < RESULT_BTN_Y + RESULT_BTN_H)
                     g_ui = UI_PLAYERS;
             }
         }

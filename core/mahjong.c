@@ -1015,3 +1015,62 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
     if (out_ukeire) *out_ukeire = best_ukeire;
     return 1;
 }
+
+/* ------------------------------------------------------------------ */
+/* 役ごとの翻数 (結果画面の役一覧用)                                   */
+/* ------------------------------------------------------------------ */
+
+int mj_yaku_is_yakuman(unsigned bit)
+{
+    switch (bit) {
+    case MJ_YAKU_SUUANKOU:
+    case MJ_YAKU_CHUUREN:
+    case MJ_YAKU_RYUU:
+    case MJ_YAKU_KAZOE:
+    case MJ_YAKU_TENHOU:
+    case MJ_YAKU_CHIIHOU:
+    case MJ_YAKU_SUUKANTSU:
+    case MJ_YAKU_SUUANKOU_TANKI:
+    case MJ_YAKU_JUNSEI_CHUUREN:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int mj_yaku_han(unsigned bit, int menzen)
+{
+    switch (bit) {
+    case MJ_YAKU_RIICHI:        return 1;
+    case MJ_YAKU_TSUMO:         return 1;
+    case MJ_YAKU_PINFU:         return 1;
+    case MJ_YAKU_TANYAO:        return 1;
+    case MJ_YAKU_IIPEIKOU:      return 1;
+    case MJ_YAKU_RYANPEIKOU:    return 3;
+    case MJ_YAKU_CHIITOI:       return 2;
+    case MJ_YAKU_TOITOI:        return 2;
+    case MJ_YAKU_SANANKOU:      return 2;
+    case MJ_YAKU_HONCHAN:       return menzen ? 2 : 1;
+    case MJ_YAKU_JUNCHAN:       return menzen ? 3 : 2;
+    case MJ_YAKU_CHINITSU:      return menzen ? 6 : 5;
+    case MJ_YAKU_RINSHAN:       return 1;
+    case MJ_YAKU_DOUBLE_RIICHI: return 2;
+    case MJ_YAKU_IPPATSU:       return 1;
+    case MJ_YAKU_CHANKAN:       return 1;
+    case MJ_YAKU_HAITEI:        return 1;
+    case MJ_YAKU_HOUTEI:        return 1;
+    case MJ_YAKU_IKKI:          return menzen ? 2 : 1;
+    case MJ_YAKU_SANKANTSU:     return 2;
+    case MJ_YAKU_HONROUTOU:     return 2;
+    case MJ_YAKU_SUUANKOU:
+    case MJ_YAKU_CHUUREN:
+    case MJ_YAKU_RYUU:
+    case MJ_YAKU_TENHOU:
+    case MJ_YAKU_CHIIHOU:
+    case MJ_YAKU_SUUKANTSU:     return 13;
+    case MJ_YAKU_SUUANKOU_TANKI:
+    case MJ_YAKU_JUNSEI_CHUUREN: return 26;
+    case MJ_YAKU_KAZOE:         return 0;   /* 単独の役ではない */
+    default:                    return 0;
+    }
+}

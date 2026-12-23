@@ -18,6 +18,10 @@
  * 役は雀魂ルールに揃える (一発・槍槓・海底・河底・一気通貫・
  * 三槓子・混老頭・流し満貫・天和・地和・ダブルリーチ含む)。
  * ローカル役と字牌/多色が要る役は未実装 (SPEC.md 参照)。
+ * v1.16: 本場 (300点/本場を相手が全額負担、親和了と流局で+1、
+ * 子和了で0に戻る) と流局のノーテン罰符 (片方だけ聴牌なら3000点、
+ * 流し満貫成立時は罰符なし) を精算し、結果画面用に精算前後の
+ * 持ち点と増減を保持する。
  */
 #ifndef MJ_GAME_H
 #define MJ_GAME_H
@@ -125,6 +129,7 @@ typedef struct {
     int red_discard[MJG_PLAYERS][MJG_MAX_DISCARDS]; /* 河の各牌が赤5なら 1 */
     int red_added_kan;              /* 加槓した牌が赤5なら 1 (槍槓ロン用) */
     int kyoutaku;
+    int honba;                  /* この局の本場数 (精算後は次局の本場数) */
     MjgPhase phase;
     int ron_candidate;          /* 互換名。鳴き判断中の人 (= call_candidate) */
     int call_candidate;
@@ -146,6 +151,13 @@ typedef struct {
     MjEvalResult win_result;
     MjPoints win_points;
     int kyoutaku_gained;
+    int honba_at_result;        /* 精算した局の本場数 */
+    int honba_points;           /* 本場ぶんの加算 (300 x 本場、二人打ちは全額) */
+    int kyoutaku_before;        /* 精算前の供託本数 */
+    int noten_penalty;          /* 流局のノーテン罰符 (片方だけ聴牌で3000) */
+    int nagashi_points[MJG_PLAYERS]; /* 流し満貫で得た点数 (無ければ0) */
+    MjPoints scores_before[MJG_PLAYERS]; /* 精算直前の持ち点 */
+    MjPoints score_delta[MJG_PLAYERS];   /* 精算による増減 */
     int tenpai[MJG_PLAYERS];
 } MjGame;
 
