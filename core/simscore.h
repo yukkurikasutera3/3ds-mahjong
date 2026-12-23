@@ -113,6 +113,35 @@ typedef struct {
  */
 SimStatus sim_evaluate(const SimInput *in, SimResult *out);
 
+/*
+ * 手牌 (和了牌を含まない部分) へもう1枚入れられるか。
+ * 手牌の上限は 13 - 3*副露数。和了牌が未選択でも手牌へ14枚目は
+ * 入れられない (14枚目は和了牌として入れる)。UI の手牌配列
+ * (13枚分) をあふれさせないための境界判定で、UI とテストで共用する。
+ */
+int sim_can_add_to_hand(int hand_n, int meld_n, int has_win);
+
+/* UI の牌1枚 (tile 0..33、red は赤5なら1) */
+typedef struct { int tile; int red; } SimTile;
+
+/* 理牌: tile 昇順、同種では赤5を先に。n は13以下を想定 (範囲外は丸める) */
+void sim_sort_tiles(SimTile *tiles, int n);
+
+/*
+ * 牌パレットの行列 -> 牌。行0萬1筒2索3字、列0..9。
+ * 萬筒索は 1,2,3,4,5,赤5,6,7,8,9 (赤5は普通の5の右)、
+ * 字牌は東南西北白發中の7列だけ。描画とタッチ判定で共用する。
+ * 戻り値: 有効なセルなら1。
+ */
+int sim_palette_tile(int row, int col, int *tile, int *red);
+
+/*
+ * tiles.t3x スプライトシートのインデックス。
+ * 萬 m0..m9=0..9 / 筒 p0..p9=10..19 / 索 s0..s9=20..29
+ * (各色0=赤5、1..9=通常) / 裏=30 / 字牌 z1..z7=31..37。
+ */
+int sim_tile_sprite_index(int tile, int red, int face_up);
+
 /* ドラ表示牌 -> ドラ牌 */
 int sim_dora_from_indicator(int ind);
 

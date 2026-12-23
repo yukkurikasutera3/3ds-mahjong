@@ -38,6 +38,52 @@ int sim_dora_from_indicator(int ind)
     return 31 + (ind - 31 + 1) % 3;
 }
 
+int sim_can_add_to_hand(int hand_n, int meld_n, int has_win)
+{
+    if (hand_n < 0 || meld_n < 0 || meld_n > SIM_MAX_MELDS) return 0;
+    if (hand_n >= 13 - 3 * meld_n) return 0;
+    return hand_n + 3 * meld_n + (has_win ? 1 : 0) < 14;
+}
+
+void sim_sort_tiles(SimTile *tiles, int n)
+{
+    int i, j;
+    if (!tiles) return;
+    if (n > 13) n = 13;
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++)
+            if (tiles[j].tile < tiles[i].tile ||
+                (tiles[j].tile == tiles[i].tile &&
+                 tiles[j].red > tiles[i].red)) {
+                SimTile tmp = tiles[i];
+                tiles[i] = tiles[j];
+                tiles[j] = tmp;
+            }
+}
+
+int sim_palette_tile(int row, int col, int *tile, int *red)
+{
+    if (row < 0 || row > 3 || col < 0 || col > 9) return 0;
+    *red = 0;
+    if (row < 3) {
+        if (col < 5) *tile = row * 9 + col;
+        else if (col == 5) { *tile = row * 9 + 4; *red = 1; }
+        else *tile = row * 9 + col - 1;
+    } else {
+        if (col >= 7) return 0;
+        *tile = 27 + col;
+    }
+    return 1;
+}
+
+int sim_tile_sprite_index(int tile, int red, int face_up)
+{
+    if (!face_up) return 30;
+    if (tile >= 27) return 31 + (tile - 27);
+    if (red) return (tile / 9) * 10;
+    return (tile / 9) * 10 + (tile % 9) + 1;
+}
+
 const char *sim_tile_name(int tile)
 {
     static const char *names[SIM_TILE_TYPES] = {
@@ -193,18 +239,25 @@ static void cand_add_yakuman(Cand *c, const char *name, int mult)
 static void cand_add_situational(Cand *c)
 {
     const SimInput *in = g_in;
-    if (g_menzen && in->riichi == 2) cand_add(c, "ダブルリーチ", 2);
-    else if (g_menzen && in->riichi == 1) cand_add(c, "リーチ", 1);
-    if (g_menzen && in->riichi && in->ippatsu) cand_add(c, "一発", 1);
+    /* 天和/地和は配牌時点の和了で、リーチ・一発・海底・嶺上とは両立しない */
+    int first_draw = g_menzen && in->is_tsumo &&
+                     ((in->is_dealer && in->tenhou) ||
+                      (!in->is_dealer && in->chiihou));
+    if (!first_draw && g_menzen && in->riichi == 2)
+        cand_add(c, "ダブルリーチ", 2);
+    else if (!first_draw && g_menzen && in->riichi == 1)
+        cand_add(c, "リーチ", 1);
+    if (!first_draw && g_menzen && in->riichi && in->ippatsu)
+        cand_add(c, "一発", 1);
     if (g_menzen && in->is_tsumo) cand_add(c, "門前清自摸和", 1);
-    if (in->is_tsumo && in->haitei) cand_add(c, "海底摸月", 1);
+    if (!first_draw && in->is_tsumo && in->haitei && !in->rinshan)
+        cand_add(c, "海底摸月", 1);
     if (!in->is_tsumo && in->houtei) cand_add(c, "河底撈魚", 1);
-    if (in->is_tsumo && in->rinshan) cand_add(c, "嶺上開花", 1);
+    if (!first_draw && in->is_tsumo && in->rinshan)
+        cand_add(c, "嶺上開花", 1);
     if (!in->is_tsumo && in->chankan) cand_add(c, "槍槓", 1);
-    if (g_menzen && in->is_tsumo && in->is_dealer && in->tenhou)
-        cand_add_yakuman(c, "天和", 1);
-    if (g_menzen && in->is_tsumo && !in->is_dealer && in->chiihou)
-        cand_add_yakuman(c, "地和", 1);
+    if (first_draw && in->is_dealer) cand_add_yakuman(c, "天和", 1);
+    if (first_draw && !in->is_dealer) cand_add_yakuman(c, "地和", 1);
 }
 
 /* 色構成: 0=混色 1=混一色 2=清一色 3=字一色 */
@@ -655,6 +708,8 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
         in->ura_ind_count < 0 || in->ura_ind_count > SIM_MAX_DORA_IND ||
         in->round_wind < 0 || in->round_wind > 3 ||
         in->seat_wind < 0 || in->seat_wind > 3 ||
+        in->riichi < 0 || in->riichi > 2 ||
+        in->aka_count < 0 || in->aka_count > 3 ||
         in->honba < 0 || in->kyotaku < 0) {
         out->status = SIM_INVALID;
         return out->status;
@@ -708,6 +763,28 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
 
     for (i = 0; i < SIM_TILE_TYPES; i++)
         if (g_all[i] > 4) { out->status = SIM_INVALID; return out->status; }
+
+    /* ドラ表示・裏ドラ表示も物理牌: 手牌等と通算して同種4枚まで */
+    {
+        int ind_count[SIM_TILE_TYPES];
+        memset(ind_count, 0, sizeof(ind_count));
+        for (i = 0; i < in->dora_ind_count; i++) {
+            if (in->dora_ind[i] < 0 || in->dora_ind[i] >= SIM_TILE_TYPES) {
+                out->status = SIM_INVALID; return out->status;
+            }
+            ind_count[in->dora_ind[i]]++;
+        }
+        for (i = 0; i < in->ura_ind_count; i++) {
+            if (in->ura_ind[i] < 0 || in->ura_ind[i] >= SIM_TILE_TYPES) {
+                out->status = SIM_INVALID; return out->status;
+            }
+            ind_count[in->ura_ind[i]]++;
+        }
+        for (i = 0; i < SIM_TILE_TYPES; i++)
+            if (g_all[i] + ind_count[i] > 4) {
+                out->status = SIM_INVALID; return out->status;
+            }
+    }
 
     out->is_menzen = g_menzen;
     shape_n = concealed_n + 3 * in->meld_count + (in->win_tile >= 0 ? 1 : 0);

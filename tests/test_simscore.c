@@ -434,6 +434,149 @@ int main(void)
     set_win(&in, "8s");
     CHECK(sim_evaluate(&in, &r) == SIM_NOT_WIN);
 
+    /*
+     * 回帰 (2026-12-23 本人報告): 字牌14枚
+     * 「東東東南南南西西西北北北白白」を手牌へ全部入れようとすると
+     * 手牌が「赤5萬 1萬1萬…」に壊れた。真因は和了牌未選択のまま
+     * 手牌13枚へ14枚目を足せたこと (形の枚数だけ見ていた) で、
+     * UI の手牌配列13枚分をあふれて隣の状態を書き潰していた。
+     * 14枚目は和了牌として入れる形だけが正しい。
+     */
+    CHECK(sim_can_add_to_hand(12, 0, 0) == 1);
+    CHECK(sim_can_add_to_hand(13, 0, 0) == 0);  /* 14枚目は手牌不可 */
+    CHECK(sim_can_add_to_hand(13, 0, 1) == 0);
+    CHECK(sim_can_add_to_hand(9, 1, 0) == 1);
+    CHECK(sim_can_add_to_hand(10, 1, 0) == 0);  /* 副露1組なら手牌10まで */
+    CHECK(sim_can_add_to_hand(0, 4, 0) == 1);
+    CHECK(sim_can_add_to_hand(1, 4, 0) == 0);
+    /* 字牌手牌そのもの (手牌13枚+和了牌 白) は正しく評価できる */
+    in = base_input();
+    set_hand(&in, "1112223334445z");   /* 東東東南南南西西西北北北白 */
+    set_win(&in, "5z");                /* 白 */
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "大四喜") && has_yaku(&r, "字一色"));
+    CHECK(r.yakuman_count == 5);
+    CHECK(strcmp(sim_tile_name(27), "東") == 0);
+    CHECK(strcmp(sim_tile_name(31), "白") == 0);
+
+    /* 回帰2 (2026-12-23 本人報告): 11122233344455m も同じ14枚目問題。
+     * 手牌13枚 (1112223334445m) + 和了牌5m が正しい形で、
+     * 四暗刻単騎+清一色 (対々和は青天井で複合)。 */
+    in = base_input();
+    set_hand(&in, "1112223334445m");
+    set_win(&in, "5m");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "四暗刻単騎") && has_yaku(&r, "清一色"));
+    CHECK(r.yakuman_count == 2);
+    CHECK(total_eq(r.normal.total, 64000));   /* 子ダブル役満ロン */
+
+    /* --- 総点検: パレット対応 (描画とタッチ判定の共用表) --- */
+    {
+        int tile, red, row, col;
+        /* 萬筒索: 1-5,赤5,6-9 */
+        for (row = 0; row < 3; row++) {
+            static const int expect_tile[10] = {0,1,2,3,4,4,5,6,7,8};
+            for (col = 0; col < 10; col++) {
+                CHECK(sim_palette_tile(row, col, &tile, &red) == 1);
+                CHECK(tile == row * 9 + expect_tile[col]);
+                CHECK(red == (col == 5));
+            }
+        }
+        /* 字牌: 東南西北白發中 の7列だけ */
+        for (col = 0; col < 7; col++) {
+            CHECK(sim_palette_tile(3, col, &tile, &red) == 1);
+            CHECK(tile == 27 + col && red == 0);
+        }
+        CHECK(sim_palette_tile(3, 7, &tile, &red) == 0);
+        CHECK(sim_palette_tile(4, 0, &tile, &red) == 0);
+        CHECK(sim_palette_tile(0, 10, &tile, &red) == 0);
+    }
+
+    /* --- 総点検: スプライト番号 (tiles.t3x の並びと一致) --- */
+    {
+        int t;
+        for (t = 0; t < 27; t++)
+            CHECK(sim_tile_sprite_index(t, 0, 1) ==
+                  (t / 9) * 10 + (t % 9) + 1);
+        CHECK(sim_tile_sprite_index(4, 1, 1) == 0);    /* 赤5萬 m0 */
+        CHECK(sim_tile_sprite_index(13, 1, 1) == 10);  /* 赤5筒 p0 */
+        CHECK(sim_tile_sprite_index(22, 1, 1) == 20);  /* 赤5索 s0 */
+        CHECK(sim_tile_sprite_index(0, 0, 0) == 30);   /* 裏 */
+        for (t = 27; t < 34; t++)
+            CHECK(sim_tile_sprite_index(t, 0, 1) == 31 + (t - 27));
+    }
+
+    /* --- 総点検: 理牌 (字牌・赤5) --- */
+    {
+        SimTile hand[13] = {
+            {31,0},{27,0},{27,0},{30,0},{4,0},{4,1},{28,0},
+            {29,0},{27,0},{31,0},{8,0},{0,0},{33,0}
+        };
+        static const int expect[13] =
+            {0,4,4,8,27,27,27,28,29,30,31,31,33};
+        int i;
+        sim_sort_tiles(hand, 13);
+        for (i = 0; i < 13; i++) CHECK(hand[i].tile == expect[i]);
+        CHECK(hand[1].red == 1 && hand[2].red == 0);  /* 赤5が先 */
+    }
+
+    /* --- 総点検: 役・符・点数の代表例 --- */
+    /* 平和ツモ 20符 / 平和ロン 30符 */
+    in = base_input();
+    set_hand(&in, "234m345p678s23s55s");
+    set_win(&in, "4s");
+    in.is_tsumo = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "平和") && r.fu == 20 && r.han == 3);
+    CHECK(total_eq(r.normal.total, 2700));  /* 子20符3翻ツモ 700/1300 */
+    in.is_tsumo = 0;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(r.fu == 30 && r.han == 2);
+    CHECK(total_eq(r.normal.total, 2000));  /* 子30符2翻ロン */
+    /* 親ロン・本場・供託 */
+    in.is_dealer = 1; in.honba = 2; in.kyotaku = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(total_eq(r.normal.total, 2900 + 600 + 1000));
+    /* 七対子 */
+    in = base_input();
+    set_hand(&in, "1122m3344p5566s7z");
+    set_win(&in, "7z");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "七対子") && r.fu == 25 && r.han == 2);
+    /* 国士無双十三面待ち */
+    in = base_input();
+    set_hand(&in, "19m19p19s1234567z");
+    set_win(&in, "1z");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "国士無双十三面待ち") && r.yakuman_count == 2);
+    /* 混一色 (副露で食い下がり) + 役牌 */
+    in = base_input();
+    add_meld(&in, SIM_MELD_PON, "555z");
+    set_hand(&in, "234m345m678m9m");
+    set_win(&in, "9m");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "混一色") && has_yaku(&r, "役牌・白"));
+    CHECK(r.han == 3);
+    /* ドラ表示の循環: 北->東、中->白 */
+    CHECK(sim_dora_from_indicator(30) == 27);
+    CHECK(sim_dora_from_indicator(33) == 31);
+    CHECK(sim_dora_from_indicator(8) == 0);
+    /* 表示牌が手牌と通算5枚になる入力は不正 */
+    in = base_input();
+    set_hand(&in, "1111m234p345s67s");
+    set_win(&in, "8s");
+    add_dora(&in, "1m");
+    CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
+    /* 天和とリーチ・海底は両立しない */
+    in = base_input();
+    set_hand(&in, "234m345p678s234s5s");
+    set_win(&in, "5s");
+    in.is_dealer = 1; in.is_tsumo = 1; in.tenhou = 1;
+    in.riichi = 1; in.ippatsu = 1; in.haitei = 1;
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(has_yaku(&r, "天和") && !has_yaku(&r, "リーチ") &&
+          !has_yaku(&r, "海底摸月"));
+
     /* 同種5枚は不正 */
     in = base_input();
     set_hand(&in, "11111m234p345s67s");
