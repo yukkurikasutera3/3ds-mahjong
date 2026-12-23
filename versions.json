@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.18.1",
+      "version_code": 11801,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.1/mahjong-3ds.cia",
+      "cia_size": 2143168,
+      "cia_sha256": "4e31461bbdb1f4e4a46a7e96617ec20df782c0ecbd808765ffb323c2addc0591",
+      "blocked": false,
+      "reason": "",
+      "note": "点数シミュレーションの字牌手牌バグ修正"
+    },
+    {
       "version": "1.18.0",
       "version_code": 11800,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.0/mahjong-3ds.cia",
