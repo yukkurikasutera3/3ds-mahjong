@@ -1,6 +1,106 @@
 {
   "versions": [
     {
+      "version": "1.19.3",
+      "version_code": 11903,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.3/mahjong-3ds.cia",
+      "cia_size": 2372544,
+      "cia_sha256": "47b3e653ccc22c7131376b08e031cca4b906e25365a792c1ae7a035ff5409e9b",
+      "blocked": false,
+      "reason": "",
+      "note": "バナー追加（本人が作成したバナーをCIAへ組み込み）"
+    },
+    {
+      "version": "1.19.2",
+      "version_code": 11902,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.2/mahjong-3ds.cia",
+      "cia_size": 2175936,
+      "cia_sha256": "a8fe715f51a274da8acc7247a8b8995d5af88bdfac50f162fc1ed66f23c87333",
+      "blocked": false,
+      "reason": "",
+      "note": "スペック修正（シャンテンキャッシュ等で描画時の再計算を削減）"
+    },
+    {
+      "version": "1.19.1",
+      "version_code": 11901,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.1/mahjong-3ds.cia",
+      "cia_size": 2175936,
+      "cia_sha256": "75d33a9ab4a42267f4d62b6484934892e33a67a3eebe1dc25cf9dc1f07ef56e8",
+      "blocked": false,
+      "reason": "",
+      "note": "自作減点役8種を削除（ローカル役56種）"
+    },
+    {
+      "version": "1.19.0",
+      "version_code": 11900,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.0/mahjong-3ds.cia",
+      "cia_size": 2180032,
+      "cia_sha256": "f941072c0fb0076576b4c25d645709fc2df8c9214e0d51f50e39c80c0bbd1ad3",
+      "blocked": false,
+      "reason": "",
+      "note": "ローカル役64種（追加51種・減点8種含む）と絞り込み"
+    },
+    {
+      "version": "1.18.6",
+      "version_code": 11806,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.6/mahjong-3ds.cia",
+      "cia_size": 2163648,
+      "cia_sha256": "f1600527984ce82f4d6d93c1b3395cb38af9847c09bb76fb8b39128aad7f5bca",
+      "blocked": false,
+      "reason": "",
+      "note": "ローカル役14種と結果画面のはみ出し対策"
+    },
+    {
+      "version": "1.18.5",
+      "version_code": 11805,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.5/mahjong-3ds.cia",
+      "cia_size": 2151360,
+      "cia_sha256": "4e4179251be1ee162888081c353177ba2724794bdeebde35522750c0351d17db",
+      "blocked": false,
+      "reason": "",
+      "note": "14枚目選択・数え役満と役満縛りの修正"
+    },
+    {
+      "version": "1.18.4",
+      "version_code": 11804,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.4/mahjong-3ds.cia",
+      "cia_size": 2147264,
+      "cia_sha256": "3d8e1be46189bc7c3904d98da1fb8acfd3f9d1cb801ad4b043acfd8c487e48e5",
+      "blocked": false,
+      "reason": "",
+      "note": "レビュー指摘の修正（状況役・表示・入れ直し）"
+    },
+    {
+      "version": "1.18.3",
+      "version_code": 11803,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.3/mahjong-3ds.cia",
+      "cia_size": 2147264,
+      "cia_sha256": "33a1f90f0b0ff23bc5a48438961ab7abef96fb3ec02ad5f683c59f663c266a9f",
+      "blocked": false,
+      "reason": "",
+      "note": "境界漏れ硬化（範囲外入力対策）"
+    },
+    {
+      "version": "1.18.2",
+      "version_code": 11802,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.2/mahjong-3ds.cia",
+      "cia_size": 2143168,
+      "cia_sha256": "890803ede6a73a5d923bb2e6dc04fac34037c59fff1a8e4fe18f1e7d709e61b0",
+      "blocked": false,
+      "reason": "",
+      "note": "ルール設定の自動ページ送り廃止"
+    },
+    {
+      "version": "1.18.1",
+      "version_code": 11801,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.1/mahjong-3ds.cia",
+      "cia_size": 2143168,
+      "cia_sha256": "4e31461bbdb1f4e4a46a7e96617ec20df782c0ecbd808765ffb323c2addc0591",
+      "blocked": false,
+      "reason": "",
+      "note": "点数シミュレーションの字牌手牌バグ修正"
+    },
+    {
       "version": "1.18.0",
       "version_code": 11800,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.18.0/mahjong-3ds.cia",

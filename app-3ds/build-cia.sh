@@ -20,10 +20,12 @@ make
 
 cd cia
 # RSF の RomFs RootPath は ../romfs (この cia/ から見た相対) なので
-# makerom は cia/ から実行する。banner は付けない (bannertool 不在)。
+# makerom は cia/ から実行する。banner/banner.bnr があれば組み込む。
+BANNER_ARGS=""
+if [ -f ../../banner/banner.bnr ]; then BANNER_ARGS="-banner ../../banner/banner.bnr"; echo "Banner: ../../banner/banner.bnr"; else echo "Banner: none"; fi
 makerom -f cia -o ../mahjong-3ds.cia -elf ../mahjong-3ds.elf \
         -icon ../mahjong-3ds.smdh -rsf mahjong.rsf -target t -exefslogo \
-        -major "$MAJOR" -minor "$MINOR" -micro "$MICRO"
+        -major "$MAJOR" -minor "$MINOR" -micro "$MICRO" $BANNER_ARGS
 # makerom は -minor/-micro を反映しないため、生成後に版数を書き換える
 python3 patch_title_version.py ../mahjong-3ds.cia "$MAJOR" "$MINOR" "$MICRO"
 
