@@ -4363,7 +4363,8 @@ static void draw_game_bottom(void)
  * 点数カウントアップ (青天井は対数スケール) -> 点数移動/ボタン。
  * 役満は放射光 + フラッシュ + ダブル役満表示。任意ボタン/タッチで
  * スキップでき、全体で約2.5〜3.5秒に収める。
- * 通常時の役満は一般役を表示せず、青天井時は全部複合表示する。
+ * 通常時の真の役満は一般役を表示せず、青天井時は全部複合表示する。
+ * 数え役満は通常時も構成役を表示する (2026-12-24 本人指示)。
  */
 #define RESULT_BTN_Y 180
 #define RESULT_BTN_H 40
@@ -4428,12 +4429,14 @@ typedef struct {
 #define RESULT_MAX_ROWS 96
 
 /* 役一覧を作る。役満役を先に、一般役、最後にドラ類を1行にまとめる。
- * 通常時の役満は一般役とドラ類を出さない (青天井は全部出す)。 */
+ * 通常時の真の役満は一般役とドラ類を出さない (青天井は全部出す)。
+ * 数え役満は構成役が本体なので通常時も一般役・ドラ類を出す。 */
 static int build_result_rows(ResultRow *rows, int max_rows)
 {
     MjGame *g = &g_game;
     MjEvalResult *r = &g->win_result;
     int n = 0, pass, menzen;
+    int show_general = mj_result_show_general_yaku(r);
     unsigned bit;
     if (g->winner < 0) return 0;
     memset(rows, 0, sizeof(ResultRow) * (size_t)max_rows);
@@ -4444,7 +4447,7 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             if (!(r->yaku_mask & bit)) continue;
             if (pass == 0 && !is_yakuman) continue;
             if (pass == 1 && is_yakuman) continue;
-            if (r->is_yakuman && !r->aotenjou && !is_yakuman) continue;
+            if (!show_general && !is_yakuman) continue;
             if (n >= max_rows) return n;
             snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                      yaku_name(bit));
@@ -4470,7 +4473,7 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                 if (!(r->local_yaku_mask & lbit)) continue;
                 if (pass == 0 && !is_yakuman) continue;
                 if (pass == 1 && is_yakuman) continue;
-                if (r->is_yakuman && !r->aotenjou && !is_yakuman) continue;
+                if (!show_general && !is_yakuman) continue;
                 if (n >= max_rows) return n;
                 snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                          local_yaku_name(lbit));
@@ -4505,8 +4508,7 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                     if (sign_pass == 0 && cy->han < 0) continue;
                     if (sign_pass == 1 && cy->han >= 0) continue;
                     if (n >= max_rows) return n;
-                    invalid = r->is_yakuman && !r->aotenjou &&
-                              !is_yakuman;
+                    invalid = !show_general && !is_yakuman;
                     snprintf(rows[n].name, sizeof(rows[n].name),
                              "%s", cy->name);
                     rows[n].yakuman = is_yakuman;
@@ -4529,7 +4531,7 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             }
         }
     }
-    if (!(r->is_yakuman && !r->aotenjou) &&
+    if (show_general &&
         (r->dora_count > 0 || r->uradora_count > 0 || r->aka_count > 0) &&
         n < max_rows) {
         char *p = rows[n].name;
@@ -4889,6 +4891,7 @@ static const char *limit_label(const MjEvalResult *r, char *buf, size_t size)
         return (r->yaku_mask & MJ_YAKU_KAZOE) ? "数え役満"
              : r->is_yakuman ? "役満＋一般役" : "青天井";
     if (r->is_yakuman) {
+        if (r->yaku_mask & MJ_YAKU_KAZOE) return "数え役満";
         yakuman_label(buf, size, r->yakuman_count);
         return buf;
     }
@@ -4970,12 +4973,17 @@ static void draw_result_yaku_plate(void)
     total_alpha = fx_progress(fx_yaku_start() + n * fx_yaku_interval(), 12);
     C2D_DrawRectSolid(32, 204, 0.5f, 336, 1,
                       fx_col(0xC9, 0xA8, 0x4C, 0.6f * total_alpha));
-    if (r->is_yakuman && !r->aotenjou)
+    if (r->is_yakuman && !r->aotenjou &&
+        !(r->yaku_mask & MJ_YAKU_KAZOE))
         yakuman_label(buf, sizeof(buf), r->yakuman_count);
+    else if (r->is_yakuman && !r->aotenjou)
+        /* 数え役満: 構成役の合計は13翻以上 (han は13に丸めてある) */
+        snprintf(buf, sizeof(buf), "合計 13翻以上 %d符", r->fu);
     else
         snprintf(buf, sizeof(buf), "合計 %d翻 %d符", r->han, r->fu);
     /* 左の合計と右のラベルが重ならないよう両方 fit で描く */
-    if (r->is_yakuman && !r->aotenjou)
+    if (r->is_yakuman && !r->aotenjou &&
+        !(r->yaku_mask & MJ_YAKU_KAZOE))
         draw_head_fit(34, 208, 190, 0.55f,
                       fx_col(0x7F, 0xE3, 0xD0, total_alpha), buf);
     else

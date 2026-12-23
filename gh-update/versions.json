@@ -5,7 +5,7 @@
       "version_code": 12000,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.20.0/mahjong-3ds.cia",
       "cia_size": 2409408,
-      "cia_sha256": "99e395ec22d6de200be44faadfc399d11759550c42e8035f3075076fe04a1b98",
+      "cia_sha256": "b8afc2d4a6e8094657812d719f90f7b5f671eea188ce2b2c1d233e9858af358b",
       "blocked": false,
       "reason": "",
       "note": "自作ローカル役（条件ブロック型・-12〜12翻/役満・最大32件）＋updaterキャッシュバスター＋フリテン/副露表示修正"

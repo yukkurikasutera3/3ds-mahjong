@@ -1532,6 +1532,28 @@ int mj_yaku_is_yakuman(unsigned bit)
     }
 }
 
+int mj_result_show_general_yaku(const MjEvalResult *r)
+{
+    unsigned bit;
+    int i;
+    if (!r) return 0;
+    if (r->aotenjou) return 1;      /* 青天井は全部複合表示 */
+    if (!r->is_yakuman) return 1;   /* 通常和了は全部表示 */
+    if (!(r->yaku_mask & MJ_YAKU_KAZOE)) return 0;
+    /* 数え役満: 構成役を表示する。ただし真の役満役が混ざっていたら
+       そちらが本体なので通常役満として扱う (現行の評価では数え役満は
+       役満役がない時だけ立つが、念のため守る)。 */
+    for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1)
+        if (bit != MJ_YAKU_KAZOE && (r->yaku_mask & bit) &&
+            mj_yaku_is_yakuman(bit))
+            return 0;
+    for (i = 0; i < MJ_LOCAL_COUNT; i++)
+        if ((r->local_yaku_mask & (1ULL << i)) &&
+            mj_local_yaku_is_yakuman(1ULL << i))
+            return 0;
+    return 1;
+}
+
 int mj_yaku_han(unsigned bit, int menzen)
 {
     switch (bit) {

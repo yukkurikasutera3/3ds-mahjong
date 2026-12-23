@@ -541,6 +541,54 @@ int main(void)
               mj_yaku_is_yakuman(MJ_YAKU_KAZOE) &&
               mj_yaku_is_yakuman(MJ_YAKU_TENHOU));
 
+        /* 回帰 (2026-12-24 本人指示): 数え役満は通常計算でも結果画面に
+           構成役 (一般役・ドラ) を出す。真の役満は通常時に出さない。
+           青天井はどちらも全部出す。 */
+        {
+            MjHand hand; MjEvalContext ctx; MjEvalResult kr;
+            memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+            parse("12345678912333", hand.counts);
+            ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 2; ctx.is_tsumo = 0;
+            ctx.riichi = 1; ctx.dora_count = 8;
+            ctx.aotenjou = 0;
+            mj_evaluate(&hand, &ctx, &kr);
+            check("result rows: normal kazoe shows constituents",
+                  kr.is_yakuman && (kr.yaku_mask & MJ_YAKU_KAZOE) &&
+                  (kr.yaku_mask & MJ_YAKU_CHINITSU) &&
+                  (kr.yaku_mask & MJ_YAKU_RIICHI) &&
+                  kr.dora_count == 8 &&
+                  mj_result_show_general_yaku(&kr) == 1);
+            ctx.aotenjou = 1;
+            mj_evaluate(&hand, &ctx, &kr);
+            check("result rows: aotenjou kazoe shows constituents",
+                  kr.is_yakuman && (kr.yaku_mask & MJ_YAKU_KAZOE) &&
+                  mj_result_show_general_yaku(&kr) == 1);
+            /* 真の役満 (四暗刻単騎): 通常時は一般役を出さない */
+            memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+            parse("11122233344455", hand.counts);
+            ctx.suit = MJ_SUIT_MAN; ctx.win_tile = 4; ctx.is_tsumo = 1;
+            ctx.aotenjou = 0;
+            mj_evaluate(&hand, &ctx, &kr);
+            check("result rows: normal true yakuman hides general",
+                  kr.is_yakuman &&
+                  (kr.yaku_mask & MJ_YAKU_SUUANKOU_TANKI) &&
+                  mj_result_show_general_yaku(&kr) == 0);
+            ctx.aotenjou = 1;
+            mj_evaluate(&hand, &ctx, &kr);
+            check("result rows: aotenjou true yakuman shows general",
+                  kr.is_yakuman &&
+                  mj_result_show_general_yaku(&kr) == 1);
+            /* 数え役満ビットに真の役満役が混ざる異常系は真の役満扱い */
+            memset(&kr, 0, sizeof(kr));
+            kr.is_yakuman = 1;
+            kr.yaku_mask = MJ_YAKU_KAZOE | MJ_YAKU_SUUANKOU |
+                           MJ_YAKU_CHINITSU;
+            check("result rows: kazoe+true yakuman hides general",
+                  mj_result_show_general_yaku(&kr) == 0);
+            check("result rows: NULL hides general",
+                  mj_result_show_general_yaku(NULL) == 0);
+        }
+
         /* 青天井・四暗刻単騎ツモ+ドラ3: 役一覧の合計+ドラ = han */
         {
             MjHand hand; MjEvalContext ctx;

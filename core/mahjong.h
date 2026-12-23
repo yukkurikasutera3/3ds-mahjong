@@ -365,6 +365,12 @@ int mj_yaku_han(unsigned bit, int menzen);
  * 表示しない判定に使う。 */
 int mj_yaku_is_yakuman(unsigned bit);
 
+/* 結果画面で一般役・ローカル通常役・自作通常役・ドラ類を表示するか。
+ * 通常計算の真の役満では表示しないが、数え役満は構成役の積み上げが
+ * 本体なので、青天井・通常計算のどちらでも構成役を表示する
+ * (2026-12-24 本人指示「数え役満の場合も何の役があったか言うように」)。 */
+int mj_result_show_general_yaku(const MjEvalResult *r);
+
 /* ローカル役1つの翻数 (結果画面の役一覧用)。一色三順は食い下がり
  * (3->2)。役満役は13、大七星は26。 */
 int mj_local_yaku_han(MjLocalMask bit, int menzen);
