@@ -22,6 +22,9 @@
 #ifndef MAHJONG_H
 #define MAHJONG_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -29,6 +32,22 @@ extern "C" {
 #define MJ_RANKS 9          /* 1色 = 数字 1..9 の 9種 */
 #define MJ_MAX_COPIES 4     /* 各種 4枚 */
 #define MJ_WALL_TILES 36    /* 9種 x 4枚 */
+
+/* 点数用の符号付き128bit整数 (hi:lo の2の補数)。
+ * 青天井の理論値 (本作71翻90符で約5.1x10^24、一般ルール102翻で
+ * 約1.95x10^34) は64bitに収まらないため自前で持つ。
+ * ARM32 の gcc は __int128 非対応 (実測) なので構造体で実装する。 */
+typedef struct {
+    int64_t hi;
+    uint64_t lo;
+} MjPoints;
+
+MjPoints mj_points_from_ll(long long v);
+int mj_points_cmp(MjPoints a, MjPoints b);       /* a<b:-1 a==b:0 a>b:1 */
+int mj_points_eq_ll(MjPoints a, long long v);
+MjPoints mj_points_add(MjPoints a, MjPoints b);  /* 飽和加算 */
+MjPoints mj_points_sub(MjPoints a, MjPoints b);  /* 飽和減算 */
+MjPoints mj_points_add_ll(MjPoints a, long long v);
 
 /* 使用色。ロジックは suit を表示と緑一色判定にしか使わない。 */
 typedef enum {
@@ -121,6 +140,7 @@ typedef struct {
     int houtei;         /* 河底ロンなら 1 */
     int tenhou;         /* 天和なら 1 */
     int chiihou;        /* 地和なら 1 */
+    int aotenjou;       /* 青天井: 満貫打ち切りなしで符×2^(翻+2) を伸ばす */
 } MjEvalContext;
 
 /* 和了評価の結果 */
@@ -134,12 +154,13 @@ typedef struct {
     int dora_count;     /* 翻に含めたドラ枚数 (役満時は 0) */
     int uradora_count;  /* 翻に含めた裏ドラ枚数 (役満時は 0) */
     int aka_count;      /* 翻に含めた赤ドラ枚数 (役満時は 0) */
-    /* 点数 */
-    int ron_points;         /* ロン時の総点数 (is_tsumo=0 のとき有効) */
-    int tsumo_all;          /* 親ツモ時のオール (四人打ちの各自支払い内訳) */
-    int tsumo_dealer_pay;   /* 子ツモ時: 親の支払い (同上) */
-    int tsumo_child_pay;    /* 子ツモ時: 子の支払い (同上) */
-    int total_points;       /* この和了で得る総点数 (ロン/ツモ共通)。
+    int aotenjou;       /* 青天井で計算したなら 1 (表示用) */
+    /* 点数。青天井の理論値まで届く128bit (キャップは MJ_AOTENJOU_CAP) */
+    MjPoints ron_points;          /* ロン時の総点数 (is_tsumo=0 のとき有効) */
+    MjPoints tsumo_all;          /* 親ツモ時のオール (四人打ちの各自支払い内訳) */
+    MjPoints tsumo_dealer_pay;   /* 子ツモ時: 親の支払い (同上) */
+    MjPoints tsumo_child_pay;    /* 子ツモ時: 子の支払い (同上) */
+    MjPoints total_points;        /* この和了で得る総点数 (ロン/ツモ共通)。
                                二人打ちでは相手がこれを全額支払う */
 } MjEvalResult;
 
@@ -204,8 +225,18 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
  * 1600オールではなく4800、子1翻30符ツモは400・700ではなく1100)。
  * yakuman_count > 0 なら役満として数える (han/fu は無視)。
  */
-int mj_total_points(int han, int fu, int yakuman_count,
-                    int is_dealer, int is_tsumo);
+MjPoints mj_total_points(int han, int fu, int yakuman_count,
+                          int is_dealer, int is_tsumo);
+
+/* 青天井版。aotenjou=1 で満貫打ち切りを外し、役満は 13翻×倍数として
+ * 符×2^(翻+2) で計算する (ドラ加算は mj_evaluate 側)。
+ * キャップは 1澗 (10^36)。本作の理論値 (71翻90符・親ツモ総額
+ * 5秭1001垓5580京1499兆2168億3079万1800点) も、一般ルールの理論値
+ * (102翻160符・総額約1.95x10^34点) も超える、実質到達しない飽和値。 */
+#define MJ_AOTENJOU_CAP ((MjPoints){ (int64_t)0xc097ce7bc90715LL, \
+                                     (uint64_t)0xb34b9f1000000000ULL })
+MjPoints mj_total_points_ex(int han, int fu, int yakuman_count,
+                             int is_dealer, int is_tsumo, int aotenjou);
 
 /*
  * 捨て牌選択ヘルパ (CPU用)。
@@ -218,6 +249,17 @@ int mj_total_points(int han, int fu, int yakuman_count,
  */
 int mj_best_discard(const int counts[MJ_RANKS], int meld_count,
                     int *out_rank, int *out_shanten, int *out_ukeire);
+
+/*
+ * 点数の表示整形。絶対値 100万未満は3桁区切り (例: 25,000)。
+ * 100万以上1京未満は4桁区切りの単位表記 (万・億・兆。
+ * 例: 100万 / 1572万8700 / 322億1225万4800 / 1兆0099万9900)。
+ * 0 の桁群は省略し、下位の桁群は4桁にゼロ埋めするので値は正確に
+ * 読める。1京 (10^16) 以上は長すぎるので指数表記 (有効数字3桁、
+ * 例: 1.95×10^34)。負数は先頭に '-'。戻り値は書いた文字数
+ * (終端 NUL を含まない)。buf が足りなければ切り詰める。
+ */
+int mj_format_points(char *buf, size_t buf_size, MjPoints points);
 
 /* 色名 ("man"/"pin"/"sou") を返す。表示用 */
 const char *mj_suit_name(MjSuit suit);

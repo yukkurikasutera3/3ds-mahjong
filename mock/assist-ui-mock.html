@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>アシスト設定UI モック (320x240実寸)</title>
+<style>
+  body { background:#222; margin:0; padding:16px; font-family:"M PLUS Rounded 1c","Hiragino Maru Gothic ProN",sans-serif; }
+  h2 { color:#ddd; font-size:14px; margin:8px 0; }
+  .screen { position:relative; width:320px; height:240px; background:#143D2A; overflow:hidden; flex:none; }
+  .row { display:flex; gap:16px; align-items:flex-start; }
+  .zoom { transform:scale(2); transform-origin:top left; }
+  .zoomwrap { width:640px; height:480px; flex:none; }
+  .plate { position:absolute; box-sizing:border-box;
+    background:linear-gradient(180deg,#1C3442 0%,#10222E 50%,#08141C 100%);
+    border:1px solid #8A6D2F; box-shadow:2px 3px 0 rgba(0,0,0,.47),
+      inset 0 0 0 3px rgba(0,0,0,0), inset 0 1px 0 rgba(255,240,200,.35);
+    outline:1px solid #6B5524; outline-offset:-4px; color:#fff; }
+  .plate.sel { border-color:#E8C85A; outline-color:#1E6B62;
+    box-shadow:2px 3px 0 rgba(0,0,0,.47), inset 3px 0 0 #3ED8C8,
+      inset 0 1px 0 rgba(255,240,200,.7); }
+  .accent { color:#FFD540; } .teal { color:#3ED8C8; }
+  .tile { position:absolute; }
+  img.btn { position:absolute; }
+</style></head><body>
+<h2>タイトル下画面・歯車 (実寸320x240 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="title"></div>
+<div class="zoomwrap"><div class="screen zoom" id="title2"></div></div></div>
+<h2>設定画面 (実寸 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="settings"></div>
+<div class="zoomwrap"><div class="screen zoom" id="settings2"></div></div></div>
+<h2>対局下画面・アシストパネル高打点 (実寸 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="game"></div>
+<div class="zoomwrap"><div class="screen zoom" id="game2"></div></div></div>
+<script>
+const suitNames=["萬子","筒子","索子"], suitFiles=["m","p","s"];
+function gearSVG(cx,cy,r){
+  let teeth="";
+  for(let i=0;i<8;i++){
+    const a=i*Math.PI/4, ux=Math.cos(a), uy=Math.sin(a), vx=-uy, vy=ux;
+    const r0=r*0.58, r1=r*1.02, hw=r*0.21;
+    const pt=(rr,hh)=>`${cx+ux*rr+vx*hh},${cy+uy*rr+vy*hh}`;
+    teeth+=`<polygon points="${pt(r0,-hw)} ${pt(r0,hw)} ${pt(r1,hw)} ${pt(r1,-hw)}" fill="#E8C85A"/>`;
+  }
+  return `<svg style="position:absolute;left:0;top:0" width="320" height="240">${teeth}
+    <circle cx="${cx}" cy="${cy}" r="${r*0.72}" fill="#E8C85A"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.58}" fill="#C8A444"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.33}" fill="#10222E"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.13}" fill="#3ED8C8"/></svg>`;
+}
+function titleHTML(){
+  let h=`<div style="position:absolute;left:24px;top:14px;color:#FFD540;font-size:15px;font-weight:700">色を選ぶ</div>
+  <div style="position:absolute;left:196px;top:16px;color:#fff;font-size:11px">A で開始</div>`;
+  for(let i=0;i<3;i++){
+    const y=38+i*48, sel=i===2;
+    h+=`<div class="plate${sel?" sel":""}" style="left:24px;top:${y}px;width:240px;height:40px">
+      <img class="tile" src="../app-3ds/gfx/${suitFiles[i]}5.png" style="left:14px;top:6px;width:21px;height:28px">
+      <div style="position:absolute;left:0;right:0;top:7px;text-align:center;font-size:21px;font-weight:700;color:${sel?"#FFD540":"#fff"};margin-left:16px">${suitNames[i]}</div>
+      ${sel?'<div style="position:absolute;left:204px;top:9px;color:#3ED8C8;font-size:16px">＞</div>':""}
+    </div>`;
+  }
+  h+=`<div class="plate" style="left:272px;top:38px;width:40px;height:40px"></div>
+  ${gearSVG(292,58,13)}
+  <div style="position:absolute;left:272px;top:82px;width:40px;text-align:center;color:#fff;font-size:13px">設定</div>
+  <div style="position:absolute;left:272px;top:104px;width:40px;text-align:center;color:#FFD540;font-size:10px">高打点</div>
+  <div class="plate" style="left:24px;top:190px;width:288px;height:32px">
+    <div style="text-align:center;font-size:13px;line-height:32px">アップデート確認 (SELECT)</div>
+  </div>`;
+  return h;
+}
+function segHTML(x,y,label,sel){
+  return `<div style="position:absolute;left:${x}px;top:${y}px;width:64px;height:24px;text-align:center;font-size:14px;line-height:24px;${sel?"background:#1E6B62;border-top:1px solid #3ED8C8;border-bottom:1px solid #3ED8C8;color:#FFD540;font-weight:700":"color:#fff"}">${label}</div>`;
+}
+function settingsHTML(){
+  const rows=[
+    ["アシスト","おすすめ切りの基準","標準","高打点",1],
+    ["鳴きなし","鳴きボタンを出さない","OFF","ON",0],
+    ["自動和了","和了できたら自動で和了","OFF","ON",0]];
+  let h=`<div style="position:absolute;left:24px;top:14px;color:#FFD540;font-size:15px;font-weight:700">設定</div>
+  <div style="position:absolute;left:236px;top:16px;color:#fff;font-size:11px">B でもどる</div>`;
+  rows.forEach((r,i)=>{
+    const y=44+i*52;
+    h+=`<div class="plate${i===0?" sel":""}" style="left:24px;top:${y}px;width:272px;height:44px">
+      <div style="position:absolute;left:14px;top:4px;font-size:15px;font-weight:700">${r[0]}</div>
+      <div style="position:absolute;left:14px;top:25px;font-size:10px;color:#B8C8C0">${r[1]}</div>
+      ${segHTML(132,10,r[2],r[4]===0)}${segHTML(200,10,r[3],r[4]===1)}
+    </div>`;
+  });
+  h+=`<div class="plate" style="left:24px;top:204px;width:272px;height:28px">
+    <div style="text-align:center;font-size:15px;line-height:28px">もどる</div>
+  </div>`;
+  return h;
+}
+function gameHTML(){
+  let h=`
+  <img class="btn" src="../assets/neon-buttons/btn-tsumo.png" style="left:8px;top:8px;filter:grayscale(1) brightness(.55)">
+  <img class="btn" src="../assets/neon-buttons/btn-riichi.png" style="left:112px;top:8px;filter:grayscale(1) brightness(.55)">
+  <img class="btn" src="../assets/neon-buttons/btn-kan.png" style="left:224px;top:8px;filter:grayscale(1) brightness(.55)">
+  <div style="position:absolute;left:8px;top:58px;color:#fff;font-size:14px">シャンテン: 1</div>
+  <img class="btn" src="../assets/neon-buttons/toggle-naki-off.png" style="left:8px;top:84px">
+  <img class="btn" src="../assets/neon-buttons/toggle-auto-off.png" style="left:8px;top:120px">
+  <div class="plate sel" style="left:8px;top:156px;width:76px;height:26px">
+    <div style="text-align:center;font-size:14px;line-height:26px;color:#FFD540;font-weight:700">高打点</div>
+  </div>`;
+  // assist panel x92 y54 w220 h112
+  h+=`<div class="plate sel" style="left:92px;top:54px;width:220px;height:112px">
+    <div style="position:absolute;left:10px;top:4px;color:#FFD540;font-size:15px;font-weight:700">おすすめ 3萬切り</div>
+    <div style="position:absolute;left:162px;top:4px;width:50px;height:16px;background:#1E6B62;text-align:center;font-size:11px;line-height:16px;color:#FFD540;font-weight:700">高打点</div>
+    <div style="position:absolute;left:10px;top:22px;width:200px;height:1px;background:#6B5524"></div>`;
+  const waits=[2,5,8], rem=[3,2,1];
+  waits.forEach((r,i)=>{
+    h+=`<img class="tile" src="../app-3ds/gfx/m${r}.png" style="left:${10+i*22}px;top:26px;width:20px;height:27px">
+        <div style="position:absolute;left:${10+i*22}px;top:54px;font-size:11px">残${rem[i]}</div>`;
+  });
+  h+=`<div style="position:absolute;left:10px;top:66px;font-size:11px">受け入れ 6枚</div>
+    <div style="position:absolute;left:10px;top:80px;font-size:11px;color:#BFE8C8;white-space:nowrap">狙い ★清一色 ＞ 平和 ＝ 一気通貫</div>
+    <div style="position:absolute;left:10px;top:96px;font-size:13px;color:#FFD540;font-weight:700">1シャンテン・牌を選んでください</div>
+  </div>`;
+  // hand 15 slots x0=2 w21 y208
+  const hand=[1,2,3,4,5,6,7,8,9,1,2,3,9,9];
+  hand.forEach((r,i)=>{
+    const slot=i===13?14:i, x=2+slot*21, sel=i===2;
+    h+=`<img class="tile" src="../app-3ds/gfx/m${r}.png" style="left:${x}px;top:${208-(sel?8:0)}px;width:21px;height:28px;${sel?"filter:brightness(1.25) drop-shadow(0 0 4px #FFD540)":""}">`;
+  });
+  h+=`<div style="position:absolute;left:${2+14*21}px;top:192px;width:21px;text-align:center;color:#FFD540;font-size:10px">ツモ</div>`;
+  return h;
+}
+document.getElementById("title").innerHTML=titleHTML();
+document.getElementById("title2").innerHTML=titleHTML();
+document.getElementById("settings").innerHTML=settingsHTML();
+document.getElementById("settings2").innerHTML=settingsHTML();
+document.getElementById("game").innerHTML=gameHTML();
+document.getElementById("game2").innerHTML=gameHTML();
+</script></body></html>

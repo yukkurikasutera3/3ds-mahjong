@@ -2,14 +2,19 @@
  * game.h - 3DS麻雀 対局進行モジュール (C99, 3DS非依存 / portable)
  *
  * 二人打ち・清一色のみ (36枚) の1局の状態遷移を司る。
- * v1.12: 鳴き (ポン/チー/カン)、ドラ (王牌4枚・カンドラ)、
+ * v1.12: 鳴き (ポン/チー/カン)、ドラ (表示5組・カンドラ)、
  * フリテン (捨て牌/同巡/リーチ後)、役なしロン不可、リーチ後自動ツモ切り
  * (自動化自体は UI 側。core はツモ切り制限を維持)。
  *
- * 王牌: 山の末尾4枚 = (ドラ表示,裏ドラ表示) の組が2組。
- * カンドラは暗槓即乗り、大明槓・加槓は後乗り (捨て牌後)。
- * 嶺上牌は生牌末尾から取る。生牌は 36-26-4=6枚。
- * 赤ドラは各色5に1枚 (現行1色なので赤5が1枚)。
+ * ドラ表示は5組 (初回1組 + カン4回分)。36枚では配牌26枚と
+ * 生牌6枚を確保すると表示5組+裏5枚を物理牌で置けないため、
+ * 表示牌は山の牌を消費せず、別デッキ (9種x4枚) から対局開始時に
+ * 5組を抽選する。同種の表示牌は最大4枚まで。
+ * 山の末尾4枚は王牌として残し、生牌は 36-26-4=6枚に絞る
+ * (表示には使わない)。カンドラは暗槓即乗り、大明槓・加槓は
+ * 後乗り (捨て牌後)。嶺上牌は生牌末尾から取る。
+ * 赤ドラは対局ルールで 0〜4枚に切り替え可能 (既定1枚)。
+ * 現行1色36枚では5が4枚あるので、そのうち設定枚数ぶんが赤5になる。
  * 役は雀魂ルールに揃える (一発・槍槓・海底・河底・一気通貫・
  * 三槓子・混老頭・流し満貫・天和・地和・ダブルリーチ含む)。
  * ローカル役と字牌/多色が要る役は未実装 (SPEC.md 参照)。
@@ -25,9 +30,12 @@ extern "C" {
 
 #define MJG_PLAYERS 2
 #define MJG_START_SCORE 25000
+#define MJG_AOTENJOU_START_SCORE 1000000LL /* 青天井の初期点 100万 (2026-12-23 本人指示) */
 #define MJG_MAX_DISCARDS MJ_WALL_TILES
 #define MJG_DEAD_WALL 4
-#define MJG_MAX_DORA_INDICATORS 3
+#define MJG_MAX_DORA_INDICATORS 5  /* 初回1組 + カン4回分 */
+#define MJG_MAX_AKA 4              /* 赤ドラ最大枚数 (5は4枚まで) */
+#define MJG_DEFAULT_AKA 1          /* 赤ドラ既定枚数 */
 
 typedef enum {
     MJG_PHASE_DISCARD = 0,  /* turn の人が捨て牌待ち (ツモ/リーチ/暗槓可) */
@@ -62,7 +70,7 @@ typedef struct {
     int dead_pos;               /* 嶺上を取る位置 (末尾から戻る) */
     int dora_indicators[MJG_MAX_DORA_INDICATORS];
     int ura_indicators[MJG_MAX_DORA_INDICATORS];
-    int dora_indicator_count;   /* めくれているドラ表示牌の数 (最大2) */
+    int dora_indicator_count;   /* めくれているドラ表示牌の数 (最大5) */
     int pending_kan_dora;       /* 後乗りでめくる予定のカンドラ数 */
     int hands[MJG_PLAYERS][MJ_RANKS];
     MjMeld melds[MJG_PLAYERS][4];
@@ -73,7 +81,7 @@ typedef struct {
     int drawn_rinshan;          /* drawn_tile が嶺上牌なら 1 */
     int last_discard;
     int last_discarder;
-    int scores[MJG_PLAYERS];
+    MjPoints scores[MJG_PLAYERS]; /* 青天井の理論値まで届く128bit */
     int riichi[MJG_PLAYERS];
     int double_riichi[MJG_PLAYERS]; /* 第一打・鳴きなしで宣言したら 1 */
     int riichi_discard_index[MJG_PLAYERS]; /* 河の中で宣言牌の位置。無ければ -1 */
@@ -82,11 +90,12 @@ typedef struct {
     int called_from[MJG_PLAYERS];   /* 自分の捨て牌が鳴かれたら 1 (流し満貫用) */
     int nagashi[MJG_PLAYERS];       /* 流局時に流し満貫成立なら 1 */
     int haitei_turn;                /* 海底牌をツモった人。無ければ -1 */
-    /* 赤5 (1枚) の所在 */
-    int red_wall_index;             /* 山の中の位置 */
-    int red_in_hand[MJG_PLAYERS];
-    int red_meld_index[MJG_PLAYERS];    /* 赤を含む副露の番号。無ければ -1 */
-    int red_discard_index[MJG_PLAYERS]; /* 河の中で赤の位置。無ければ -1 */
+    /* 赤ドラ (0〜4枚) の所在。aka_total が対局ルールの設定枚数 */
+    int aka_total;
+    int red_wall[MJ_WALL_TILES];    /* 山の各位置が赤5なら 1 */
+    int red_in_hand[MJG_PLAYERS];   /* 手牌中の赤5の枚数 */
+    int red_meld_count[MJG_PLAYERS][4]; /* 副露ごとの赤5の枚数 */
+    int red_discard[MJG_PLAYERS][MJG_MAX_DISCARDS]; /* 河の各牌が赤5なら 1 */
     int red_added_kan;              /* 加槓した牌が赤5なら 1 (槍槓ロン用) */
     int kyoutaku;
     MjgPhase phase;
@@ -96,6 +105,7 @@ typedef struct {
     int chi_starts[3];          /* チー可能な順子の先頭 (0-based) */
     int chi_count;
     int call_enabled[MJG_PLAYERS];  /* 0 ならポン/チー/カン不可 (鳴きなし) */
+    int aotenjou;                   /* 青天井ルールなら 1 (設定画面トグル) */
     int furiten_same_turn[MJG_PLAYERS];
     int furiten_riichi[MJG_PLAYERS];
     int forbidden_discard;      /* 鳴き直後の食い替え禁止牌。無ければ -1 */
@@ -104,7 +114,7 @@ typedef struct {
     int win_by_tsumo;
     int win_tile;
     MjEvalResult win_result;
-    int win_points;
+    MjPoints win_points;
     int kyoutaku_gained;
     int tenpai[MJG_PLAYERS];
 } MjGame;
@@ -121,8 +131,10 @@ int mjg_dora_count(const MjGame *g, int player);
 /* 裏ドラ枚数 (めくれている表示牌ぶん) */
 int mjg_ura_count(const MjGame *g, int player);
 
-/* 赤ドラ枚数 (手牌+副露に赤5があれば 1) */
+/* 赤ドラ枚数 (手牌+副露の赤5の合計) */
 int mjg_aka_count(const MjGame *g, int player);
+/* 副露中の赤ドラ枚数 */
+int mjg_aka_meld_count(const MjGame *g, int player);
 
 /* ドラ表示牌 i が赤5そのものか */
 int mjg_dora_indicator_is_red(const MjGame *g, int i);
@@ -134,6 +146,12 @@ int mjg_is_menzen(const MjGame *g, int player);
 int mjg_is_furiten(const MjGame *g, int player);
 
 void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed);
+/* 青天井フラグ付き初期化。aotenjou=1 なら両者の初期点は100万点 */
+void mjg_setup_ex(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                  int aotenjou);
+/* 青天井+赤ドラ枚数 (0〜4、範囲外は丸める) 付き初期化 */
+void mjg_setup_ex2(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                   int aotenjou, int aka_total);
 void mjg_next_round(MjGame *g, int dealer, unsigned seed);
 
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);

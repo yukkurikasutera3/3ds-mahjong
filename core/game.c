@@ -64,25 +64,35 @@ int mjg_ura_count(const MjGame *g, int player)
                                 g->dora_indicator_count);
 }
 
+int mjg_aka_meld_count(const MjGame *g, int player)
+{
+    int i, n = 0;
+    for (i = 0; i < 4; i++) n += g->red_meld_count[player][i];
+    return n;
+}
+
 int mjg_aka_count(const MjGame *g, int player)
 {
-    return (g->red_in_hand[player] || g->red_meld_index[player] >= 0) ? 1 : 0;
+    return g->red_in_hand[player] + mjg_aka_meld_count(g, player);
 }
 
 int mjg_dora_indicator_is_red(const MjGame *g, int i)
 {
-    /* 王牌は山末尾4枚: (ドラ,裏) x2。表示牌 i の山位置は末尾-4+2i */
-    return g->red_wall_index == (MJ_WALL_TILES - MJG_DEAD_WALL) + 2 * i;
+    /* 表示牌は山とは別抽選なので赤5そのものにはならない */
+    (void)g; (void)i;
+    return 0;
 }
 
-/* 後乗りのカンドラをめくる (表示は最大2組) */
+/* 後乗りのカンドラをめくる (表示は最大5組: 初回+カン4回分) */
 static void reveal_pending_kan_dora(MjGame *g)
 {
-    while (g->pending_kan_dora > 0 && g->dora_indicator_count < 2) {
+    while (g->pending_kan_dora > 0 &&
+           g->dora_indicator_count < MJG_MAX_DORA_INDICATORS) {
         g->dora_indicator_count++;
         g->pending_kan_dora--;
     }
-    if (g->dora_indicator_count >= 2) g->pending_kan_dora = 0;
+    if (g->dora_indicator_count >= MJG_MAX_DORA_INDICATORS)
+        g->pending_kan_dora = 0;
 }
 
 static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
@@ -132,18 +142,19 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
             }
             ctx.uradora_count = uc;
         }
-        /* 赤ドラ: 手牌+副露にあれば1。ロン牌が赤5なら追加 */
+        /* 赤ドラ: 手牌+副露の枚数。ロン牌が赤5ならさらに1枚 */
         ctx.aka_count = mjg_aka_count(g, player);
-        if (!is_tsumo && win_tile == 4 && ctx.aka_count == 0) {
+        if (!is_tsumo && win_tile == 4) {
             int opp = 1 - player;
             if (g->pending_chankan && g->red_added_kan)
-                ctx.aka_count = 1;
-            else if (g->red_discard_index[opp] >= 0 &&
-                     g->red_discard_index[opp] == g->discard_count[opp] - 1)
-                ctx.aka_count = 1;
+                ctx.aka_count++;
+            else if (g->discard_count[opp] > 0 &&
+                     g->red_discard[opp][g->discard_count[opp] - 1])
+                ctx.aka_count++;
         }
     }
     ctx.rinshan = (is_tsumo && g->turn == player && g->drawn_rinshan);
+    ctx.aotenjou = g->aotenjou;
     return mj_evaluate(&h, &ctx, out) && out->yaku_mask != 0;
 }
 
@@ -174,7 +185,7 @@ static void finish_ryuukyoku(MjGame *g)
     g->phase = MJG_PHASE_OVER;
     g->winner = -1;
     g->win_by_tsumo = 0;
-    g->win_points = 0;
+    g->win_points = mj_points_from_ll(0);
     g->kyoutaku_gained = 0;
     for (p = 0; p < MJG_PLAYERS; p++)
         g->tenpai[p] = (mj_shanten(g->hands[p], g->meld_count[p]) == 0);
@@ -188,8 +199,8 @@ static void finish_ryuukyoku(MjGame *g)
         g->nagashi[p] = ok;
         if (ok) {
             int pay = (p == g->dealer) ? 12000 : 8000;
-            g->scores[p] += pay;
-            g->scores[1 - p] -= pay;
+            g->scores[p] = mj_points_add_ll(g->scores[p], pay);
+            g->scores[1 - p] = mj_points_add_ll(g->scores[1 - p], -pay);
         }
     }
 }
@@ -202,7 +213,7 @@ static void begin_turn(MjGame *g)
         finish_ryuukyoku(g);
         return;
     }
-    if (g->wall_pos == g->red_wall_index) g->red_in_hand[g->turn] = 1;
+    if (g->red_wall[g->wall_pos]) g->red_in_hand[g->turn]++;
     drawn = g->wall[g->wall_pos++];
     if (g->wall_pos >= g->live_end) g->haitei_turn = g->turn;
     g->hands[g->turn][drawn]++;
@@ -247,8 +258,11 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->nagashi[0] = g->nagashi[1] = 0;
     g->haitei_turn = -1;
     g->red_in_hand[0] = g->red_in_hand[1] = 0;
-    g->red_meld_index[0] = g->red_meld_index[1] = -1;
-    g->red_discard_index[0] = g->red_discard_index[1] = -1;
+    memset(g->red_meld_count, 0, sizeof(g->red_meld_count));
+    memset(g->red_discard, 0, sizeof(g->red_discard));
+    memset(g->red_wall, 0, sizeof(g->red_wall));
+    if (g->aka_total < 0) g->aka_total = 0;
+    if (g->aka_total > MJG_MAX_AKA) g->aka_total = MJG_MAX_AKA;
     g->red_added_kan = 0;
     g->pending_kan_dora = 0;
     g->furiten_same_turn[0] = g->furiten_same_turn[1] = 0;
@@ -268,46 +282,81 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->winner = -1;
     g->win_by_tsumo = 0;
     g->win_tile = -1;
-    g->win_points = 0;
+    g->win_points = mj_points_from_ll(0);
     g->kyoutaku_gained = 0;
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
     g->live_end = MJ_WALL_TILES - MJG_DEAD_WALL;
     g->dead_pos = MJ_WALL_TILES - 1;
-    /* 王牌4枚: (ドラ表示,裏ドラ表示) x2 */
-    g->dora_indicators[0] = g->wall[g->live_end];
-    g->ura_indicators[0] = g->wall[g->live_end + 1];
-    g->dora_indicators[1] = g->wall[g->live_end + 2];
-    g->ura_indicators[1] = g->wall[g->live_end + 3];
-    g->dora_indicator_count = 1;
-    /* 赤5は山の中の5のうち1枚 (位置で同定する) */
-    g->red_wall_index = -1;
+    /* ドラ表示5組 (初回1組+カン4回分) は山を消費せず別デッキ
+       (9種x4枚) から表裏合わせて10枚を抽選する。デッキ自体が
+       同種4枚までなので、表裏通算でも同種4枚を超えない。
+       36枚では配牌26+生牌6+王牌4で使い切るため、表示5組+裏5枚を
+       物理牌では確保できない。王牌4枚は生牌を6枚に絞る残し牌として
+       維持する。 */
     {
-        int red_candidates[MJ_MAX_COPIES], nc = 0;
+        int deck[MJ_WALL_TILES], dn = 0, k;
+        for (i = 0; i < MJ_RANKS; i++)
+            for (k = 0; k < MJ_MAX_COPIES; k++) deck[dn++] = i;
+        for (i = dn - 1; i > 0; i--) {
+            int j = (int)(rng_next() % (unsigned)(i + 1));
+            int tmp = deck[i]; deck[i] = deck[j]; deck[j] = tmp;
+        }
+        for (i = 0; i < MJG_MAX_DORA_INDICATORS; i++) {
+            g->dora_indicators[i] = deck[2 * i];
+            g->ura_indicators[i] = deck[2 * i + 1];
+        }
+    }
+    g->dora_indicator_count = 1;
+    /* 赤5は山の中の5 (4枚) のうち aka_total 枚 (位置で同定する)。
+       候補位置をシャッフルして先頭から設定枚数ぶんを赤にする。 */
+    {
+        int red_candidates[MJ_MAX_COPIES], nc = 0, k;
         for (i = 0; i < MJ_WALL_TILES; i++)
             if (g->wall[i] == 4) red_candidates[nc++] = i;
-        g->red_wall_index = red_candidates[rng_next() % (unsigned)nc];
+        for (i = nc - 1; i > 0; i--) {
+            int j = (int)(rng_next() % (unsigned)(i + 1));
+            int tmp = red_candidates[i];
+            red_candidates[i] = red_candidates[j];
+            red_candidates[j] = tmp;
+        }
+        for (k = 0; k < g->aka_total && k < nc; k++)
+            g->red_wall[red_candidates[k]] = 1;
     }
     for (i = 0; i < 13; i++) {
-        if (g->wall_pos == g->red_wall_index) g->red_in_hand[0] = 1;
+        if (g->red_wall[g->wall_pos]) g->red_in_hand[0]++;
         g->hands[0][g->wall[g->wall_pos++]]++;
-        if (g->wall_pos == g->red_wall_index) g->red_in_hand[1] = 1;
+        if (g->red_wall[g->wall_pos]) g->red_in_hand[1]++;
         g->hands[1][g->wall[g->wall_pos++]]++;
     }
     begin_turn(g);
 }
 
-void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed)
+void mjg_setup_ex2(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                   int aotenjou, int aka_total)
 {
     memset(g, 0, sizeof(*g));
     g->suit = suit;
-    g->scores[0] = MJG_START_SCORE;
-    g->scores[1] = MJG_START_SCORE;
+    g->aotenjou = !!aotenjou;
+    g->aka_total = aka_total;   /* 範囲外は start_round で丸める */
+    g->scores[0] = g->scores[1] = mj_points_from_ll(
+        aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE);
     g->kyoutaku = 0;
     g->call_enabled[0] = 1;
     g->call_enabled[1] = 1;
     start_round(g, dealer, seed);
+}
+
+void mjg_setup_ex(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                  int aotenjou)
+{
+    mjg_setup_ex2(g, suit, dealer, seed, aotenjou, MJG_DEFAULT_AKA);
+}
+
+void mjg_setup(MjGame *g, MjSuit suit, int dealer, unsigned seed)
+{
+    mjg_setup_ex(g, suit, dealer, seed, 0);
 }
 
 void mjg_next_round(MjGame *g, int dealer, unsigned seed)
@@ -354,7 +403,7 @@ int mjg_can_riichi(const MjGame *g)
     if (g->drawn_tile < 0) return 0;
     if (g->riichi[me]) return 0;
     if (!mjg_is_menzen(g, me)) return 0;
-    if (g->scores[me] < 1000) return 0;
+    if (mj_points_cmp(g->scores[me], mj_points_from_ll(1000)) < 0) return 0;
     if (mjg_wall_remaining(g) < 1) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS];
@@ -426,10 +475,10 @@ static int do_discard(MjGame *g, int rank, int is_riichi_declaration)
     }
 
     g->hands[me][rank]--;
-    if (rank == 4 && g->red_in_hand[me]) {
+    if (rank == 4 && g->red_in_hand[me] > 0) {
         /* 赤5を切る時は赤から切る扱い (牌選択は数字単位のため) */
-        g->red_in_hand[me] = 0;
-        g->red_discard_index[me] = g->discard_count[me];
+        g->red_in_hand[me]--;
+        g->red_discard[me][g->discard_count[me]] = 1;
     }
     if (is_riichi_declaration)
         g->riichi_discard_index[me] = g->discard_count[me];
@@ -471,7 +520,7 @@ int mjg_declare_riichi_with(MjGame *g, int rank)
     int ok[MJ_RANKS], me = g->turn;
     if (rank < 0 || rank >= MJ_RANKS) return 0;
     if (!mjg_riichi_discards(g, ok) || !ok[rank]) return 0;
-    g->scores[me] -= 1000;
+    g->scores[me] = mj_points_add_ll(g->scores[me], -1000);
     g->kyoutaku++;
     g->riichi[me] = 1;
     /* ダブルリーチ: 鳴きなしの第一打で宣言 */
@@ -488,7 +537,7 @@ int mjg_declare_riichi(MjGame *g, int *out_rank)
     if (!mj_best_discard(g->hands[me], g->meld_count[me], &discard, &sh, &uk))
         return 0;
     if (sh != 0) return 0;
-    g->scores[me] -= 1000;
+    g->scores[me] = mj_points_add_ll(g->scores[me], -1000);
     g->kyoutaku++;
     g->riichi[me] = 1;
     g->double_riichi[me] =
@@ -505,12 +554,13 @@ static void apply_win(MjGame *g, int winner, int is_tsumo, int win_tile,
     /* 二人打ち: ロン・ツモとも相手が総点数 (total_points) を全額支払う。
        ツモの各自支払い (tsumo_all 等) は四人打ちの内訳なので使わない。
        例: 役満は親48000/子32000、親満貫ツモは4000オールではなく12000。 */
-    int pay = r->total_points;
-    g->scores[winner] += pay;
-    g->scores[loser] -= pay;
+    MjPoints pay = r->total_points;
+    g->scores[winner] = mj_points_add(g->scores[winner], pay);
+    g->scores[loser] = mj_points_sub(g->scores[loser], pay);
     g->win_points = pay;
     g->kyoutaku_gained = g->kyoutaku * 1000;
-    g->scores[winner] += g->kyoutaku_gained;
+    g->scores[winner] = mj_points_add_ll(g->scores[winner],
+                                         g->kyoutaku_gained);
     g->kyoutaku = 0;
     g->winner = winner;
     g->win_by_tsumo = is_tsumo;
@@ -542,9 +592,9 @@ static int take_last_discard(MjGame *g)
     int was_red = 0;
     if (g->discard_count[d] > 0 &&
         g->discards[d][g->discard_count[d] - 1] == g->last_discard) {
-        if (g->red_discard_index[d] == g->discard_count[d] - 1) {
+        if (g->red_discard[d][g->discard_count[d] - 1]) {
             was_red = 1;
-            g->red_discard_index[d] = -1;
+            g->red_discard[d][g->discard_count[d] - 1] = 0;
         }
         g->discard_count[d]--;
     }
@@ -558,13 +608,14 @@ static void kan_rinshan(MjGame *g, int player, int reveal_now)
 {
     int tile;
     if (reveal_now) {
-        if (g->dora_indicator_count < 2) g->dora_indicator_count++;
+        if (g->dora_indicator_count < MJG_MAX_DORA_INDICATORS)
+            g->dora_indicator_count++;
     } else {
         g->pending_kan_dora++;
     }
     if (g->wall_pos < g->live_end) {
         int idx = --g->live_end;    /* 嶺上は生牌末尾から */
-        if (idx == g->red_wall_index) g->red_in_hand[player] = 1;
+        if (g->red_wall[idx]) g->red_in_hand[player]++;
         tile = g->wall[idx];
     } else {
         finish_ryuukyoku(g);
@@ -589,6 +640,18 @@ static void add_meld(MjGame *g, int player, MjMeldKind kind, int rank)
     m->closed = (kind == MJ_MELD_KAN_CLOSED);
 }
 
+/* 手牌から副露へ移る5のうち赤を数えて副露側へ移す。
+   hand_fives は手牌から使う5の枚数、discard_red は鳴いた牌が赤5なら1。
+   赤から使う扱いなので、手牌の赤は使った5の枚数ぶんまで移る。 */
+static void move_red_to_meld(MjGame *g, int me, int meld_index,
+                             int hand_fives, int discard_red)
+{
+    int from_hand = g->red_in_hand[me] < hand_fives
+                  ? g->red_in_hand[me] : hand_fives;
+    g->red_in_hand[me] -= from_hand;
+    g->red_meld_count[me][meld_index] += from_hand + (discard_red ? 1 : 0);
+}
+
 int mjg_do_pon(MjGame *g)
 {
     int me, rank;
@@ -604,11 +667,8 @@ int mjg_do_pon(MjGame *g)
     reveal_pending_kan_dora(g);
     g->hands[me][rank] -= 2;
     add_meld(g, me, MJ_MELD_PON, rank);
-    if (take_last_discard(g) ||
-        (rank == 4 && g->red_in_hand[me])) {
-        g->red_in_hand[me] = 0;
-        g->red_meld_index[me] = g->meld_count[me] - 1;
-    }
+    move_red_to_meld(g, me, g->meld_count[me] - 1,
+                     rank == 4 ? 2 : 0, take_last_discard(g));
     g->turn = me;
     g->drawn_tile = -1;
     g->drawn_rinshan = 0;
@@ -638,12 +698,10 @@ int mjg_do_chi(MjGame *g, int start_rank)
     }
     reveal_pending_kan_dora(g);
     add_meld(g, me, MJ_MELD_CHI, start_rank);
-    if (take_last_discard(g) ||
-        (start_rank <= 4 && 4 <= start_rank + 2 && rank != 4 &&
-         g->red_in_hand[me])) {
-        g->red_in_hand[me] = 0;
-        g->red_meld_index[me] = g->meld_count[me] - 1;
-    }
+    move_red_to_meld(g, me, g->meld_count[me] - 1,
+                     (start_rank <= 4 && 4 <= start_rank + 2 && rank != 4)
+                         ? 1 : 0,
+                     take_last_discard(g));
     g->turn = me;
     g->drawn_tile = -1;
     g->drawn_rinshan = 0;
@@ -667,11 +725,8 @@ int mjg_do_kan_open(MjGame *g)
     reveal_pending_kan_dora(g);
     g->hands[me][rank] -= 3;
     add_meld(g, me, MJ_MELD_KAN_OPEN, rank);
-    if (take_last_discard(g) ||
-        (rank == 4 && g->red_in_hand[me])) {
-        g->red_in_hand[me] = 0;
-        g->red_meld_index[me] = g->meld_count[me] - 1;
-    }
+    move_red_to_meld(g, me, g->meld_count[me] - 1,
+                     rank == 4 ? 3 : 0, take_last_discard(g));
     g->call_options = 0;
     kan_rinshan(g, me, 0);   /* 大明槓は後乗り */
     return 1;
@@ -754,10 +809,8 @@ int mjg_do_kan_closed(MjGame *g, int rank)
     if (!ok || g->hands[me][rank] != 4) return 0;
     g->hands[me][rank] -= 4;
     add_meld(g, me, MJ_MELD_KAN_CLOSED, rank);
-    if (rank == 4 && g->red_in_hand[me]) {
-        g->red_in_hand[me] = 0;
-        g->red_meld_index[me] = g->meld_count[me] - 1;
-    }
+    if (rank == 4)
+        move_red_to_meld(g, me, g->meld_count[me] - 1, 4, 0);
     kan_rinshan(g, me, 1);   /* 暗槓は即乗り */
     return 1;
 }
@@ -774,9 +827,8 @@ int mjg_do_kan_added(MjGame *g, int rank)
             g->melds[me][i].kind = MJ_MELD_KAN_OPEN;
             g->any_call_made = 1;
             g->ippatsu[0] = g->ippatsu[1] = 0;
-            if (rank == 4 && g->red_in_hand[me]) {
-                g->red_in_hand[me] = 0;
-                g->red_meld_index[me] = i;
+            if (rank == 4 && g->red_in_hand[me] > 0) {
+                move_red_to_meld(g, me, i, 1, 0);
                 g->red_added_kan = 1;
             }
             g->hands[me][rank]--;

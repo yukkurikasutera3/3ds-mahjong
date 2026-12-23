@@ -1,0 +1,64 @@
+<!doctype html><meta charset="utf-8"><title>青天井モック</title>
+<style>
+body{background:#10151c;color:#e8f0ea;font-family:sans-serif;margin:16px}
+.row{display:flex;gap:20px;flex-wrap:wrap}
+.screen{width:400px;min-height:240px;background:linear-gradient(#17352b,#0d2019);border:2px solid #c9a84c;border-radius:10px;position:relative;box-sizing:border-box;padding:14px;text-align:center}
+.screen.bot{width:320px;background:linear-gradient(#1a2432,#10151c)}
+h1{font-size:26px;color:#f2d98c;margin:4px}
+.sub{font-size:15px}
+.yaku{font-size:17px;margin:14px 0 4px}
+.ao{font-size:19px;color:#7fe3d0;margin-top:12px}
+.pts{font-size:30px;color:#f2d98c;font-weight:bold;margin:4px}
+.dora{font-size:14px;color:#cfe}
+.score{margin-top:14px;font-size:15px}
+.cap{font-size:12px;color:#9db8ab;margin-top:6px}
+ .plate{font-size:14px;background:rgba(0,0,0,.55);border:1px solid #c9a84c;border-radius:8px;margin:6px 0;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;text-align:left}
+.seg{display:flex;gap:4px}.seg span{white-space:nowrap;border:1px solid #3a5a50;padding:3px 14px;border-radius:4px}
+.seg .on{background:#0f4a42;color:#f2d98c;border-color:#7fe3d0}
+small{color:#b8c8c0}
+</style>
+<div class="row">
+<div>
+<div class="screen">
+<h1>あなたの和了！</h1>
+<div class="sub">子・ロン 9索</div>
+<div class="yaku">清一色 一気通貫 平和</div>
+<div class="ao">青天井 15翻 30符</div>
+<div class="pts">1572万8700点</div>
+<div class="dora">(ドラ4 裏ドラ2 赤ドラ1)</div>
+<div class="score">あなた: 1672万8700 / CPU: -1472万8700</div>
+</div><div class="cap">結果画面（上画面400x240）初期点100万・100万以上は単位表記</div>
+</div>
+<div>
+<div class="screen">
+<h1>CPU の和了</h1>
+<div class="sub">子・ツモ 5筒</div>
+<div class="yaku">四暗刻単騎</div>
+<div class="ao">青天井 ダブル役満 26翻 30符</div>
+<div class="pts">322億1225万4800点</div>
+<div class="score">あなた: -322億1125万4800 / CPU: 322億1325万4800</div>
+</div><div class="cap">ダブル役満=26翻。1京以上は指数表記（例 1.95×10^34）、キャップは1.00×10^36</div>
+</div>
+<div>
+<div class="screen bot">
+<div style="text-align:left;color:#f2d98c">設定</div>
+<div class="plate"><div>アシスト<br><small>おすすめ切りの基準</small></div><div class="seg"><span class="on">標準</span><span>高打点</span></div></div>
+<div class="plate"><div>鳴きなし<br><small>鳴きボタンを出さない</small></div><div class="seg"><span class="on">OFF</span><span>ON</span></div></div>
+<div class="plate"><div>自動和了<br><small>和了できたら自動で和了</small></div><div class="seg"><span class="on">OFF</span><span>ON</span></div></div>
+<div class="plate" style="border-color:#7fe3d0"><div>青天井<br><small>初期100万点・倍々</small></div><div class="seg"><span>OFF</span><span class="on">ON</span></div></div>
+<div class="plate" style="justify-content:center">もどる</div>
+</div><div class="cap">設定画面（下画面320x240）青天井トグル追加</div>
+</div>
+<div>
+<div class="screen bot" style="text-align:left">
+<div style="color:#f2d98c;text-align:center">点数表記例</div>
+<div class="plate"><span>初期点（青天井）</span><b>100万</b></div>
+<div class="plate"><span>通常の持ち点</span><b>25,000</b></div>
+<div class="plate"><span>15,728,700</span><b>1572万8700</b></div>
+<div class="plate"><span>32,212,254,800</span><b>322億1225万4800</b></div>
+<div class="plate"><span>理論値例 101翻90符</span><b>5.48×10^33</b></div>
+<div class="plate"><span>1京ちょうど</span><b>1.00×10^16</b></div>
+<div class="plate"><span>キャップ</span><b>1.00×10^36</b></div>
+</div><div class="cap">100万未満は3桁区切り、100万以上1京未満は万・億・兆の単位表記、1京以上は指数表記で省略しない</div>
+</div>
+</div>

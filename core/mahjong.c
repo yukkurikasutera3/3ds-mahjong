@@ -2,6 +2,7 @@
  * mahjong.c - 3DS麻雀 ロジック核 v0 実装 (C99)
  * 仕様は mahjong.h と SPEC.md を参照。
  */
+#include <string.h>
 #include "mahjong.h"
 
 int mj_tile_total(const int counts[MJ_RANKS])
@@ -19,6 +20,221 @@ const char *mj_suit_name(MjSuit suit)
     case MJ_SUIT_SOU: return "sou";
     }
     return "?";
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 128bit点数 (MjPoints) と点数表示                                    */
+/* ------------------------------------------------------------------ */
+
+MjPoints mj_points_from_ll(long long v)
+{
+    MjPoints r;
+    r.hi = v < 0 ? -1 : 0;
+    r.lo = (uint64_t)v;
+    return r;
+}
+
+int mj_points_cmp(MjPoints a, MjPoints b)
+{
+    if (a.hi != b.hi) return a.hi < b.hi ? -1 : 1;
+    if (a.lo != b.lo) return a.lo < b.lo ? -1 : 1;
+    return 0;
+}
+
+int mj_points_eq_ll(MjPoints a, long long v)
+{
+    return mj_points_cmp(a, mj_points_from_ll(v)) == 0;
+}
+
+static MjPoints points_max(void)
+{
+    MjPoints r; r.hi = INT64_MAX; r.lo = UINT64_MAX; return r;
+}
+static MjPoints points_min(void)
+{
+    MjPoints r; r.hi = INT64_MIN; r.lo = 0; return r;
+}
+
+MjPoints mj_points_add(MjPoints a, MjPoints b)
+{
+    MjPoints r;
+    r.lo = a.lo + b.lo;
+    r.hi = a.hi + b.hi + (r.lo < a.lo ? 1 : 0);
+    /* 飽和: 同符号同士で符号が反転したら頭打ち */
+    if (a.hi >= 0 && b.hi >= 0 && r.hi < 0) return points_max();
+    if (a.hi < 0 && b.hi < 0 && r.hi >= 0) return points_min();
+    return r;
+}
+
+static MjPoints points_neg(MjPoints a)
+{
+    MjPoints r;
+    r.lo = ~a.lo + 1;
+    r.hi = ~a.hi + (r.lo == 0 ? 1 : 0);
+    return r;
+}
+
+MjPoints mj_points_sub(MjPoints a, MjPoints b)
+{
+    if (mj_points_cmp(b, points_min()) == 0)
+        return a.hi >= 0 ? points_max() : mj_points_add(a, points_max());
+    return mj_points_add(a, points_neg(b));
+}
+
+MjPoints mj_points_add_ll(MjPoints a, long long v)
+{
+    return mj_points_add(a, mj_points_from_ll(v));
+}
+
+/* 非負の MjPoints を小さい正整数で割る。商を返し、余りを *rem へ */
+static MjPoints points_divmod_small(MjPoints a, unsigned int d,
+                                    unsigned int *rem)
+{
+    /* 32bitずつ4段で割る */
+    uint64_t limbs[4];
+    uint64_t q[4];
+    uint64_t cur = 0;
+    int i;
+    MjPoints r;
+    limbs[3] = (uint64_t)a.hi >> 32;
+    limbs[2] = (uint64_t)a.hi & 0xffffffffULL;
+    limbs[1] = a.lo >> 32;
+    limbs[0] = a.lo & 0xffffffffULL;
+    for (i = 3; i >= 0; i--) {
+        cur = (cur << 32) | limbs[i];
+        q[i] = cur / d;
+        cur %= d;
+    }
+    r.hi = (int64_t)((q[3] << 32) | q[2]);
+    r.lo = (q[1] << 32) | q[0];
+    if (rem) *rem = (unsigned int)cur;
+    return r;
+}
+
+/* 非負の MjPoints に小さい正整数を掛ける (飽和) */
+static MjPoints points_mul_small(MjPoints a, unsigned int m)
+{
+    uint64_t limbs[4];
+    uint64_t carry = 0;
+    int i;
+    MjPoints r;
+    limbs[0] = a.lo & 0xffffffffULL;
+    limbs[1] = a.lo >> 32;
+    limbs[2] = (uint64_t)a.hi & 0xffffffffULL;
+    limbs[3] = (uint64_t)a.hi >> 32;
+    for (i = 0; i < 4; i++) {
+        uint64_t cur = limbs[i] * m + carry;
+        limbs[i] = cur & 0xffffffffULL;
+        carry = cur >> 32;
+    }
+    if (carry || limbs[3] >= 0x80000000ULL) return points_max();
+    r.lo = limbs[0] | (limbs[1] << 32);
+    r.hi = (int64_t)(limbs[2] | (limbs[3] << 32));
+    return r;
+}
+
+struct FmtBuf { char *buf; size_t size; size_t len; };
+
+static void fmt_putc(struct FmtBuf *f, char ch)
+{
+    if (f->len + 1 < f->size) f->buf[f->len] = ch;
+    f->len++;
+}
+
+static void fmt_puts(struct FmtBuf *f, const char *s)
+{
+    while (*s) fmt_putc(f, *s++);
+}
+
+/* 0..9999 を出す。pad=1 なら4桁ゼロ埋め */
+static void fmt_group(struct FmtBuf *f, unsigned int v, int pad)
+{
+    char tmp[4];
+    int n = 0, i;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
+    if (pad) for (i = n; i < 4; i++) fmt_putc(f, '0');
+    for (i = n - 1; i >= 0; i--) fmt_putc(f, tmp[i]);
+}
+
+int mj_format_points(char *buf, size_t buf_size, MjPoints points)
+{
+    /* 4桁ごとの単位 (10^4=万 から極=10^48 まで)。128bitの範囲では
+       澗 (10^36) までしか出ないが、表は極まで用意する。 */
+    static const char *units[] = {
+        "", "万", "億", "兆", "京", "垓", "秭", "穰",
+        "溝", "澗", "正", "載", "極"
+    };
+    struct FmtBuf f;
+    MjPoints u;
+    f.buf = buf; f.size = buf_size; f.len = 0;
+    if (!buf || buf_size == 0) return 0;
+    if (points.hi < 0) {
+        fmt_putc(&f, '-');
+        u = points_neg(points);
+        if (u.hi < 0) u = points_max(); /* INT128_MIN の絶対値は表現不可 */
+    } else {
+        u = points;
+    }
+    if (mj_points_cmp(u, mj_points_from_ll(10000000000000000LL)) >= 0) {
+        /* 1京 (10^16) 以上は単位表記が長すぎるので指数表記。
+           例: 1.95×10^34 (有効数字3桁、四捨五入) */
+        char digits[40];
+        int nd = 0, exp, i;
+        int mant[3];
+        MjPoints t = u;
+        while (mj_points_cmp(t, mj_points_from_ll(0)) > 0 && nd < 40) {
+            unsigned int rem;
+            t = points_divmod_small(t, 10, &rem);
+            digits[nd++] = (char)('0' + rem);
+        }
+        /* digits は下位桁から。最上位3桁が仮数 */
+        exp = nd - 1;
+        mant[0] = digits[nd - 1] - '0';
+        mant[1] = digits[nd - 2] - '0';
+        mant[2] = digits[nd - 3] - '0';
+        if (nd >= 4 && digits[nd - 4] >= '5') {
+            i = 2;
+            while (i >= 0 && mant[i] == 9) { mant[i] = 0; i--; }
+            if (i < 0) { mant[0] = 1; exp++; }
+            else mant[i]++;
+        }
+        fmt_putc(&f, (char)('0' + mant[0]));
+        fmt_putc(&f, '.');
+        fmt_putc(&f, (char)('0' + mant[1]));
+        fmt_putc(&f, (char)('0' + mant[2]));
+        fmt_puts(&f, "×10^");
+        fmt_group(&f, (unsigned int)exp, 0);
+    } else if (mj_points_cmp(u, mj_points_from_ll(1000000)) < 0) {
+        /* 100万未満は3桁区切り */
+        char tmp[8];
+        int n = 0, i;
+        unsigned int v = (unsigned int)u.lo;
+        if (v == 0) tmp[n++] = '0';
+        while (v > 0) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
+        for (i = n - 1; i >= 0; i--) {
+            fmt_putc(&f, tmp[i]);
+            if (i > 0 && i % 3 == 0) fmt_putc(&f, ',');
+        }
+    } else {
+        /* 100万以上は4桁区切りの単位表記。0の桁群は省略 */
+        unsigned int groups[13];
+        int ng = 0, i, started = 0;
+        while (mj_points_cmp(u, mj_points_from_ll(0)) > 0 && ng < 13) {
+            unsigned int rem;
+            u = points_divmod_small(u, 10000, &rem);
+            groups[ng++] = rem;
+        }
+        for (i = ng - 1; i >= 0; i--) {
+            if (groups[i] == 0) continue;
+            fmt_group(&f, groups[i], started);
+            fmt_puts(&f, units[i]);
+            started = 1;
+        }
+    }
+    buf[f.len < buf_size ? f.len : buf_size - 1] = '\0';
+    return (int)(f.len < buf_size ? f.len : buf_size - 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -236,57 +452,107 @@ int mj_is_win(const int counts_in[MJ_RANKS], int meld_count)
 /* 点数計算                                                            */
 /* ------------------------------------------------------------------ */
 
-static int ceil100(int v)
+static MjPoints ceil100_points(MjPoints v)
 {
-    return (v + 99) / 100 * 100;
+    unsigned int rem;
+    MjPoints q = points_divmod_small(v, 100, &rem);
+    if (rem) q = mj_points_add_ll(q, 1);
+    return points_mul_small(q, 100);
+}
+
+/* 青天井の基本点: 符 × 2^(翻+2)。満貫打ち切りなし。
+ * 役満は 13翻×倍数として扱う (呼び出し側で han に反映済み)。
+ * キャップ (1澗) を超えたら飽和させる。 */
+static MjPoints aotenjou_base(int han, int fu)
+{
+    MjPoints base = mj_points_from_ll(fu > 0 ? fu : 30);
+    int i, n = han + 2;
+    if (n < 0) n = 0;
+    for (i = 0; i < n; i++) {
+        base = points_mul_small(base, 2);
+        if (mj_points_cmp(base, MJ_AOTENJOU_CAP) >= 0)
+            return MJ_AOTENJOU_CAP;
+    }
+    return base;
 }
 
 static void compute_score(int han, int fu, int yakuman_count,
-                          int is_dealer, int is_tsumo, MjEvalResult *r)
+                          int is_dealer, int is_tsumo, int aotenjou,
+                          MjEvalResult *r)
 {
-    int base;
+    MjPoints base;
+    MjPoints zero = mj_points_from_ll(0);
     r->han = han;
     r->fu = fu;
     r->is_yakuman = yakuman_count > 0;
     r->yakuman_count = yakuman_count;
-    r->ron_points = 0;
-    r->tsumo_all = 0;
-    r->tsumo_dealer_pay = 0;
-    r->tsumo_child_pay = 0;
-    r->total_points = 0;
+    r->aotenjou = !!aotenjou;
+    r->ron_points = zero;
+    r->tsumo_all = zero;
+    r->tsumo_dealer_pay = zero;
+    r->tsumo_child_pay = zero;
+    r->total_points = zero;
     if (han <= 0) return;
-    if (yakuman_count > 0) base = 8000 * yakuman_count;
-    else if (han >= 11) base = 6000;    /* 三倍満 */
-    else if (han >= 8)  base = 4000;    /* 倍満 */
-    else if (han >= 6)  base = 3000;    /* 跳満 */
-    else if (han >= 5)  base = 2000;    /* 満貫 */
+    if (aotenjou) {
+        /* 青天井: 満貫・跳満・倍満・役満の固定点を使わず計算式を伸ばす。
+         * 符は最後まで効く (20符と40符で倍違う)。 */
+        base = aotenjou_base(han, fu);
+    } else if (yakuman_count > 0) base = mj_points_from_ll(8000LL * yakuman_count);
+    else if (han >= 11) base = mj_points_from_ll(6000); /* 三倍満 */
+    else if (han >= 8)  base = mj_points_from_ll(4000); /* 倍満 */
+    else if (han >= 6)  base = mj_points_from_ll(3000); /* 跳満 */
+    else if (han >= 5)  base = mj_points_from_ll(2000); /* 満貫 */
     else {
-        base = fu << (2 + han);
-        if (base > 2000) base = 2000;   /* 満貫 (4翻40符, 3翻70符など) */
+        long long b = (long long)fu << (2 + han);
+        if (b > 2000) b = 2000;   /* 満貫 (4翻40符, 3翻70符など) */
+        base = mj_points_from_ll(b);
     }
     if (is_tsumo) {
         if (is_dealer) {
-            r->tsumo_all = ceil100(base * 2);
+            r->tsumo_all = ceil100_points(points_mul_small(base, 2));
             r->tsumo_dealer_pay = r->tsumo_all;
             r->tsumo_child_pay = r->tsumo_all;
-            r->total_points = r->tsumo_all * 3;
+            r->total_points = points_mul_small(r->tsumo_all, 3);
         } else {
-            r->tsumo_dealer_pay = ceil100(base * 2);
-            r->tsumo_child_pay = ceil100(base);
-            r->total_points = r->tsumo_dealer_pay + 2 * r->tsumo_child_pay;
+            r->tsumo_dealer_pay = ceil100_points(points_mul_small(base, 2));
+            r->tsumo_child_pay = ceil100_points(base);
+            r->total_points = mj_points_add(r->tsumo_dealer_pay,
+                points_mul_small(r->tsumo_child_pay, 2));
         }
     } else {
-        r->ron_points = ceil100(base * (is_dealer ? 6 : 4));
+        r->ron_points = ceil100_points(
+            points_mul_small(base, is_dealer ? 6 : 4));
         r->total_points = r->ron_points;
+    }
+    if (aotenjou && mj_points_cmp(r->total_points, MJ_AOTENJOU_CAP) > 0) {
+        /* キャップ: 内訳も総額に合わせて頭打ちにする */
+        r->total_points = MJ_AOTENJOU_CAP;
+        if (mj_points_cmp(r->ron_points, MJ_AOTENJOU_CAP) > 0)
+            r->ron_points = MJ_AOTENJOU_CAP;
+        if (mj_points_cmp(r->tsumo_all, MJ_AOTENJOU_CAP) > 0)
+            r->tsumo_all = MJ_AOTENJOU_CAP;
+        if (mj_points_cmp(r->tsumo_dealer_pay, MJ_AOTENJOU_CAP) > 0)
+            r->tsumo_dealer_pay = MJ_AOTENJOU_CAP;
+        if (mj_points_cmp(r->tsumo_child_pay, MJ_AOTENJOU_CAP) > 0)
+            r->tsumo_child_pay = MJ_AOTENJOU_CAP;
     }
 }
 
-int mj_total_points(int han, int fu, int yakuman_count,
-                    int is_dealer, int is_tsumo)
+MjPoints mj_total_points_ex(int han, int fu, int yakuman_count,
+                            int is_dealer, int is_tsumo, int aotenjou)
 {
-    MjEvalResult r = { 0 };
-    compute_score(han, fu, yakuman_count, is_dealer, is_tsumo, &r);
+    MjEvalResult r;
+    memset(&r, 0, sizeof(r));
+    if (aotenjou && yakuman_count > 0 && han < 13 * yakuman_count)
+        han = 13 * yakuman_count;
+    compute_score(han, fu, yakuman_count, is_dealer, is_tsumo, aotenjou, &r);
     return r.total_points;
+}
+
+MjPoints mj_total_points(int han, int fu, int yakuman_count,
+                         int is_dealer, int is_tsumo)
+{
+    return mj_total_points_ex(han, fu, yakuman_count, is_dealer, is_tsumo, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -457,21 +723,30 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (!ev_ctx->is_tsumo && fu == 20) fu = 30;  /* 20符ロンは30符扱い */
     }
 
-    if (yakuman_count == 0 && mask != 0)
+    if (mask != 0 && (yakuman_count == 0 || ev_ctx->aotenjou))
         han += ev_ctx->dora_count + ev_ctx->uradora_count + ev_ctx->aka_count;
-    /* 数え役満は役満と複合しない */
-    if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
-    if (yakuman_count > 0) han = 13 * yakuman_count;
-    compute_score(han, fu, yakuman_count, ev_ctx->is_dealer, ev_ctx->is_tsumo, &r);
+    if (ev_ctx->aotenjou) {
+        /* 青天井: 数え役満に丸めず実翻数のまま伸ばす。
+         * 役満は 13翻×倍数として、一般役 (清一色・対々和等) と
+         * ドラ類も複合加算する (2026-12-23 本人指示)。 */
+        if (yakuman_count > 0)
+            han += 13 * yakuman_count;
+    } else {
+        /* 数え役満は役満と複合しない */
+        if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
+        if (yakuman_count > 0) han = 13 * yakuman_count;
+    }
+    compute_score(han, fu, yakuman_count, ev_ctx->is_dealer, ev_ctx->is_tsumo,
+                  ev_ctx->aotenjou, &r);
     r.is_win = 1;
     r.yaku_mask = mask;
-    r.dora_count = yakuman_count ? 0 : ev_ctx->dora_count;
-    r.uradora_count = yakuman_count ? 0 : ev_ctx->uradora_count;
-    r.aka_count = yakuman_count ? 0 : ev_ctx->aka_count;
+    r.dora_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->dora_count;
+    r.uradora_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->uradora_count;
+    r.aka_count = (yakuman_count && !ev_ctx->aotenjou) ? 0 : ev_ctx->aka_count;
 
     if (!ev_found ||
-        r.total_points > ev_best.total_points ||
-        (r.total_points == ev_best.total_points &&
+        mj_points_cmp(r.total_points, ev_best.total_points) > 0 ||
+        (mj_points_cmp(r.total_points, ev_best.total_points) == 0 &&
          (r.han > ev_best.han ||
           (r.han == ev_best.han && r.fu > ev_best.fu)))) {
         ev_best = r;
@@ -544,11 +819,11 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     result->dora_count = 0;
     result->uradora_count = 0;
     result->aka_count = 0;
-    result->ron_points = 0;
-    result->tsumo_all = 0;
-    result->tsumo_dealer_pay = 0;
-    result->tsumo_child_pay = 0;
-    result->total_points = 0;
+    result->ron_points = mj_points_from_ll(0);
+    result->tsumo_all = mj_points_from_ll(0);
+    result->tsumo_dealer_pay = mj_points_from_ll(0);
+    result->tsumo_child_pay = mj_points_from_ll(0);
+    result->total_points = mj_points_from_ll(0);
 
     if (hand->meld_count < 0 || hand->meld_count > 4) return 0;
     if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
@@ -626,21 +901,28 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
                 if (hand->counts[i] > 0 && i != 0 && i != 8) honroutou = 0;
             if (honroutou) { mask |= MJ_YAKU_HONROUTOU; han += 2; }
         }
-        if (!ev_all_green)
+        if (!ev_all_green || ctx->aotenjou)
             han += ctx->dora_count + ctx->uradora_count + ctx->aka_count;
         if (ev_all_green) { mask |= MJ_YAKU_RYUU; }
         {
             yakuman_count = (ev_all_green ? 1 : 0) +
                             (ctx->tenhou ? 1 : 0) + (ctx->chiihou ? 1 : 0);
-            if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
-            if (yakuman_count > 0) han = 13 * yakuman_count;
-            compute_score(han, 25, yakuman_count, ctx->is_dealer, ctx->is_tsumo, &r);
+            if (ctx->aotenjou) {
+                /* 青天井: 役満でも一般役・ドラ類を複合加算 */
+                if (yakuman_count > 0)
+                    han += 13 * yakuman_count;
+            } else {
+                if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
+                if (yakuman_count > 0) han = 13 * yakuman_count;
+            }
+            compute_score(han, 25, yakuman_count, ctx->is_dealer,
+                          ctx->is_tsumo, ctx->aotenjou, &r);
         }
         r.is_win = 1;
         r.yaku_mask = mask;
-        r.dora_count = yakuman_count ? 0 : ctx->dora_count;
-        r.uradora_count = yakuman_count ? 0 : ctx->uradora_count;
-        r.aka_count = yakuman_count ? 0 : ctx->aka_count;
+        r.dora_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->dora_count;
+        r.uradora_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->uradora_count;
+        r.aka_count = (yakuman_count && !ctx->aotenjou) ? 0 : ctx->aka_count;
         ev_best = r;
         ev_found = 1;
     }

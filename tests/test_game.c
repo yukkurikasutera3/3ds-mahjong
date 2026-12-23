@@ -33,6 +33,31 @@ static int tile_conservation(const MjGame *g)
             total += (g->melds[p][m].kind == MJ_MELD_CHI ||
                       g->melds[p][m].kind == MJ_MELD_PON) ? 3 : 4;
     }
+    /* 赤ドラ保存: 見えている赤 (手牌+副露+河) は設定枚数以下で、
+       手牌・副露・河の赤が実際の5の枚数を超えない */
+    {
+        int red_visible = 0;
+        for (p = 0; p < MJG_PLAYERS; p++) {
+            int i;
+            if (g->red_in_hand[p] < 0 || g->red_in_hand[p] > g->hands[p][4])
+                return 0;
+            red_visible += mjg_aka_count(g, p);
+            for (i = 0; i < g->discard_count[p]; i++) {
+                if (g->red_discard[p][i] && g->discards[p][i] != 4) return 0;
+                red_visible += g->red_discard[p][i];
+            }
+            for (m = 0; m < g->meld_count[p]; m++) {
+                const MjMeld *meld = &g->melds[p][m];
+                int fives = meld->kind == MJ_MELD_CHI
+                    ? (meld->rank <= 4 && 4 <= meld->rank + 2)
+                    : (meld->rank == 4
+                       ? (meld->kind == MJ_MELD_PON ? 3 : 4) : 0);
+                if (g->red_meld_count[p][m] < 0 ||
+                    g->red_meld_count[p][m] > fives) return 0;
+            }
+        }
+        if (red_visible > g->aka_total) return 0;
+    }
     return total == MJ_WALL_TILES;
 }
 
@@ -41,8 +66,10 @@ static int kan_seen = 0;
 
 static int score_conservation(const MjGame *g)
 {
-    return g->scores[0] + g->scores[1] + g->kyoutaku * 1000
-           == MJG_START_SCORE * 2;
+    return mj_points_eq_ll(
+        mj_points_add_ll(mj_points_add(g->scores[0], g->scores[1]),
+                         g->kyoutaku * 1000),
+        (g->aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE) * 2);
 }
 
 /* 自動プレイで1局進める。正常に進めば 1 */
@@ -115,7 +142,8 @@ static void setup_pay_case(MjGame *g, int dealer, int yakuman, int is_tsumo)
     g->discard_count[1] = 1; g->discards[1][0] = 0;
     g->dora_indicators[0] = 8; g->dora_indicator_count = 1;  /* ドラ1は手に無い */
     g->red_in_hand[0] = g->red_in_hand[1] = 0;
-    g->red_meld_index[0] = g->red_meld_index[1] = -1;
+    memset(g->red_meld_count, 0, sizeof(g->red_meld_count));
+    memset(g->red_discard, 0, sizeof(g->red_discard));
     g->kyoutaku = 0;
     if (yakuman) {
         g->hands[0][0] = 4;
@@ -152,7 +180,7 @@ int main(void)
         for (seed = 1; seed <= 300; seed++) {
             MjGame g;
             int riichi_seen = 0;
-            mjg_setup(&g, (MjSuit)suit_i, (int)(seed % 2), seed * 7919u + (unsigned)suit_i);
+            mjg_setup_ex2(&g, (MjSuit)suit_i, (int)(seed % 2), seed * 7919u + (unsigned)suit_i, 0, (int)(seed % (MJG_MAX_AKA + 1)));
             CHECK(g.phase == MJG_PHASE_DISCARD);
             CHECK(mjg_wall_remaining(&g) == MJ_WALL_TILES - 26 - MJG_DEAD_WALL - 1);
             if (!autoplay(&g, &riichi_seen)) {
@@ -169,7 +197,7 @@ int main(void)
             } else {
                 wins++;
                 if (g.win_by_tsumo) tsumo++; else ron++;
-                CHECK(g.win_points > 0);
+                CHECK(mj_points_cmp(g.win_points, mj_points_from_ll(0)) > 0);
                 CHECK(g.win_result.yaku_mask != 0);
             }
         }
@@ -188,16 +216,39 @@ int main(void)
     {
         MjGame g;
         int riichi_seen = 0;
-        int s0, s1;
+        MjPoints s0, s1;
         mjg_setup(&g, MJ_SUIT_SOU, 0, 424242u);
         CHECK(autoplay(&g, &riichi_seen));
         s0 = g.scores[0];
         s1 = g.scores[1];
         mjg_next_round(&g, 1, 999u);
-        CHECK(g.scores[0] == s0 && g.scores[1] == s1);
+        CHECK(mj_points_cmp(g.scores[0], s0) == 0 && mj_points_cmp(g.scores[1], s1) == 0);
         CHECK(g.phase == MJG_PHASE_DISCARD);
         riichi_seen = 0;
         CHECK(autoplay(&g, &riichi_seen));
+    }
+
+    /* 青天井: 初期点は両者100万点、再戦でも持ち越し (2026-12-23) */
+    {
+        MjGame g;
+        int riichi_seen = 0;
+        MjPoints s0, s1;
+        mjg_setup_ex(&g, MJ_SUIT_SOU, 0, 777001u, 1);
+        CHECK(g.aotenjou == 1);
+        CHECK(mj_points_eq_ll(g.scores[0], 1000000) && mj_points_eq_ll(g.scores[1], 1000000));
+        CHECK(mj_points_eq_ll(g.scores[0], MJG_AOTENJOU_START_SCORE));
+        /* 青天井の対局も完走し、点数合計は200万+供託で保存される
+           (score_conservation が青天井初期点で判定する) */
+        CHECK(autoplay(&g, &riichi_seen));
+        s0 = g.scores[0]; s1 = g.scores[1];
+        mjg_next_round(&g, 1, 777002u);
+        CHECK(g.aotenjou == 1);
+        CHECK(mj_points_cmp(g.scores[0], s0) == 0 && mj_points_cmp(g.scores[1], s1) == 0);
+        /* OFF は従来どおり25000点 */
+        mjg_setup_ex(&g, MJ_SUIT_SOU, 0, 777003u, 0);
+        CHECK(g.aotenjou == 0);
+        CHECK(mj_points_eq_ll(g.scores[0], MJG_START_SCORE)
+              && mj_points_eq_ll(g.scores[1], MJG_START_SCORE));
     }
 
     /* リーチ後のツモ切り制限の確認: リーチ中の手番で、ツモ牌以外の
@@ -297,6 +348,41 @@ int main(void)
         CHECK(g.drawn_tile >= 0 && g.drawn_rinshan == 1);
         CHECK(g.dora_indicator_count == 2);         /* カンドラ */
         CHECK(mjg_is_menzen(&g, 0));                /* 暗槓は門前 */
+    }
+    {
+        MjGame g;
+        int k;
+        /* ドラ表示は5組 (初回1+カン4回分)。4回暗槓で5組めくれる */
+        mjg_setup(&g, MJ_SUIT_SOU, 0, 778u);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][3] = 4; g.hands[0][7] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 7;
+        CHECK(g.dora_indicator_count == 1);
+        for (k = 0; k < 4; k++) {
+            CHECK(mjg_do_kan_closed(&g, k));
+            CHECK(g.dora_indicator_count == k + 2);
+        }
+        CHECK(g.dora_indicator_count == MJG_MAX_DORA_INDICATORS);
+        CHECK(g.meld_count[0] == 4);
+    }
+    {
+        /* ドラ表示牌は表裏通算でも同種4枚まで (別デッキ抽選) */
+        unsigned seed;
+        int ok = 1;
+        for (seed = 1; seed <= 2000 && ok; seed++) {
+            MjGame g;
+            int cnt[MJ_RANKS] = {0};
+            int i;
+            mjg_setup(&g, MJ_SUIT_SOU, 0, seed);
+            for (i = 0; i < MJG_MAX_DORA_INDICATORS; i++) {
+                cnt[g.dora_indicators[i]]++;
+                cnt[g.ura_indicators[i]]++;
+            }
+            for (i = 0; i < MJ_RANKS; i++)
+                if (cnt[i] > MJ_MAX_COPIES) ok = 0;
+        }
+        CHECK(ok);
     }
     {
         MjGame g;
@@ -567,13 +653,13 @@ int main(void)
         g.red_in_hand[0] = 1;
         g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
         CHECK(mjg_discard(&g, 4));
-        CHECK(g.red_discard_index[0] == 0);
+        CHECK(g.red_discard[0][0] == 1);
         CHECK(mjg_can_ron(&g, &r));
         CHECK(r.aka_count == 1);
     }
     {
         MjGame g;
-        int s0, s1;
+        MjPoints s0, s1;
         /* 流し満貫: 河が全てヤオ九・鳴かれていない */
         mjg_setup(&g, MJ_SUIT_MAN, 0, 5008u);
         g.discards[0][0] = 0; g.discards[0][1] = 8; g.discards[0][2] = 0;
@@ -586,7 +672,7 @@ int main(void)
         CHECK(mjg_decline_call(&g));
         CHECK(g.phase == MJG_PHASE_OVER && g.winner == -1);
         CHECK(g.nagashi[0] == 1 && g.nagashi[1] == 0);
-        CHECK(g.scores[0] == s0 + 12000 && g.scores[1] == s1 - 12000);
+        CHECK(mj_points_cmp(g.scores[0], mj_points_add_ll(s0, 12000)) == 0 && mj_points_cmp(g.scores[1], mj_points_add_ll(s1, -12000)) == 0);
     }
     {
         MjGame g; MjEvalResult r;
@@ -686,12 +772,99 @@ int main(void)
                     }
                     CHECK(g.winner == 0);
                     CHECK(g.win_by_tsumo == is_tsumo);
-                    CHECK(g.win_points == pay);
-                    CHECK(g.win_result.total_points == pay);
-                    CHECK(g.scores[0] == MJG_START_SCORE + pay);
-                    CHECK(g.scores[1] == MJG_START_SCORE - pay);
+                    CHECK(mj_points_eq_ll(g.win_points, pay));
+                    CHECK(mj_points_eq_ll(g.win_result.total_points, pay));
+                    CHECK(mj_points_eq_ll(g.scores[0], MJG_START_SCORE + pay));
+                    CHECK(mj_points_eq_ll(g.scores[1], MJG_START_SCORE - pay));
                 }
             }
+        }
+    }
+
+
+    /* --- 赤ドラ枚数設定 (0〜4枚、2026-12-23 本人指示) --- */
+    {
+        int aka, seed;
+        for (aka = 0; aka <= MJG_MAX_AKA; aka++) {
+            for (seed = 0; seed < 20; seed++) {
+                MjGame g; int i, n = 0;
+                mjg_setup_ex2(&g, MJ_SUIT_SOU, 0, 7000u + (unsigned)seed,
+                              0, aka);
+                CHECK(g.aka_total == aka);
+                for (i = 0; i < MJ_WALL_TILES; i++) {
+                    if (g.red_wall[i]) { n++; CHECK(g.wall[i] == 4); }
+                }
+                CHECK(n == aka);
+                CHECK(g.red_in_hand[0] + g.red_in_hand[1] <= aka);
+            }
+        }
+        /* 範囲外は丸める */
+        {
+            MjGame g;
+            mjg_setup_ex2(&g, MJ_SUIT_SOU, 0, 7100u, 0, 99);
+            CHECK(g.aka_total == MJG_MAX_AKA);
+            mjg_setup_ex2(&g, MJ_SUIT_SOU, 0, 7101u, 0, -3);
+            CHECK(g.aka_total == 0);
+        }
+        /* 次局でも設定枚数を維持する */
+        {
+            MjGame g; int i, n = 0;
+            mjg_setup_ex2(&g, MJ_SUIT_SOU, 0, 7200u, 0, 3);
+            mjg_next_round(&g, 1, 7201u);
+            CHECK(g.aka_total == 3);
+            for (i = 0; i < MJ_WALL_TILES; i++) n += g.red_wall[i];
+            CHECK(n == 3);
+        }
+        /* 赤4枚: 手牌に複数枚あれば翻も複数乗る */
+        {
+            MjGame g; MjEvalResult r;
+            mjg_setup_ex2(&g, MJ_SUIT_MAN, 0, 7300u, 0, 4);
+            memset(g.hands, 0, sizeof(g.hands));
+            g.hands[0][0] = 3; g.hands[0][1] = 3; g.hands[0][2] = 3;
+            g.hands[0][3] = 1; g.hands[0][4] = 3; g.hands[0][5] = 1;
+            g.discard_count[0] = 1;     /* 天和回避 */
+            g.red_in_hand[0] = 3;
+            g.dora_indicators[0] = 6;   /* ドラ8は手に無い */
+            g.dora_indicator_count = 1;
+            g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+            CHECK(mjg_aka_count(&g, 0) == 3);
+            CHECK(mjg_can_tsumo(&g, &r));
+            CHECK(r.aka_count == 3);
+        }
+        /* 赤0枚: 赤5は存在しない */
+        {
+            MjGame g; int i, n = 0;
+            mjg_setup_ex2(&g, MJ_SUIT_MAN, 0, 7400u, 0, 0);
+            for (i = 0; i < MJ_WALL_TILES; i++) n += g.red_wall[i];
+            CHECK(n == 0);
+            CHECK(mjg_aka_count(&g, 0) == 0 && mjg_aka_count(&g, 1) == 0);
+        }
+        /* 複数赤の移動: 5を切ると1枚だけ河へ、ポンで副露へ集まる */
+        {
+            MjGame g;
+            mjg_setup_ex2(&g, MJ_SUIT_PIN, 0, 7500u, 0, 4);
+            memset(g.hands, 0, sizeof(g.hands));
+            memset(g.melds, 0, sizeof(g.melds));
+            g.meld_count[0] = g.meld_count[1] = 0;
+            g.discard_count[0] = g.discard_count[1] = 0;
+            memset(g.red_discard, 0, sizeof(g.red_discard));
+            memset(g.red_meld_count, 0, sizeof(g.red_meld_count));
+            g.hands[0][4] = 2; g.hands[0][0] = 4; g.hands[0][1] = 4;
+            g.hands[0][2] = 4;
+            g.red_in_hand[0] = 2;
+            g.hands[1][4] = 2; g.hands[1][6] = 4; g.hands[1][7] = 4;
+            g.hands[1][8] = 3;
+            g.red_in_hand[1] = 1;
+            g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+            CHECK(mjg_discard(&g, 4));
+            CHECK(g.red_in_hand[0] == 1);       /* 1枚だけ切れる */
+            CHECK(g.red_discard[0][0] == 1);
+            CHECK(g.call_options & MJG_CALL_PON);
+            CHECK(mjg_do_pon(&g));
+            CHECK(g.red_in_hand[1] == 0);
+            CHECK(g.red_meld_count[1][0] == 2); /* 河の赤+手牌の赤 */
+            CHECK(mjg_aka_count(&g, 1) == 2);
+            CHECK(g.red_discard[0][0] == 0);    /* 河からは消える */
         }
     }
 

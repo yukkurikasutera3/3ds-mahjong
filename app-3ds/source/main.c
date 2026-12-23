@@ -23,8 +23,11 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include <math.h>
+#include <sys/stat.h>
 
 #include "mahjong.h"
+#include "assist.h"
 #include "game.h"
 #include "updater.h"
 
@@ -127,6 +130,106 @@ static void draw_text_center(float cx, float y, float scale, u32 color, const ch
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     C2D_DrawText(&t, C2D_WithColor, cx - w / 2.0f, y, 0.5f, scale, scale, color);
+}
+
+
+/*
+ * 漆黒プレート (Neonボタンの世界観に寄せた共通UI部品)。
+ * 影 + 金縁 + 縦グラデーション3帯 + 上端ハイライト + 内側細線 +
+ * 四隅の金L字。selected 時は金縁を明るくし左に青緑のアクセント帯。
+ * 設定画面・アシストパネル・補助ボタンで共通に使う。
+ */
+#define COL_PLATE_BORDER     C2D_Color32(0x8A, 0x6D, 0x2F, 0xFF)
+#define COL_PLATE_BORDER_SEL C2D_Color32(0xE8, 0xC8, 0x5A, 0xFF)
+#define COL_PLATE_TOP        C2D_Color32(0x1C, 0x34, 0x42, 0xFF)
+#define COL_PLATE_MID        C2D_Color32(0x10, 0x22, 0x2E, 0xFF)
+#define COL_PLATE_BOT        C2D_Color32(0x08, 0x14, 0x1C, 0xFF)
+#define COL_PLATE_TEAL       C2D_Color32(0x3E, 0xD8, 0xC8, 0xFF)
+#define COL_PLATE_TEAL_DIM   C2D_Color32(0x1E, 0x6B, 0x62, 0xFF)
+#define COL_PLATE_GOLD_DIM   C2D_Color32(0x6B, 0x55, 0x24, 0xFF)
+
+static void draw_plate(float x, float y, float w, float h, int selected)
+{
+    u32 border = selected ? COL_PLATE_BORDER_SEL : COL_PLATE_BORDER;
+    u32 inner = selected ? COL_PLATE_TEAL_DIM : COL_PLATE_GOLD_DIM;
+    float band = (h - 2) / 3.0f;
+    /* 影 */
+    C2D_DrawRectSolid(x + 2, y + 3, 0.5f, w, h,
+                      C2D_Color32(0x00, 0x00, 0x00, 0x78));
+    /* 金縁 */
+    C2D_DrawRectSolid(x, y, 0.5f, w, h, border);
+    /* 縦グラデーション (3帯) */
+    C2D_DrawRectSolid(x + 1, y + 1, 0.5f, w - 2, band, COL_PLATE_TOP);
+    C2D_DrawRectSolid(x + 1, y + 1 + band, 0.5f, w - 2, band, COL_PLATE_MID);
+    C2D_DrawRectSolid(x + 1, y + 1 + band * 2, 0.5f, w - 2,
+                      h - 2 - band * 2, COL_PLATE_BOT);
+    /* 上端ハイライト */
+    C2D_DrawRectSolid(x + 2, y + 2, 0.5f, w - 4, 1,
+                      C2D_Color32(0xFF, 0xF0, 0xC8, selected ? 0xB4 : 0x5A));
+    /* 内側細線 */
+    C2D_DrawRectSolid(x + 3, y + 3, 0.5f, w - 6, 1, inner);
+    C2D_DrawRectSolid(x + 3, y + h - 4, 0.5f, w - 6, 1, inner);
+    C2D_DrawRectSolid(x + 3, y + 3, 0.5f, 1, h - 6, inner);
+    C2D_DrawRectSolid(x + w - 4, y + 3, 0.5f, 1, h - 6, inner);
+    /* 四隅の金L字 */
+    C2D_DrawRectSolid(x, y, 0.5f, 9, 2, border);
+    C2D_DrawRectSolid(x, y, 0.5f, 2, 9, border);
+    C2D_DrawRectSolid(x + w - 9, y, 0.5f, 9, 2, border);
+    C2D_DrawRectSolid(x + w - 2, y, 0.5f, 2, 9, border);
+    C2D_DrawRectSolid(x, y + h - 2, 0.5f, 9, 2, border);
+    C2D_DrawRectSolid(x, y + h - 9, 0.5f, 2, 9, border);
+    C2D_DrawRectSolid(x + w - 9, y + h - 2, 0.5f, 9, 2, border);
+    C2D_DrawRectSolid(x + w - 2, y + h - 9, 0.5f, 2, 9, border);
+    /* 選択時の左アクセント帯 */
+    if (selected)
+        C2D_DrawRectSolid(x + 1, y + 4, 0.5f, 3, h - 8, COL_PLATE_TEAL);
+}
+
+/*
+ * 歯車アイコン (図形描画。絵文字・テクスチャは使わない)。
+ * 8枚の歯 (放射状の四角形) + 本体円 + 中央の穴 + 青緑の中心点。
+ * 漆黒プレートの上に金色で描く。判定はアイコンを載せた
+ * プレート矩形そのもの (呼び出し側)。
+ */
+static void draw_gear(float cx, float cy, float r)
+{
+    int i;
+    /* 歯: 放射方向に伸びる四角形 (三角形2枚) を8方向へ */
+    for (i = 0; i < 8; i++) {
+        float a = i * 0.7853982f;   /* 45度ずつ */
+        float ux = cosf(a), uy = sinf(a);       /* 放射方向 */
+        float vx = -uy, vy = ux;                /* 接線方向 */
+        float r0 = r * 0.58f, r1 = r * 1.02f, hw = r * 0.21f;
+        float x0 = cx + ux * r0 - vx * hw, y0 = cy + uy * r0 - vy * hw;
+        float x1 = cx + ux * r0 + vx * hw, y1 = cy + uy * r0 + vy * hw;
+        float x2 = cx + ux * r1 + vx * hw, y2 = cy + uy * r1 + vy * hw;
+        float x3 = cx + ux * r1 - vx * hw, y3 = cy + uy * r1 - vy * hw;
+        C2D_DrawTriangle(x0, y0, COL_PLATE_BORDER_SEL,
+                         x1, y1, COL_PLATE_BORDER_SEL,
+                         x2, y2, COL_PLATE_BORDER_SEL, 0.5f);
+        C2D_DrawTriangle(x0, y0, COL_PLATE_BORDER_SEL,
+                         x2, y2, COL_PLATE_BORDER_SEL,
+                         x3, y3, COL_PLATE_BORDER_SEL, 0.5f);
+    }
+    C2D_DrawCircleSolid(cx, cy, 0.5f, r * 0.72f, COL_PLATE_BORDER_SEL);
+    C2D_DrawCircleSolid(cx, cy, 0.5f, r * 0.58f,
+                        C2D_Color32(0xC8, 0xA4, 0x44, 0xFF));
+    /* 中央の穴 (プレート地色) と中心点 */
+    C2D_DrawCircleSolid(cx, cy, 0.5f, r * 0.33f, COL_PLATE_MID);
+    C2D_DrawCircleSolid(cx, cy, 0.5f, r * 0.13f, COL_PLATE_TEAL);
+}
+
+/* 幅 max_w に収まるよう縮小して描く (狙いやすい役の行など) */
+static void draw_text_fit(float x, float y, float max_w, float scale,
+                          u32 color, const char *str)
+{
+    C2D_Text t;
+    float w = 0, h = 0;
+    if (text_parse(&t, str) == NULL) return;
+    C2D_TextOptimize(&t);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    if (w > max_w && w > 0) scale *= max_w / w;
+    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
 }
 
 static const char *suit_kanji(MjSuit s)
@@ -373,7 +476,7 @@ static int hand_tile_x(int i, int n, int separated)
 }
 
 /* ---------- ゲーム状態 ---------- */
-typedef enum { UI_TITLE = 0, UI_GAME, UI_RESULT, UI_UPDATE } UiState;
+typedef enum { UI_TITLE = 0, UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS } UiState;
 
 static UiState g_ui = UI_TITLE;
 static int g_suit_sel = 2;              /* 既定は索子 */
@@ -388,6 +491,65 @@ static int g_last_turn = -1;
 static char g_msg[128] = "";
 static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
+static int g_aotenjou = 0;      /* 青天井トグル (満貫打ち切りなし) */
+static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既定1枚) */
+static void set_msg(const char *fmt, ...);
+static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
+
+/* 設定の保存 (SD)。次回起動でもアシスト/トグルを保持する。 */
+#define SETTINGS_DIR  "sdmc:/3ds/mahjong-3ds"
+#define SETTINGS_PATH "sdmc:/3ds/mahjong-3ds/settings.txt"
+
+static void settings_save(void)
+{
+    FILE *f;
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(SETTINGS_DIR, 0777);
+    f = fopen(SETTINGS_PATH, "w");
+    if (!f) return;
+    fprintf(f, "assist_mode=%d\n", (int)g_assist_mode);
+    fprintf(f, "naki_nashi=%d\n", g_naki_nashi);
+    fprintf(f, "auto_win=%d\n", g_auto_win);
+    fprintf(f, "aotenjou=%d\n", g_aotenjou);
+    fprintf(f, "aka_count=%d\n", g_aka_count);
+    fclose(f);
+}
+
+static void settings_load(void)
+{
+    FILE *f = fopen(SETTINGS_PATH, "r");
+    char line[64];
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        int v;
+        if (sscanf(line, "assist_mode=%d", &v) == 1)
+            g_assist_mode = v == MJ_ASSIST_HIGH ? MJ_ASSIST_HIGH
+                                                : MJ_ASSIST_STANDARD;
+        else if (sscanf(line, "naki_nashi=%d", &v) == 1)
+            g_naki_nashi = !!v;
+        else if (sscanf(line, "auto_win=%d", &v) == 1)
+            g_auto_win = !!v;
+        else if (sscanf(line, "aotenjou=%d", &v) == 1)
+            g_aotenjou = !!v;
+        else if (sscanf(line, "aka_count=%d", &v) == 1)
+            g_aka_count = v < 0 ? 0 : (v > MJG_MAX_AKA ? MJG_MAX_AKA : v);
+    }
+    fclose(f);
+}
+
+static const char *assist_mode_name(MjAssistMode m)
+{
+    return m == MJ_ASSIST_HIGH ? "高打点" : "標準";
+}
+
+static void assist_mode_set(MjAssistMode m)
+{
+    if (g_assist_mode == m) return;
+    g_assist_mode = m;
+    settings_save();
+    set_msg("アシスト: %s", assist_mode_name(m));
+}
+static int g_settings_sel = 0;  /* 設定画面の選択行 (0..4 設定, 5 もどる) */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 
@@ -399,6 +561,18 @@ static void set_msg(const char *fmt, ...)
     va_end(ap);
 }
 
+/* 点数整形: 100万未満は3桁区切り、100万以上1京未満は万・億・兆の単位表記、
+ * 1京以上は指数表記 (例 1.95×10^34) で省略しない
+ * (core の mj_format_points)。結果画面・持ち点表示で共用する。 */
+static const char *fmt_points(MjPoints v)
+{
+    static char bufs[4][96];
+    static int which = 0;
+    char *buf = bufs[which = (which + 1) & 3];
+    mj_format_points(buf, sizeof(bufs[0]), v);
+    return buf;
+}
+
 static unsigned next_seed(void)
 {
     g_seed_counter = g_seed_counter * 1103515245u + 12345u;
@@ -407,7 +581,9 @@ static unsigned next_seed(void)
 
 static void start_game(void)
 {
-    mjg_setup(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed());
+    /* 青天井ONなら初期点は両者100万点 */
+    mjg_setup_ex2(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
+                  g_aotenjou, g_aka_count);
     g_game.call_enabled[0] = !g_naki_nashi;
     g_ui = UI_GAME;
     g_selected = -1;
@@ -424,8 +600,10 @@ static void rematch(void)
         g_dealer = 1 - g_game.dealer;
     else if (g_game.winner < 0)
         g_dealer = 1 - g_game.dealer;
+    g_game.aka_total = g_aka_count;  /* 次局から設定枚数を反映 */
     mjg_next_round(&g_game, g_dealer, next_seed());
     g_game.call_enabled[0] = !g_naki_nashi;
+    g_game.aotenjou = g_aotenjou;
     g_ui = UI_GAME;
     g_selected = -1;
     g_cpu_timer = 0;
@@ -701,12 +879,20 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             if (tx >= 8 && tx < 84 && ty >= 84 && ty < 116) {
                 g_naki_nashi = !g_naki_nashi;
                 g->call_enabled[0] = !g_naki_nashi;
+                settings_save();
                 set_msg(g_naki_nashi ? "鳴きなし ON" : "鳴きなし OFF");
                 return;
             }
             if (tx >= 8 && tx < 84 && ty >= 120 && ty < 152) {
                 g_auto_win = !g_auto_win;
+                settings_save();
                 set_msg(g_auto_win ? "自動和了 ON" : "自動和了 OFF");
+                return;
+            }
+            /* アシスト設定ボタン (標準/高打点 切替) */
+            if (tx >= 8 && tx < 84 && ty >= 156 && ty < 182) {
+                assist_mode_set(g_assist_mode == MJ_ASSIST_HIGH
+                                ? MJ_ASSIST_STANDARD : MJ_ASSIST_HIGH);
                 return;
             }
             /* 手牌タップ: 判定は牌画像の矩形そのもの (余白なし)。
@@ -736,25 +922,204 @@ static void draw_title_top(void)
     draw_text_center(200, 40, 1.4f, COL_WHITE, "3DS 麻雀");
     draw_text_center(200, 92, 0.7f, COL_WHITE, "二人打ち・清一色・36枚の短期決戦");
     draw_text_center(200, 130, 0.6f, COL_ACCENT, "色を選んで A で開始");
+    draw_text_center(200, 164, 0.55f, COL_WHITE, "アシスト: %s",
+                     assist_mode_name(g_assist_mode));
     draw_text_center(200, 200, 0.5f, COL_WHITE, "v" APP_VERSION " / START: 終了");
     draw_text_center(200, 220, 0.45f, COL_WHITE, "FONT: %s", g_font_source);
 }
+
+/*
+ * タイトル下画面 (320x240)。座標表:
+ *   見出し「色を選ぶ」      x24 y14 / 「A で開始」x196 y16
+ *   色プレート x24 w240 h40  y38 / y86 / y134 (間隔8)
+ *     牌画像 x38 y+6 w21、色名は中央、選択時は金縁+青緑帯+「＞」
+ *   歯車 (設定) プレート     x272 y38 w40 h40、歯車中心 (292,58) r13
+ *     下に「設定」ラベル x272..312 y82、現在のアシスト表示 y104
+ *     タップで設定画面 (UI_SETTINGS) を開く。判定はプレート矩形。
+ *   アップデート確認         x24 y190 w288 h32
+ */
+#define TITLE_SUIT_X 24
+#define TITLE_SUIT_W 240
+#define TITLE_SUIT_H 40
+#define TITLE_SUIT_Y0 38
+#define TITLE_SUIT_PITCH 48
+#define TITLE_GEAR_X 272
+#define TITLE_GEAR_Y 38
+#define TITLE_GEAR_W 40
+#define TITLE_GEAR_H 40
+#define TITLE_UPDATE_Y 190
+#define TITLE_UPDATE_H 32
 
 static void draw_title_bottom(void)
 {
     static const MjSuit suits[3] = {MJ_SUIT_MAN, MJ_SUIT_PIN, MJ_SUIT_SOU};
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_text(24, 14, 0.55f, COL_ACCENT, "色を選ぶ");
+    draw_text(196, 16, 0.42f, COL_WHITE, "A で開始");
     for (i = 0; i < 3; i++) {
-        float y = 56 + i * 52;
-        u32 bg = (i == g_suit_sel) ? COL_ACCENT : COL_PANEL;
-        u32 fg = (i == g_suit_sel) ? COL_BLACK : COL_WHITE;
-        C2D_DrawRectSolid(40, y, 0.5f, 240, 42, bg);
-        draw_text_center(160, y + 8, 0.8f, fg, "%s", suit_name_jp(suits[i]));
+        float y = TITLE_SUIT_Y0 + i * TITLE_SUIT_PITCH;
+        int sel = (i == g_suit_sel);
+        draw_plate(TITLE_SUIT_X, y, TITLE_SUIT_W, TITLE_SUIT_H, sel);
+        draw_tile_tex(38, y + 6, 21, 4, suits[i], 1, 0.0f,
+                      COL_WHITE, 0.0f);
+        draw_text_center(152, y + 9, 0.8f,
+                         sel ? COL_ACCENT : COL_WHITE,
+                         "%s", suit_name_jp(suits[i]));
+        if (sel)
+            draw_text(228, y + 11, 0.6f, COL_PLATE_TEAL, "＞");
     }
+    /* 歯車 (設定)。タップで設定画面を開く */
+    draw_plate(TITLE_GEAR_X, TITLE_GEAR_Y, TITLE_GEAR_W, TITLE_GEAR_H, 0);
+    draw_gear(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f,
+              TITLE_GEAR_Y + TITLE_GEAR_H / 2.0f, 13.0f);
+    draw_text_center(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f, 82, 0.5f,
+                     COL_WHITE, "設定");
+    draw_text_center(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f, 104, 0.4f,
+                     COL_ACCENT, "%s", assist_mode_name(g_assist_mode));
     /* アップデート確認ボタン (SELECT でも開ける) */
-    C2D_DrawRectSolid(40, 212, 0.5f, 240, 24, COL_BTN);
-    draw_text_center(160, 216, 0.5f, COL_WHITE, "アップデート確認 (SELECT)");
+    draw_plate(TITLE_SUIT_X, TITLE_UPDATE_Y, 288, TITLE_UPDATE_H, 0);
+    draw_text_center(168, TITLE_UPDATE_Y + 7, 0.5f, COL_WHITE,
+                     "アップデート確認 (SELECT)");
+}
+
+/*
+ * 設定画面 (歯車タップで開く独立画面)。座標表 (下画面320x240):
+ *   見出し「設定」 x24 y14
+ *   設定行プレート x24 w272 h44  y44 / y96 / y148 (間隔8)
+ *     ラベル x38 y+5、説明 x38 y+25 (小)
+ *     セグメント2択: 左 x156 w64 / 右 x224 w64 (y+10 h24)
+ *       選択中は青緑に塗り金文字。判定はセグメント矩形。
+ *     行: 0 アシスト (標準/高打点) 1 鳴きなし (OFF/ON)
+ *         2 自動和了 (OFF/ON) 3 青天井 (OFF/ON) 4 赤ドラ (0〜4枚)
+ *   もどるプレート x24 y204 w272 h28
+ * 十字キー上下で選択行、左右/A で値変更 (もどる行は A/B で戻る)。
+ * 変更は即 settings.txt へ保存する。
+ */
+#define SET_ROW_X 24
+#define SET_ROW_W 272
+#define SET_ROW_H 30
+#define SET_ROW_Y0 32
+#define SET_ROW_PITCH 34
+#define SET_SEG_L_X 156
+#define SET_SEG_R_X 224
+#define SET_SEG_W 64
+#define SET_BACK_Y 206
+#define SET_BACK_H 28
+
+static void draw_segment(float x, float y, const char *label, int sel)
+{
+    if (sel) {
+        C2D_DrawRectSolid(x, y, 0.5f, SET_SEG_W, 24, COL_PLATE_TEAL_DIM);
+        C2D_DrawRectSolid(x, y, 0.5f, SET_SEG_W, 1, COL_PLATE_TEAL);
+        C2D_DrawRectSolid(x, y + 23, 0.5f, SET_SEG_W, 1, COL_PLATE_TEAL);
+    }
+    draw_text_center(x + SET_SEG_W / 2.0f, y + 4, 0.52f,
+                     sel ? COL_ACCENT : COL_WHITE, "%s", label);
+}
+
+static void draw_settings_top(void)
+{
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_gear(200, 66, 26.0f);
+    draw_text_center(200, 104, 1.1f, COL_WHITE, "設定");
+    draw_text_center(200, 148, 0.55f, COL_WHITE,
+                     "アシスト: %s / 鳴きなし: %s / 自動和了: %s",
+                     assist_mode_name(g_assist_mode),
+                     g_naki_nashi ? "ON" : "OFF",
+                     g_auto_win ? "ON" : "OFF");
+    draw_text_center(200, 166, 0.55f,
+                     g_aotenjou ? COL_ACCENT : COL_WHITE,
+                     "青天井: %s (初期点100万) / 赤ドラ: %d枚",
+                     g_aotenjou ? "ON" : "OFF", g_aka_count);
+    draw_text_center(200, 184, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
+    draw_text_center(200, 214, 0.45f, COL_WHITE, "B でもどる");
+}
+
+static void draw_settings_bottom(void)
+{
+    static const char *labels[5] = { "アシスト", "鳴きなし", "自動和了",
+                                     "青天井", "赤ドラ" };
+    static const char *descs[5] = {
+        "おすすめ切りの基準", "鳴きボタンを出さない",
+        "和了できたら自動で和了", "初期100万点・倍々",
+        "赤5の枚数"
+    };
+    int i;
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_text(24, 14, 0.55f, COL_ACCENT, "設定");
+    draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
+    for (i = 0; i < 5; i++) {
+        float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
+        int val = i == 0 ? (int)g_assist_mode
+                : i == 1 ? g_naki_nashi
+                : i == 2 ? g_auto_win
+                : i == 3 ? g_aotenjou : g_aka_count;
+        draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
+                   g_settings_sel == i);
+        draw_text(38, y + 1, 0.5f, COL_WHITE, "%s", labels[i]);
+        draw_text(38, y + 17, 0.34f,
+                  C2D_Color32(0xB8, 0xC8, 0xC0, 0xFF), "%s", descs[i]);
+        if (i == 4) {
+            /* 赤ドラ枚数 0〜4 の5択セグメント */
+            int k;
+            for (k = 0; k <= MJG_MAX_AKA; k++) {
+                float x = 152 + k * 27;
+                if (val == k) {
+                    C2D_DrawRectSolid(x, y + 3, 0.5f, 26, 24,
+                                      COL_PLATE_TEAL_DIM);
+                    C2D_DrawRectSolid(x, y + 3, 0.5f, 26, 1,
+                                      COL_PLATE_TEAL);
+                    C2D_DrawRectSolid(x, y + 26, 0.5f, 26, 1,
+                                      COL_PLATE_TEAL);
+                }
+                draw_text_center(x + 13, y + 7, 0.52f,
+                                 val == k ? COL_ACCENT : COL_WHITE,
+                                 "%d", k);
+            }
+        } else if (i == 0) {
+            draw_segment(SET_SEG_L_X, y + 3, "標準", val == 0);
+            draw_segment(SET_SEG_R_X, y + 3, "高打点", val == 1);
+        } else {
+            draw_segment(SET_SEG_L_X, y + 3, "OFF", val == 0);
+            draw_segment(SET_SEG_R_X, y + 3, "ON", val == 1);
+        }
+    }
+    draw_plate(SET_ROW_X, SET_BACK_Y, SET_ROW_W, SET_BACK_H,
+               g_settings_sel == 5);
+    draw_text_center(160, SET_BACK_Y + 5, 0.55f, COL_WHITE, "もどる");
+}
+
+/* 設定行の値を設定して保存する (row 0..3 は val 0/1、row 4 赤ドラは枚数) */
+static void settings_set_value(int row, int val)
+{
+    if (row == 0)
+        assist_mode_set(val ? MJ_ASSIST_HIGH : MJ_ASSIST_STANDARD);
+    else if (row == 1) {
+        if (g_naki_nashi != !!val) {
+            g_naki_nashi = !!val;
+            settings_save();
+        }
+    } else if (row == 2) {
+        if (g_auto_win != !!val) {
+            g_auto_win = !!val;
+            settings_save();
+        }
+    } else if (row == 3) {
+        if (g_aotenjou != !!val) {
+            g_aotenjou = !!val;
+            settings_save();
+            set_msg("青天井 %s", g_aotenjou ? "ON" : "OFF");
+        }
+    } else if (row == 4) {
+        if (val < 0) val = 0;
+        if (val > MJG_MAX_AKA) val = MJG_MAX_AKA;
+        if (g_aka_count != val) {
+            g_aka_count = val;
+            settings_save();
+            set_msg("赤ドラ %d枚", g_aka_count);
+        }
+    }
 }
 
 /* ---------- 描画: 対局 上画面 ---------- */
@@ -816,7 +1181,7 @@ static void draw_river(const MjGame *g, int player)
             cursor[row] -= 1;
             y = CENTER_Y - (row + 1) * RIVER_TILE_H;
         }
-        g_next_tile_red = (i == g->red_discard_index[player]);
+        g_next_tile_red = g->red_discard[player][i];
         if (sideways) {
             /* draw_tile_tex は矩形 (W x H) の中心で回転するので、
                横向きの占有矩形 (H x W) の中心に合わせる */
@@ -845,7 +1210,7 @@ static void draw_river(const MjGame *g, int player)
  * カンは4枚 (明槓は1枚横向き、暗槓は両端裏向き)。
  * x,y は左上、w は牌幅。戻り値は消費した幅。 */
 static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
-                       int flip, int has_red)
+                       int flip, int red_count)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
@@ -856,10 +1221,10 @@ static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
     for (i = 0; i < count; i++) {
         int rank = (m->kind == MJ_MELD_CHI) ? m->rank + i : m->rank;
         int face = 1;
-        if (has_red && rank == 4 &&
+        if (red_count > 0 && rank == 4 &&
             !(m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3))) {
             g_next_tile_red = 1;
-            has_red = 0;    /* 赤は1枚だけ */
+            red_count--;    /* 赤5は設定枚数ぶんまで表示 */
         }
         if (m->kind == MJ_MELD_KAN_CLOSED && (i == 0 || i == 3)) face = 0;
         if (i == side_idx) {
@@ -888,7 +1253,7 @@ static void draw_melds(const MjGame *g, int player, float right_x, float y,
             : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 4);
         if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 4;
         x -= mw;
-        draw_meld(x, y, w, m, g->suit, flip, g->red_meld_index[player] == i);
+        draw_meld(x, y, w, m, g->suit, flip, g->red_meld_count[player][i]);
         x -= 6;
     }
 }
@@ -907,9 +1272,9 @@ static void draw_game_top(void)
                       0, g->suit, 0, 0.0f, COL_WHITE, 0.0f);
 
     /* 名前・点数は隅に小さく */
-    draw_text(6, 2, 0.5f, COL_WHITE, "西 CPU %d%s", g->scores[1],
+    draw_text(6, 2, 0.5f, COL_WHITE, "西 CPU %s%s", fmt_points(g->scores[1]),
               g->riichi[1] ? " [リーチ]" : "");
-    draw_text(6, 196, 0.5f, COL_WHITE, "東 あなた %d%s", g->scores[0],
+    draw_text(6, 196, 0.5f, COL_WHITE, "東 あなた %s%s", fmt_points(g->scores[0]),
               g->riichi[0] ? " [リーチ]" : "");
     draw_text(330, 2, 0.5f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
 
@@ -954,25 +1319,50 @@ static void draw_button(float x, float y, float w, float h, const char *label,
 }
 
 /*
- * アシストパネル (待ち／受け入れ／おすすめ切り)。
- * 配置は x92..312, y54..158 で、ボタン列 (y8..50)、トグル
- * (x8..84, y84..152)、副露 (y168..)、手牌 (y200..) のどれとも
- * 重ならない。描画は下画面の最後に行う。
- * v1.12.2 までは「選択牌を切るとテンパイになる時だけ」表示していた
- * ため、ほとんどの局面で何も出ず「出ない」と受け取られた。
+ * アシストパネル (待ち／受け入れ／おすすめ切り／狙いやすい役)。
+ * 配置は x92..312, y54..166 の漆黒プレート。ボタン列 (y8..50)、
+ * トグル+補助ボタン (x8..84, y84..182)、副露 (y168..)、
+ * 手牌 (y200..) のどれとも重ならない。描画は下画面の最後。
  * 自分の捨て牌フェーズでは常時出し、非テンパイ時は切った後の
  * シャンテンと受け入れ (シャンテンが下がる牌) を示す。
- * おすすめ切りはシャンテン最小→受け入れ残枚数 (見えている牌を
- * 除く) 最大→孤立牌優先で、食い替え禁止牌とリーチ選択中の
- * 不可牌は候補から外す。リーチ中はツモ切りだけが候補。
+ * おすすめ切りはアシスト設定で変わる (core/assist.c):
+ *   標準   : シャンテン最小→受け入れ残枚数最大→孤立牌優先
+ *   高打点 : 役の可能性x翻 + ドラ/赤保持。受け入れ枚数は見ない
+ * 狙いやすい役は ★確定役を先に、可能性順に ＞／＝ で並べる
+ * (左ほど可能性が高い。モック確定形)。
  */
+static const char *assist_yaku_name(unsigned bit)
+{
+    switch (bit) {
+        case MJ_YAKU_RIICHI:     return "リーチ";
+        case MJ_YAKU_PINFU:      return "平和";
+        case MJ_YAKU_TANYAO:     return "断ヤオ";
+        case MJ_YAKU_IIPEIKOU:   return "一盃口";
+        case MJ_YAKU_RYANPEIKOU: return "二盃口";
+        case MJ_YAKU_CHIITOI:    return "七対子";
+        case MJ_YAKU_TOITOI:     return "対々和";
+        case MJ_YAKU_SANANKOU:   return "三暗刻";
+        case MJ_YAKU_JUNCHAN:    return "純チャン";
+        case MJ_YAKU_CHINITSU:   return "清一色";
+        case MJ_YAKU_SUUANKOU:   return "四暗刻";
+        case MJ_YAKU_CHUUREN:    return "九蓮宝燈";
+        case MJ_YAKU_RYUU:       return "緑一色";
+        case MJ_YAKU_IKKI:       return "一気通貫";
+        case MJ_YAKU_SANKANTSU:  return "三槓子";
+        case MJ_YAKU_SUUKANTSU:  return "四槓子";
+        default:                 return "";
+    }
+}
+
 static void draw_assist_panel(MjGame *g, const int *list, int n)
 {
     int visible[MJ_RANKS], riichi_ok[MJ_RANKS];
-    int best_rank = -1, best_sh = 99, best_uke = -1, best_support = 99;
-    int rank, sh_after, selected, r, p, i2;
+    int dora_ranks[MJG_MAX_DORA_INDICATORS];
+    int best_rank = -1, rank, sh_after, selected, r, p, i2;
     int counts[MJ_RANKS], tiles[MJ_RANKS], tile_kinds = 0, tile_total = 0;
     int furiten = 0, x;
+    MjAssistEval best_eval, sel_eval;
+    char yaku_line[192];
 
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 0) return;
 
@@ -980,36 +1370,32 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     for (p = 0; p < 2; p++)
         for (i2 = 0; i2 < g->discard_count[p]; i2++)
             visible[g->discards[p][i2]]++;
-    for (i2 = 0; i2 < g->dora_indicator_count; i2++)
+    for (i2 = 0; i2 < g->dora_indicator_count; i2++) {
         visible[g->dora_indicators[i2]]++;
+        dora_ranks[i2] = mjg_dora_rank(g->dora_indicators[i2]);
+    }
     mjg_riichi_discards(g, riichi_ok);
 
-    for (r = 0; r < MJ_RANKS; r++) {
-        int c[MJ_RANKS], sh, uke = 0, support = 0, t;
-        if (g->hands[0][r] == 0) continue;
-        if (r == g->forbidden_discard) continue;
-        if (g_riichi_select && !riichi_ok[r]) continue;
-        if (g->riichi[0] && r != g->drawn_tile) continue;
-        memcpy(c, g->hands[0], sizeof(c));
-        c[r]--;
-        sh = mj_shanten(c, g->meld_count[0]);
-        for (t = 0; t < MJ_RANKS; t++) {
-            if (c[t] >= 4) continue;
-            c[t]++;
-            if (mj_shanten(c, g->meld_count[0]) < sh)
-                uke += mj_remaining_count(visible, t);
-            c[t]--;
-        }
-        for (t = r - 2; t <= r + 2; t++)
-            if (t >= 0 && t < MJ_RANKS && t != r) support += g->hands[0][t];
-        if (sh < best_sh ||
-            (sh == best_sh && uke > best_uke) ||
-            (sh == best_sh && uke == best_uke && support < best_support)) {
-            best_rank = r;
-            best_sh = sh;
-            best_uke = uke;
-            best_support = support;
-        }
+    /* おすすめ切り (モード別)。リーチ中はツモ切りだけが候補 */
+    if (g->riichi[0]) {
+        int ok[MJ_RANKS] = {0};
+        if (g->drawn_tile >= 0) ok[g->drawn_tile] = 1;
+        mj_assist_best_discard(g->hands[0], g->melds[0], g->meld_count[0],
+                               g->suit, dora_ranks, g->dora_indicator_count,
+                               g->red_in_hand[0],
+                               mjg_aka_meld_count(g, 0),
+                               g->forbidden_discard, ok,
+                               g_assist_mode, visible,
+                               &best_rank, &best_eval);
+    } else {
+        mj_assist_best_discard(g->hands[0], g->melds[0], g->meld_count[0],
+                               g->suit, dora_ranks, g->dora_indicator_count,
+                               g->red_in_hand[0],
+                               mjg_aka_meld_count(g, 0),
+                               g->forbidden_discard,
+                               g_riichi_select ? riichi_ok : NULL,
+                               g_assist_mode, visible,
+                               &best_rank, &best_eval);
     }
 
     selected = (g_selected >= 0 && g_selected < n);
@@ -1019,6 +1405,11 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     memcpy(counts, g->hands[0], sizeof(counts));
     counts[rank]--;
     sh_after = mj_shanten(counts, g->meld_count[0]);
+    mj_assist_evaluate(counts, g->melds[0], g->meld_count[0], g->suit,
+                       dora_ranks, g->dora_indicator_count,
+                       mjg_aka_meld_count(g, 0) + g->red_in_hand[0] -
+                       ((rank == 4 && g->red_in_hand[0] > 0) ? 1 : 0),
+                       visible, &sel_eval);
 
     memset(tiles, 0, sizeof(tiles));
     if (sh_after == 0) {
@@ -1044,46 +1435,48 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
         tile_total += mj_remaining_count(visible, r);
     }
 
-    /* 外枠アクセント + 内側パネル */
-    C2D_DrawRectSolid(92, 54, 0.5f, 220, 104, COL_ACCENT);
-    C2D_DrawRectSolid(94, 56, 0.5f, 216, 100,
-                      C2D_Color32(0x0A, 0x1E, 0x12, 0xFF));
+    /* 漆黒プレート x92..312, y54..166 */
+    draw_plate(92, 54, 220, 112, g_assist_mode == MJ_ASSIST_HIGH);
+    /* モード表示タグ (右上) */
+    C2D_DrawRectSolid(254, 58, 0.5f, 50, 16,
+                      g_assist_mode == MJ_ASSIST_HIGH
+                          ? COL_PLATE_TEAL_DIM : COL_PLATE_BOT);
+    draw_text_center(279, 60, 0.42f,
+                     g_assist_mode == MJ_ASSIST_HIGH ? COL_ACCENT
+                                                     : COL_WHITE,
+                     "%s", assist_mode_name(g_assist_mode));
 
     if (!selected) {
-        if (sh_after == 0)
-            draw_text(100, 60, 0.55f, COL_ACCENT,
-                      "おすすめ %d%s切り テンパイ",
-                      rank + 1, suit_kanji(g->suit));
-        else
-            draw_text(100, 60, 0.55f, COL_ACCENT,
-                      "おすすめ %d%s切り %dシャンテン",
-                      rank + 1, suit_kanji(g->suit), sh_after);
+        draw_text(102, 58, 0.55f, COL_ACCENT, "おすすめ %d%s切り",
+                  rank + 1, suit_kanji(g->suit));
     } else if (sh_after == 0) {
-        draw_text(100, 60, 0.55f, COL_ACCENT, "待ち (%d%s切り)",
+        draw_text(102, 58, 0.55f, COL_ACCENT, "待ち (%d%s切り)",
                   rank + 1, suit_kanji(g->suit));
         if (furiten)
-            draw_text(204, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
-                      "フリテン (ツモのみ)");
+            draw_text(178, 58, 0.5f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "フリテン");
     } else {
-        draw_text(100, 60, 0.55f, COL_WHITE, "%d%s切ると %dシャンテン",
+        draw_text(102, 58, 0.55f, COL_WHITE, "%d%s切り %dシャンテン",
                   rank + 1, suit_kanji(g->suit), sh_after);
         if (rank == g->forbidden_discard)
-            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+            draw_text(216, 60, 0.45f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
                       "食い替え不可");
         else if (g_riichi_select && !riichi_ok[rank])
-            draw_text(216, 60, 0.55f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+            draw_text(216, 60, 0.45f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
                       "リーチ不可");
     }
+    /* 見出し下の金ライン */
+    C2D_DrawRectSolid(102, 76, 0.5f, 200, 1, COL_PLATE_GOLD_DIM);
 
     /* 待ち／受け入れ牌: 幅20・間隔22で9種すべて収まる */
-    x = 104;
+    x = 102;
     if (tile_kinds == 0)
-        draw_text(100, 86, 0.55f, COL_WHITE, "受け入れなし");
+        draw_text(102, 88, 0.55f, COL_WHITE, "受け入れなし");
     for (r = 0; r < MJ_RANKS; r++) {
         if (!tiles[r]) continue;
-        draw_tile_tex(x, 78, 20, r, g->suit, 1, 0.0f,
+        draw_tile_tex(x, 80, 20, r, g->suit, 1, 0.0f,
                       C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
-        draw_text(x, 107, 0.45f, COL_WHITE, "残%d",
+        draw_text(x, 108, 0.42f, COL_WHITE, "残%d",
                   mj_remaining_count(visible, r));
         if (sh_after == 0) {
             MjHand hand;
@@ -1099,25 +1492,52 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
             ctx.win_tile = r;
             ctx.is_dealer = g->dealer == 0;
             if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0)
-                draw_text(x, 122, 0.4f, C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF),
+                draw_text(x, 120, 0.36f, C2D_Color32(0xFF, 0xCF, 0x7A, 0xFF),
                           "役なし");
         }
         x += 22;
     }
     if (sh_after != 0 && tile_kinds > 0)
-        draw_text(100, 122, 0.5f, COL_WHITE, "受け入れ %d枚", tile_total);
+        draw_text(102, 120, 0.45f, COL_WHITE, "受け入れ %d枚", tile_total);
 
-    if (!selected)
-        draw_text(100, 138, 0.5f, COL_WHITE, "牌を選んでください");
+    /* 狙いやすい役: ★確定を先に、可能性順に ＞／＝ (左ほど高い) */
+    yaku_line[0] = '\0';
+    strcat(yaku_line, "狙い ");
+    for (i2 = 0; i2 < sel_eval.yaku_count && i2 < 5; i2++) {
+        const MjAssistYaku *y = &sel_eval.yaku[i2];
+        if (i2 > 0) {
+            const MjAssistYaku *prev = &sel_eval.yaku[i2 - 1];
+            if (prev->confirmed && y->confirmed)
+                strcat(yaku_line, " ");
+            else if (prev->confirmed ||
+                     prev->possibility - y->possibility > 10)
+                strcat(yaku_line, " ＞ ");
+            else
+                strcat(yaku_line, " ＝ ");
+        }
+        if (y->confirmed) strcat(yaku_line, "★");
+        strcat(yaku_line, assist_yaku_name(y->yaku_bit));
+    }
+    draw_text_fit(102, 134, 200, 0.45f,
+                  C2D_Color32(0xBF, 0xE8, 0xC8, 0xFF), yaku_line);
+
+    if (!selected) {
+        if (sh_after == 0)
+            draw_text(102, 150, 0.48f, COL_WHITE,
+                      "テンパイ・牌を選んでください");
+        else
+            draw_text(102, 150, 0.48f, COL_WHITE,
+                      "%dシャンテン・牌を選んでください", sh_after);
+    }
     else if (best_rank == rank)
-        draw_text(100, 138, 0.5f, COL_ACCENT, "おすすめの切りです");
-    else if (best_rank >= 0 && best_sh == 0)
-        draw_text(100, 138, 0.5f, COL_WHITE, "おすすめ: %d%s切り (テンパイ)",
+        draw_text(102, 150, 0.48f, COL_ACCENT, "おすすめの切りです");
+    else if (best_rank >= 0 && best_eval.shanten == 0)
+        draw_text(102, 150, 0.48f, COL_WHITE, "おすすめ: %d%s切り (テンパイ)",
                   best_rank + 1, suit_kanji(g->suit));
     else if (best_rank >= 0)
-        draw_text(100, 138, 0.5f, COL_WHITE,
+        draw_text(102, 150, 0.48f, COL_WHITE,
                   "おすすめ: %d%s切り (%dシャンテン)",
-                  best_rank + 1, suit_kanji(g->suit), best_sh);
+                  best_rank + 1, suit_kanji(g->suit), best_eval.shanten);
 }
 
 static void draw_game_bottom(void)
@@ -1170,6 +1590,13 @@ static void draw_game_bottom(void)
                          1, 1.0f))
         draw_button(8, 120, 76, 32, "自動和了", g_auto_win, COL_BTN);
 
+    /* アシスト設定ボタン (トグル列の下、漆黒プレート) */
+    draw_plate(8, 156, 76, 26, g_assist_mode == MJ_ASSIST_HIGH);
+    draw_text_center(46, 161, 0.5f,
+                     g_assist_mode == MJ_ASSIST_HIGH ? COL_ACCENT
+                                                     : COL_WHITE,
+                     "%s", assist_mode_name(g_assist_mode));
+
     /* 自分の状態表示 */
     {
         int total = mj_tile_total(g->hands[0]);
@@ -1186,9 +1613,9 @@ static void draw_game_bottom(void)
         /* リーチ中/フリテンはトグル下の左列へ。旧配置 (x200) は
          * アシストパネルに覆われて読めなかった。 */
         if (g->riichi[0])
-            draw_text(8, 158, 0.55f, COL_ACCENT, "リーチ中");
+            draw_text(8, 188, 0.5f, COL_ACCENT, "リーチ中");
         if (mjg_is_furiten(g, 0) && sh == 0)
-            draw_text(8, 176, 0.55f,
+            draw_text(84, 188, 0.5f,
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
@@ -1208,9 +1635,9 @@ static void draw_game_bottom(void)
                 int ok[MJ_RANKS];
                 int gray = g_riichi_select &&
                            (!mjg_riichi_discards(g, ok) || !ok[list[i]]);
-                if (list[i] == 4 && g->red_in_hand[0] && !red_shown) {
+                if (list[i] == 4 && red_shown < g->red_in_hand[0]) {
                     g_next_tile_red = 1;
-                    red_shown = 1;
+                    red_shown++;
                 }
                 draw_tile_tex(x, y, HAND_TILE_W, list[i], g->suit, 1, 0.0f,
                               gray ? C2D_Color32(0x40, 0x40, 0x40, 0xFF)
@@ -1318,17 +1745,13 @@ static void draw_result_top(void)
                 y += 26;
             }
         }
-        if (r->is_yakuman) {
+        {
+            char bonus[64] = "";
             const char *prefix = r->yakuman_count >= 6 ? "六倍"
                                : r->yakuman_count == 5 ? "五倍"
                                : r->yakuman_count == 4 ? "四倍"
                                : r->yakuman_count == 3 ? "トリプル"
                                : r->yakuman_count == 2 ? "ダブル" : "";
-            draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%s役満 %d点",
-                             prefix, g->win_points);
-        } else if (r->dora_count > 0 || r->uradora_count > 0 ||
-                   r->aka_count > 0) {
-            char bonus[64] = "";
             if (r->dora_count > 0)
                 snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
                          "ドラ%d ", r->dora_count);
@@ -1338,18 +1761,37 @@ static void draw_result_top(void)
             if (r->aka_count > 0)
                 snprintf(bonus + strlen(bonus), sizeof(bonus) - strlen(bonus),
                          "赤ドラ%d ", r->aka_count);
-            draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
-                             "%d翻 %d符 %d点 (%s)",
-                             r->han, r->fu, g->win_points, bonus);
-        } else
-            draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%d翻 %d符 %d点",
-                             r->han, r->fu, g->win_points);
+            if (r->aotenjou) {
+                /* 青天井: 役満でも翻・符と実点数を出す */
+                draw_text_center(200, y + 4, 0.62f, COL_ACCENT,
+                                 "青天井 %s%s %d翻 %d符",
+                                 prefix, r->is_yakuman ? "役満" : "",
+                                 r->han, r->fu);
+                draw_text_center(200, y + 30, 0.72f, COL_ACCENT, "%s点%s",
+                                 fmt_points(g->win_points),
+                                 bonus[0] ? " " : "");
+                if (bonus[0])
+                    draw_text_center(200, y + 56, 0.5f, COL_WHITE,
+                                     "(%s)", bonus);
+            } else if (r->is_yakuman) {
+                draw_text_center(200, y + 4, 0.7f, COL_ACCENT, "%s役満 %s点",
+                                 prefix, fmt_points(g->win_points));
+            } else if (bonus[0]) {
+                draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
+                                 "%d翻 %d符 %s点 (%s)",
+                                 r->han, r->fu, fmt_points(g->win_points),
+                                 bonus);
+            } else
+                draw_text_center(200, y + 4, 0.7f, COL_ACCENT,
+                                 "%d翻 %d符 %s点",
+                                 r->han, r->fu, fmt_points(g->win_points));
+        }
         if (g->kyoutaku_gained > 0)
             draw_text_center(200, y + 36, 0.55f, COL_WHITE,
                              "供託 +%d点", g->kyoutaku_gained);
     }
-    draw_text_center(200, 208, 0.6f, COL_WHITE, "あなた: %d / CPU: %d",
-                     g->scores[0], g->scores[1]);
+    draw_text_center(200, 208, 0.55f, COL_WHITE, "あなた: %s / CPU: %s",
+                     fmt_points(g->scores[0]), fmt_points(g->scores[1]));
 }
 
 static void draw_result_bottom(void)
@@ -1424,6 +1866,7 @@ int main(int argc, char *argv[])
      * 同梱フォントは romfs の font.bcfnt (M PLUS Rounded 1c のサブセットを
      * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
     romfsInit();
+    settings_load();
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
     g_buttons = C2D_SpriteSheetLoad("romfs:/buttons.t3x");
     g_font = C2D_FontLoad("romfs:/font.bcfnt");
@@ -1454,16 +1897,91 @@ int main(int argc, char *argv[])
             if (down & KEY_SELECT) enter_update();
             if (down & (KEY_DUP | KEY_DLEFT))  g_suit_sel = (g_suit_sel + 2) % 3;
             if (down & (KEY_DDOWN | KEY_DRIGHT)) g_suit_sel = (g_suit_sel + 1) % 3;
+            if (down & KEY_X) {
+                g_settings_sel = 0;
+                g_ui = UI_SETTINGS;
+            }
             if (down & KEY_A) start_game();
-            if (touch_down && tx >= 40 && tx < 280) {
+            if (touch_down) {
                 int i;
-                if (ty >= 212 && ty < 236) {
+                if (tx >= TITLE_GEAR_X && tx < TITLE_GEAR_X + TITLE_GEAR_W &&
+                    ty >= TITLE_GEAR_Y && ty < TITLE_GEAR_Y + TITLE_GEAR_H) {
+                    /* 歯車タップで設定画面 */
+                    g_settings_sel = 0;
+                    g_ui = UI_SETTINGS;
+                } else if (tx >= TITLE_SUIT_X && tx < TITLE_SUIT_X + 288 &&
+                           ty >= TITLE_UPDATE_Y &&
+                           ty < TITLE_UPDATE_Y + TITLE_UPDATE_H) {
                     enter_update();
-                } else for (i = 0; i < 3; i++) {
-                    int y = 56 + i * 52;
-                    if (ty >= y && ty < y + 42) {
-                        if (g_suit_sel == i) start_game();
-                        else g_suit_sel = i;
+                } else if (tx >= TITLE_SUIT_X &&
+                           tx < TITLE_SUIT_X + TITLE_SUIT_W) {
+                    for (i = 0; i < 3; i++) {
+                        int y = TITLE_SUIT_Y0 + i * TITLE_SUIT_PITCH;
+                        if (ty >= y && ty < y + TITLE_SUIT_H) {
+                            if (g_suit_sel == i) start_game();
+                            else g_suit_sel = i;
+                        }
+                    }
+                }
+            }
+        } else if (g_ui == UI_SETTINGS) {
+            if (down & KEY_B) {
+                g_ui = UI_TITLE;
+            } else {
+                if (down & KEY_DUP)
+                    g_settings_sel = (g_settings_sel + 5) % 6;
+                if (down & KEY_DDOWN)
+                    g_settings_sel = (g_settings_sel + 1) % 6;
+                if (g_settings_sel < 5) {
+                    if (g_settings_sel == 4) {
+                        /* 赤ドラ枚数: 左右で増減、A で次の枚数へ循環 */
+                        if (down & KEY_DLEFT)
+                            settings_set_value(4, g_aka_count - 1);
+                        if (down & KEY_DRIGHT)
+                            settings_set_value(4, g_aka_count + 1);
+                        if (down & KEY_A)
+                            settings_set_value(4, (g_aka_count + 1) %
+                                               (MJG_MAX_AKA + 1));
+                    } else {
+                        if (down & KEY_DLEFT)
+                            settings_set_value(g_settings_sel, 0);
+                        if (down & KEY_DRIGHT)
+                            settings_set_value(g_settings_sel, 1);
+                        if (down & KEY_A) {
+                            int val = g_settings_sel == 0
+                                ? (int)g_assist_mode
+                                : g_settings_sel == 1 ? g_naki_nashi
+                                : g_settings_sel == 2 ? g_auto_win
+                                                      : g_aotenjou;
+                            settings_set_value(g_settings_sel, !val);
+                        }
+                    }
+                } else if (down & KEY_A) {
+                    g_ui = UI_TITLE;
+                }
+                if (touch_down) {
+                    int i;
+                    if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
+                        ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
+                        g_ui = UI_TITLE;
+                    } else for (i = 0; i < 5; i++) {
+                        int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
+                        if (ty >= y && ty < y + SET_ROW_H &&
+                            tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W) {
+                            g_settings_sel = i;
+                            if (i == 4) {
+                                int k;
+                                for (k = 0; k <= MJG_MAX_AKA; k++)
+                                    if (tx >= 152 + k * 27 &&
+                                        tx < 152 + k * 27 + 26)
+                                        settings_set_value(4, k);
+                            } else if (tx >= SET_SEG_L_X &&
+                                       tx < SET_SEG_L_X + SET_SEG_W)
+                                settings_set_value(i, 0);
+                            else if (tx >= SET_SEG_R_X &&
+                                     tx < SET_SEG_R_X + SET_SEG_W)
+                                settings_set_value(i, 1);
+                        }
                     }
                 }
             }
@@ -1526,6 +2044,7 @@ int main(int argc, char *argv[])
         C2D_TargetClear(g_top, COL_BG_TOP);
         C2D_SceneBegin(g_top);
         if (g_ui == UI_TITLE) draw_title_top();
+        else if (g_ui == UI_SETTINGS) draw_settings_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
         else draw_result_top();
@@ -1533,6 +2052,7 @@ int main(int argc, char *argv[])
         C2D_TargetClear(g_bottom, COL_BG_BOT);
         C2D_SceneBegin(g_bottom);
         if (g_ui == UI_TITLE) draw_title_bottom();
+        else if (g_ui == UI_SETTINGS) draw_settings_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();
         else draw_result_bottom();
