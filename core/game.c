@@ -284,7 +284,9 @@ static void finish_ryuukyoku(MjGame *g)
     /* 流し満貫: 河が全てヤオ九牌で、1枚も鳴かれていない */
     for (p = 0; p < MJG_PLAYERS; p++) {
         int i, dn = clamp_count(g->discard_count[p], MJG_MAX_DISCARDS);
-        int ok = dn > 0 && !g->called_from[p];
+        /* 役満縛りでは流し満貫 (満貫払い) は成立しない */
+        int ok = dn > 0 && !g->called_from[p] &&
+                 g->shibari != MJG_SHIBARI_YAKUMAN;
         for (i = 0; i < dn; i++) {
             int r = g->discards[p][i];
             if (r != 0 && r != 8) ok = 0;

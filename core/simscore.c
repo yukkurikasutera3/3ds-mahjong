@@ -45,6 +45,13 @@ int sim_can_add_to_hand(int hand_n, int meld_n, int has_win)
     return hand_n + 3 * meld_n + (has_win ? 1 : 0) < 14;
 }
 
+int sim_fourteenth_is_win(int hand_n, int meld_n, int has_win)
+{
+    if (has_win) return 0;
+    if (hand_n < 0 || meld_n < 0 || meld_n > SIM_MAX_MELDS) return 0;
+    return hand_n >= 13 - 3 * meld_n;
+}
+
 int sim_can_add_meld(int hand_n, int meld_n)
 {
     if (hand_n < 0 || hand_n > 13) return 0;

@@ -449,6 +449,16 @@ int main(void)
     CHECK(sim_can_add_to_hand(10, 1, 0) == 0);  /* 副露1組なら手牌10まで */
     CHECK(sim_can_add_to_hand(0, 4, 0) == 1);
     CHECK(sim_can_add_to_hand(1, 4, 0) == 0);
+    /* 回帰 (2026-12-23 本人報告): 14枚目が選択不可だった。
+       手牌上限到達+和了牌未選択では次の1枚が和了牌になる */
+    CHECK(sim_fourteenth_is_win(13, 0, 0) == 1);
+    CHECK(sim_fourteenth_is_win(12, 0, 0) == 0);
+    CHECK(sim_fourteenth_is_win(13, 0, 1) == 0);
+    CHECK(sim_fourteenth_is_win(10, 1, 0) == 1);
+    CHECK(sim_fourteenth_is_win(9, 1, 0) == 0);
+    CHECK(sim_fourteenth_is_win(1, 4, 0) == 1);
+    CHECK(sim_fourteenth_is_win(0, 4, 0) == 0);
+    CHECK(sim_fourteenth_is_win(-1, 0, 0) == 0);
     /* 字牌手牌そのもの (手牌13枚+和了牌 白) は正しく評価できる */
     in = base_input();
     set_hand(&in, "1112223334445z");   /* 東東東南南南西西西北北北白 */

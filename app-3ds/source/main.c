@@ -2445,11 +2445,12 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                      yaku_name(bit));
             rows[n].yakuman = is_yakuman;
-            if (is_yakuman && !r->aotenjou) {
+            if (bit == MJ_YAKU_KAZOE) {
+                snprintf(rows[n].han, sizeof(rows[n].han), "役満");
+            } else if (is_yakuman && !r->aotenjou) {
                 int han = mj_yaku_han(bit, menzen);
                 snprintf(rows[n].han, sizeof(rows[n].han), "%s",
-                         bit == MJ_YAKU_KAZOE ? "役満"
-                         : han >= 26 ? "ダブル役満" : "役満");
+                         han >= 26 ? "ダブル役満" : "役満");
             } else {
                 snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
                          mj_yaku_han(bit, menzen));
@@ -2813,7 +2814,8 @@ static void yakuman_label(char *buf, size_t size, int count)
 static const char *limit_label(const MjEvalResult *r, char *buf, size_t size)
 {
     if (r->aotenjou)
-        return r->is_yakuman ? "役満＋一般役" : "青天井";
+        return (r->yaku_mask & MJ_YAKU_KAZOE) ? "数え役満"
+             : r->is_yakuman ? "役満＋一般役" : "青天井";
     if (r->is_yakuman) {
         yakuman_label(buf, size, r->yakuman_count);
         return buf;
@@ -3273,7 +3275,9 @@ static void draw_result_bottom(void)
         if (g->win_result.aotenjou)
             draw_text_center_fit(
                 160, 164, 292, 0.42f, fx_col(0x9D, 0xB8, 0xAB, move_alpha),
-                g->win_result.is_yakuman
+                (g->win_result.yaku_mask & MJ_YAKU_KAZOE)
+                    ? "青天井: 数え役満も実翻数のまま計算"
+                    : g->win_result.is_yakuman
                     ? "青天井: 役満13翻＋一般役＋ドラを複合加算"
                     : "青天井: 満貫打ち切りなし");
     } else {
@@ -3694,9 +3698,11 @@ static int sim_can_add(int tile, int red)
             return 0;
     }
     switch (g_sim_target) {
-    case 0:  /* 手牌 (上限13-3*副露数。14枚目は和了牌へ) */
-        return sim_can_add_to_hand(g_sim.hand_n, g_sim.meld_n,
-                                   g_sim.win_tile >= 0) &&
+    case 0:  /* 手牌 (上限13-3*副露数。14枚目は和了牌として選べる) */
+        return (sim_can_add_to_hand(g_sim.hand_n, g_sim.meld_n,
+                                    g_sim.win_tile >= 0) ||
+                sim_fourteenth_is_win(g_sim.hand_n, g_sim.meld_n,
+                                      g_sim.win_tile >= 0)) &&
                sim_used_count(tile) < 4;
     case 1:  /* 副露 (手牌上限13-3*副露を破らない) */
         if (!sim_can_add_meld(g_sim.hand_n, g_sim.meld_n)) return 0;
@@ -3732,11 +3738,17 @@ static int sim_can_add(int tile, int red)
 
 static void sim_add_tile(int tile, int red)
 {
+    /* 手牌が上限で和了牌が未選択なら、タップした牌が14枚目
+     * (和了牌) になる。入れる先を切り替えなくても選べる。 */
+    int orig_target = g_sim_target;
+    int as_win = (g_sim_target == 0 &&
+                  sim_fourteenth_is_win(g_sim.hand_n, g_sim.meld_n,
+                                        g_sim.win_tile >= 0));
     if (!sim_can_add(tile, red)) {
         if (g_sim_target == 0 &&
             !sim_can_add_to_hand(g_sim.hand_n, g_sim.meld_n,
-                                 g_sim.win_tile >= 0))
-            sim_set_msg("手牌は13枚までです。和了牌を選んでください");
+                                 g_sim.win_tile >= 0) && !as_win)
+            sim_set_msg("14枚揃っています。牌を外してから入れてください");
         else if ((g_sim_target == 1 || g_sim_target == 2) &&
                  !sim_can_add_meld(g_sim.hand_n, g_sim.meld_n))
             sim_set_msg("手牌が多すぎます。先に手牌を外してください");
@@ -3748,6 +3760,7 @@ static void sim_add_tile(int tile, int red)
         return;
     }
     sim_push_undo();
+    if (as_win) g_sim_target = 3;
     switch (g_sim_target) {
     case 0:
         g_sim.hand[g_sim.hand_n].tile = tile;
@@ -3813,7 +3826,15 @@ static void sim_add_tile(int tile, int red)
         g_sim.ura_n++;
         break;
     }
-    if (g_sim_target != 1 && g_sim_target != 2)
+    if (as_win)
+        sim_set_msg("14枚目を和了牌にしました");
+    else if (orig_target <= 2 &&
+             sim_fourteenth_is_win(g_sim.hand_n, g_sim.meld_n,
+                                   g_sim.win_tile >= 0)) {
+        /* 手牌・副露が揃ったら入れる先を和了牌へ自動で切り替える */
+        g_sim_target = 3;
+        sim_set_msg("14枚目 (和了牌) をタップしてください");
+    } else if (g_sim_target != 1 && g_sim_target != 2)
         sim_set_msg("");
 }
 

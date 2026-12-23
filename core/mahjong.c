@@ -780,9 +780,12 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     if (ev_ctx->aotenjou) {
         /* 青天井: 数え役満に丸めず実翻数のまま伸ばす。
          * 役満は 13翻×倍数として、一般役 (清一色・対々和等) と
-         * ドラ類も複合加算する (2026-12-23 本人指示)。 */
+         * ドラ類も複合加算する (2026-12-23 本人指示)。
+         * ただし13翻以上は数え役満として is_yakuman を立てる
+         * (役満縛りで和了できない不具合の修正。点数は実翻数のまま)。 */
         if (yakuman_count > 0)
             han += 13 * yakuman_count;
+        else if (han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
     } else {
         /* 数え役満は役満と複合しない */
         if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
@@ -967,9 +970,12 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
             yakuman_count = (ev_all_green ? 1 : 0) +
                             (ctx->tenhou ? 1 : 0) + (ctx->chiihou ? 1 : 0);
             if (ctx->aotenjou) {
-                /* 青天井: 役満でも一般役・ドラ類を複合加算 */
+                /* 青天井: 役満でも一般役・ドラ類を複合加算。
+                 * 13翻以上は数え役満として is_yakuman を立てる
+                 * (通常形と同じ。役満縛り対策)。 */
                 if (yakuman_count > 0)
                     han += 13 * yakuman_count;
+                else if (han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
             } else {
                 if (yakuman_count == 0 && han >= 13) { mask |= MJ_YAKU_KAZOE; yakuman_count = 1; }
                 if (yakuman_count > 0) han = 13 * yakuman_count;

@@ -252,8 +252,13 @@ int main(void)
         ctx.aotenjou = 1;
         mj_evaluate(&hand, &ctx, &r);
         check("aotenjou eval: han exceeds 13, no kazoe cap",
-              r.han > 13 && !(r.yaku_mask & MJ_YAKU_KAZOE) &&
-              r.aotenjou == 1 && mj_points_cmp(r.total_points, mj_points_from_ll(32000)) > 0);
+              r.han > 13 && r.aotenjou == 1 &&
+              mj_points_cmp(r.total_points, mj_points_from_ll(32000)) > 0);
+        /* 回帰 (2026-12-23 本人報告): 青天井でも13翻以上は
+           数え役満として is_yakuman が立つ (役満縛りで和了不可だった) */
+        check("aotenjou eval: kazoe is yakuman",
+              r.is_yakuman && r.yakuman_count == 1 &&
+              (r.yaku_mask & MJ_YAKU_KAZOE));
         ctx.aotenjou = 0;
         mj_evaluate(&hand, &ctx, &r);
         check("aotenjou off eval: kazoe yakuman 32000",
@@ -309,6 +314,14 @@ int main(void)
         mj_evaluate(&hand, &ctx, &r);
         check("aotenjou tenhou chiitoi + general han 22",
               r.han == 22 && (r.yaku_mask & MJ_YAKU_TENHOU) &&
+              (r.yaku_mask & MJ_YAKU_CHIITOI));
+        /* 七対子形でも青天井の数え役満は is_yakuman が立つ */
+        ctx.tenhou = 0; ctx.is_dealer = 0; ctx.riichi = 1;
+        ctx.dora_count = 4;
+        mj_evaluate(&hand, &ctx, &r);
+        check("aotenjou chiitoi kazoe is yakuman",
+              r.han >= 13 && r.is_yakuman &&
+              (r.yaku_mask & MJ_YAKU_KAZOE) &&
               (r.yaku_mask & MJ_YAKU_CHIITOI));
     }
 

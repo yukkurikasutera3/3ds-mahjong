@@ -122,6 +122,14 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out);
 int sim_can_add_to_hand(int hand_n, int meld_n, int has_win);
 
 /*
+ * 次の1枚が14枚目 (和了牌) になる状態か。手牌が上限
+ * 13 - 3*副露数 に達していて和了牌が未選択なら真。
+ * UI はこの状態でパレットを薄くせず、タップした牌を
+ * そのまま和了牌として入れる (14枚目が選択不可になる不具合対策)。
+ */
+int sim_fourteenth_is_win(int hand_n, int meld_n, int has_win);
+
+/*
  * 副露・暗槓をもう1組入れられるか。追加後も手牌が上限
  * 13 - 3*(副露数+1) を超えず、和了牌の分 (14枚目) を残せる
  * 場合だけ可。形の枚数14未満だけ見ると、手牌11枚+副露1組の

@@ -985,6 +985,31 @@ int main(void)
         g.hands[0][3] = 1; g.hands[0][4] = 2; g.hands[0][5] = 1;
         g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 3;
         CHECK(mjg_can_tsumo(&g, NULL));
+        /* 回帰 (2026-12-23 本人報告): 青天井+役満縛りで
+           数え役満でも和了できなかった */
+        memset(g.hands[0], 0, sizeof(g.hands[0]));
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 3; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 1;
+        g.aotenjou = 1;
+        g.shibari = MJG_SHIBARI_YAKUMAN;
+        g.dora_indicator_count = 2;
+        g.dora_indicators[0] = 3;   /* ドラ5 */
+        g.dora_indicators[1] = 3;
+        g.drawn_tile = 4;
+        {
+            MjEvalResult r;
+            CHECK(mjg_can_tsumo(&g, &r));
+            CHECK(r.han >= 13 && r.is_yakuman &&
+                  (r.yaku_mask & MJ_YAKU_KAZOE));
+        }
+        /* 役満縛りでは流し満貫は成立しない */
+        setup_ryuukyoku_case(&g, 0, 1, 0);
+        g.shibari = MJG_SHIBARI_YAKUMAN;
+        g.discards[0][0] = 0; g.discards[0][1] = 8; g.discards[0][2] = 0;
+        g.discard_count[0] = 3;
+        CHECK(mjg_decline_call(&g));
+        CHECK(g.nagashi[0] == 0 && g.nagashi_points[0] == 0);
     }
 
 
