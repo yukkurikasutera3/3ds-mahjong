@@ -2677,7 +2677,7 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
                 if (dr >= 0 && dr < MJ_RANKS) visible[dr]++;
             }
         }
-        for (i2 = 0; i2 < clamp_count(dora_n,
+        for (i2 = 0; i2 < clamp_count(g->dora_indicator_count,
                                       MJG_MAX_DORA_INDICATORS); i2++) {
             int ind = g->dora_indicators[i2];
             if (ind < 0 || ind >= MJ_RANKS) continue;
@@ -2879,21 +2879,22 @@ static void draw_game_bottom(void)
         }
     } else if (g->phase == MJG_PHASE_DISCARD && g->turn == 0) {
         int kan_opts[MJ_RANKS];
-        if (!draw_img_button(8, 8, BTN_IMG_TSUMO, mjg_can_tsumo(g, NULL), 1.0f))
-            draw_button(8, 8, 86, 42, "ツモ", mjg_can_tsumo(g, NULL), COL_BTN_RON);
+        int can_tsumo = mjg_can_tsumo(g, NULL);
+        int can_riichi = mjg_can_riichi(g);
+        int can_kan = mjg_kan_options(g, kan_opts) > 0;
+        if (!draw_img_button(8, 8, BTN_IMG_TSUMO, can_tsumo, 1.0f))
+            draw_button(8, 8, 86, 42, "ツモ", can_tsumo, COL_BTN_RON);
         if (g_riichi_select) {
             /* 素材にない文言なので、プレート色に寄せたテキストボタン */
             C2D_DrawRectSolid(112, 8, 0.5f, 96, 42,
                               C2D_Color32(0x12, 0x3A, 0x4A, 0xFF));
             draw_text_center(160, 17, 0.6f, COL_ACCENT, "リーチ取消");
         } else if (!draw_img_button(112, 8, BTN_IMG_RIICHI,
-                                    mjg_can_riichi(g), 1.0f)) {
-            draw_button(112, 8, 96, 42, "リーチ", mjg_can_riichi(g), COL_BTN);
+                                    can_riichi, 1.0f)) {
+            draw_button(112, 8, 96, 42, "リーチ", can_riichi, COL_BTN);
         }
-        if (!draw_img_button(224, 8, BTN_IMG_KAN,
-                             mjg_kan_options(g, kan_opts) > 0, 1.0f))
-            draw_button(224, 8, 84, 42, "カン",
-                        mjg_kan_options(g, kan_opts) > 0, COL_BTN);
+        if (!draw_img_button(224, 8, BTN_IMG_KAN, can_kan, 1.0f))
+            draw_button(224, 8, 84, 42, "カン", can_kan, COL_BTN);
     }
 
     /* トグル: 鳴きなし / 自動和了 (ON/OFF 画像) */
@@ -2960,16 +2961,20 @@ static void draw_game_bottom(void)
         int separated = player_drawn_separated(g, n);
         int drawn_idx = separated ? n - 1 : -1;
         int red_shown = 0;
+        /* リーチできる切りは手牌ごとに判定し直さず1回だけ求める
+         * (牌の数だけシャンテン計算が走っていた) */
+        int riichi_ok[MJ_RANKS];
+        int riichi_ok_valid = g_riichi_select &&
+                              mjg_riichi_discards(g, riichi_ok);
         for (i = 0; i < n; i++) {
             int x = hand_tile_x(i, n, separated);
             int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
             /* 選択は浮き上がり + tint。牌の周りに枠は描かない。
              * リーチ選択中は切れない牌をグレーアウトする */
             {
-                int ok[MJ_RANKS];
                 int gray = g_riichi_select &&
                            (list[i] < 0 || list[i] >= MJ_RANKS ||
-                            !mjg_riichi_discards(g, ok) || !ok[list[i]]);
+                            !riichi_ok_valid || !riichi_ok[list[i]]);
                 if (list[i] == 4 && red_shown < g->red_in_hand[0]) {
                     g_next_tile_red = 1;
                     red_shown++;
@@ -4617,7 +4622,24 @@ static SimStatus sim_evaluate_current(SimResult *r)
         in.aka_suits_mask |= 1 << (g_sim.win_tile / 9);
     in.honba = g_sim.honba;
     in.kyotaku = g_sim.kyotaku;
-    return sim_evaluate(&in, r);
+    /* 上画面と下画面 (条件/ローカル) が毎フレーム評価するため、
+     * 入力が変わっていなければ前回の結果を返す */
+    {
+        static SimInput cached_in;
+        static SimResult cached_r;
+        static SimStatus cached_st;
+        static int cached_valid = 0;
+        if (cached_valid &&
+            memcmp(&cached_in, &in, sizeof(in)) == 0) {
+            *r = cached_r;
+            return cached_st;
+        }
+        cached_st = sim_evaluate(&in, &cached_r);
+        cached_in = in;
+        cached_valid = 1;
+        *r = cached_r;
+        return cached_st;
+    }
 }
 
 /* シミュレーション牌を描く。画像そのまま、枠は足さない。

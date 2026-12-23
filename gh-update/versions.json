@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.19.2",
+      "version_code": 11902,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.2/mahjong-3ds.cia",
+      "cia_size": 2175936,
+      "cia_sha256": "a8fe715f51a274da8acc7247a8b8995d5af88bdfac50f162fc1ed66f23c87333",
+      "blocked": false,
+      "reason": "",
+      "note": "スペック修正（シャンテンキャッシュ等で描画時の再計算を削減）"
+    },
+    {
       "version": "1.19.1",
       "version_code": 11901,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.19.1/mahjong-3ds.cia",
