@@ -1,0 +1,116 @@
+<!doctype html><meta charset="utf-8"><title>点数シミュレーション モック（手牌組み立て）</title>
+<style>
+@font-face{font-family:Yuji;src:url(fonts/YujiSyuku.ttf)}
+@font-face{font-family:Shippori;src:url(fonts/ShipporiMincho.ttf)}
+body{background:#10151c;color:#e8f0ea;font-family:Shippori,serif;margin:16px}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.cap{font-size:12px;color:#9db8ab;margin-top:6px;width:320px;line-height:1.5}
+.screen{width:320px;height:240px;background:linear-gradient(#1a2432,#0c1219);border:2px solid #c9a84c;border-radius:10px;box-sizing:border-box;padding:5px 8px;position:relative;overflow:hidden}
+h1{font-family:Yuji,serif;font-size:16px;color:#f2d98c;margin:0;text-align:center;letter-spacing:2px;line-height:1.25}
+.tile{position:relative;display:inline-block;flex:none}
+.tile img{position:absolute;inset:0;width:100%;height:100%}
+.tile.win{box-shadow:0 0 6px 2px #7fe3d0;border-radius:3px}
+.tile.win:after{content:"和";position:absolute;top:-7px;right:-3px;font-size:9px;color:#0c1219;background:#7fe3d0;border-radius:3px;padding:0 2px;font-weight:bold}
+.tile.side{transform:rotate(90deg)}
+.hand{text-align:center;margin:7px 0 3px;min-height:31px}.hand .tile{margin:0 .5px;vertical-align:bottom}
+.hand .gap{display:inline-block;width:7px}
+.targets{display:flex;gap:3px;margin:3px 0}
+.targets span{flex:1;text-align:center;font-size:11px;border:1px solid #3a5a50;border-radius:4px;padding:2px 0;color:#b8c8c0;white-space:nowrap}
+.targets .on{background:#0f4a42;color:#f2d98c;border-color:#7fe3d0}
+.pal{display:flex;align-items:center;gap:2px;margin:2px 0}
+.pal .lab{width:16px;font-size:11px;color:#f2d98c;text-align:center;flex:none}
+.pal .tile{cursor:pointer}
+.pal .dim{opacity:.25}
+.foot{display:flex;gap:4px;margin-top:4px}
+.foot span{flex:1;text-align:center;font-size:12px;border:1px solid #8a7434;border-radius:5px;padding:3px 0;background:rgba(0,0,0,.5)}
+.foot .go{background:#0f4a42;color:#f2d98c;border-color:#7fe3d0;font-weight:bold}
+.plate{background:rgba(0,0,0,.55);border:1px solid #8a7434;border-radius:7px;margin:3px 0;padding:3px 7px;font-size:12px}
+.chips{display:flex;gap:3px;flex-wrap:wrap}
+.chips span{font-size:10px;border:1px solid #3a5a50;border-radius:9px;padding:1px 5px;color:#8aa79a;white-space:nowrap}
+.chips .on{background:#0f4a42;color:#f2d98c;border-color:#7fe3d0}
+.seg{display:flex;gap:3px}.seg span{white-space:nowrap;border:1px solid #3a5a50;padding:1px 9px;border-radius:4px;font-size:11px;color:#b8c8c0}
+.seg .on{background:#0f4a42;color:#f2d98c;border-color:#7fe3d0}
+.cond{display:flex;justify-content:space-between;align-items:center;margin:3px 0}
+.yaku{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px}
+.yaku b{color:#f2d98c;font-weight:normal}
+.result{border:1px solid #7fe3d0;border-radius:8px;background:rgba(15,74,66,.35);text-align:center;padding:2px;margin-top:3px}
+.result .pts{font-size:18px;font-weight:bold;color:#f2d98c;line-height:1.2}
+.result .sub{font-size:10.5px;color:#cfe}
+.cmp{display:flex;gap:5px;margin-top:3px}
+.cmp div{flex:1;text-align:center;border:1px solid #3a5a50;border-radius:6px;padding:2px 0;font-size:10.5px;color:#b8c8c0}
+.cmp b{display:block;font-size:13px;color:#e8f0ea}
+.cmp .hot{border-color:#7fe3d0}.cmp .hot b{color:#7fe3d0}
+.dora{display:flex;align-items:center;gap:3px;font-size:11px;color:#b8c8c0}
+.melds{display:flex;gap:8px;justify-content:center;align-items:flex-end}
+.meld{display:flex;gap:1px;align-items:flex-end}
+.zoom{transform:scale(2);transform-origin:top left}
+.zoomwrap{width:640px;height:480px}
+</style>
+<div class="row">
+<div><div class="screen" id="s1"></div><div class="cap">下画面320x240実寸①手牌組み立て：牌パレットをタップして14枚組む。入れる先（手牌／副露／暗槓／和了牌／ドラ表示）を切り替えて入れる。同種は手牌・副露・暗槓・和了牌・ドラ表示・裏ドラ表示を通算して4枚まで（赤5は5のうち1枚）。使い切った牌は薄くなり、もう入れられない</div></div>
+<div><div class="zoomwrap"><div class="screen zoom" id="s2"></div></div><div class="cap" style="width:640px">2倍拡大（同じ画面）</div></div>
+<div><div class="screen" id="s3"></div><div class="cap">②条件と結果：親子・ロン/ツモ・場風自風・状況役・ドラ表示を指定すると、役・翻・符・点数を自動計算。通常／青天井を並べて比較</div></div>
+<div><div class="screen" id="s4"></div><div class="cap">③副露・暗槓と青天井の例：暗槓4回でドラ表示は5組（初回1＋カン4回分）、裏も5組。リーチ・一発・裏ドラ祭りで役満＋一般役＋ドラ全部加算、1京以上は指数表記。表示牌も手牌と通算して同種4枚まで</div></div>
+</div>
+<script>
+const F='../assets/tile-research/fluffy/Regular/';
+const NAMES={m:'Man',p:'Pin',s:'Sou'};
+function tile(code,w){ // code: m1..m9 p.. s.. mr/pr/sr=赤5, z1..z7=東南西北白發中, bk=裏
+ const h=Math.round(w*4/3);
+ if(code==='bk')return `<span class="tile" style="width:${w}px;height:${h}px"><img src="${F}Back.svg"></span>`;
+ if(code[0]!=='z'){const n=code[1]==='r'?0:code[1];
+  return `<span class="tile" style="width:${w}px;height:${h}px"><img src="../app-3ds/gfx/${code[0]}${n}.png"></span>`}
+ const face=['Ton','Nan','Shaa','Pei','Haku','Hatsu','Chun'][+code[1]-1];
+ return `<span class="tile" style="width:${w}px;height:${h}px"><img src="${F}Front.svg"><img src="${F}${face}.svg"></span>`}
+function handRow(codes,w,winIdx){return codes.map((c,i)=>
+ (i===codes.length-1?'<span class="gap"></span>':'')+
+ (i===winIdx?tile(c,w).replace('style="','style="outline:2px solid #7fe3d0;outline-offset:1px;'):tile(c,w))).join('')}
+// 例の手: 234m 234m 345p(赤) 55p 67s 和了牌=8s（同種は表示牌通算でも4枚まで）
+const HAND=['m2','m3','m4','m2','m3','m4','p3','p4','pr','p5','p5','s6','s7','s8'];
+function palette(){
+ const row=(lab,codes)=>`<div class="pal"><span class="lab">${lab}</span>`+
+  codes.map(c=>tile(c,22)).join('')+'</div>';
+ const suit=s=>[1,2,3,4,5,'r',6,7,8,9].map(n=>s+n); /* 赤5は普通の5の右 */
+ return row('萬',suit('m'))+row('筒',suit('p'))+row('索',suit('s'))+
+  `<div class="pal"><span class="lab">字</span>`+
+  [1,2,3,4,5,6,7].map(n=>tile('z'+n,22)).join('')+'</div>'}
+function screen1(){return `<h1>点数シミュレーション</h1>
+ <div class="hand">${handRow(HAND,17,13)}</div>
+ <div class="targets"><span class="on">手牌 14/14</span><span>副露</span><span>暗槓</span><span>和了牌</span><span>ドラ表示</span></div>
+ ${palette()}
+ <div class="foot"><span>1枚戻す</span><span>全部消す</span><span class="go">条件・結果へ ▶</span></div>`}
+function seg(a,b,sel){return `<div class="seg"><span class="${sel===0?'on':''}">${a}</span><span class="${sel===1?'on':''}">${b}</span></div>`}
+function screen3(){return `<h1>条件と結果</h1>
+ <div class="hand" style="margin:7px 0 2px;min-height:32px">${handRow(HAND,16,13)}</div>
+ <div class="cond">${seg('親','子',1)}${seg('ロン','ツモ',0)}
+  <span class="dora">ドラ表示 ${tile('p4',15)} 裏 ${tile('z1',15)}</span></div>
+ <div class="cond"><span style="font-size:11px;color:#b8c8c0">場風 東　自風 南</span>
+  <div class="chips"><span class="on">リーチ</span><span>一発</span><span>海底</span><span>河底</span><span>嶺上</span><span>槍槓</span></div></div>
+ <div class="plate"><div class="yaku">
+  <span>リーチ <b>1翻</b></span><span>断ヤオ <b>1翻</b></span><span>平和 <b>1翻</b></span>
+  <span>一盃口 <b>1翻</b></span><span>ドラ3 <b>3翻</b></span><span>赤ドラ1 <b>1翻</b></span>
+  <span style="color:#7fe3d0">計8翻30符</span></div></div>
+ <div class="cmp"><div class="hot">通常<b>16,000点</b>倍満</div>
+ <div>青天井<b>12万2880点</b>上限なし</div></div>
+ <div class="foot"><span>◀ 手牌を直す</span><span class="go">この条件で確定</span></div>`}
+function screen4(){
+ const ankan=['bk','s2','s2','bk'], ankan2=['bk','s3','s3','bk'],
+       ankan3=['bk','s4','s4','bk'], ankan4=['bk','s6','s6','bk'];
+ const meld=a=>`<span class="meld">${a.map(c=>tile(c,12)).join('')}</span>`;
+ return `<h1>青天井の例</h1>
+ <div class="melds" style="margin:4px 0 2px">${meld(ankan)}${meld(ankan2)}${meld(ankan3)}${meld(ankan4)}
+  <span class="gap" style="width:5px"></span>${tile('s8',15).replace('style="','style="outline:2px solid #7fe3d0;outline-offset:1px;')}${tile('s8',15)}</div>
+ <div class="cond" style="margin:1px 0">${seg('親','子',0)}${seg('ロン','ツモ',1)}
+  <span class="dora">表 ${tile('s1',12)}${tile('s1',12)}${tile('s5',12)}${tile('s5',12)}${tile('s7',12)}</span></div>
+ <div class="cond" style="margin:1px 0;justify-content:flex-end">
+  <span class="dora">裏 ${tile('s1',12)}${tile('s1',12)}${tile('s5',12)}${tile('s5',12)}${tile('s7',12)}</span></div>
+ <div class="plate" style="padding:2px 7px;margin:2px 0"><div class="yaku" style="font-size:11px;gap:1px 8px">
+  <span>緑一色 <b>13翻</b></span><span>四槓子 <b>13翻</b></span><span>四暗刻単騎 <b>26翻</b></span>
+  <span>清一色 <b>6翻</b></span><span>対々和 <b>2翻</b></span><span>断ヤオ <b>1翻</b></span><span>嶺上開花 <b>1翻</b></span>
+  <span>ツモ <b>1翻</b></span><span>リーチ <b>1翻</b></span><span>一発 <b>1翻</b></span><span>ドラ18 <b>18翻</b></span><span>裏ドラ18 <b>18翻</b></span>
+  <span style="color:#7fe3d0">計101翻90符</span></div></div>
+ <div class="cmp"><div>通常<b>192,000点</b>4倍役満</div>
+ <div class="hot">青天井<b>5.48×10^33点</b>役満でも他の役が付く</div></div>
+`}
+s1.innerHTML=screen1();s2.innerHTML=screen1();s3.innerHTML=screen3();s4.innerHTML=screen4();
+</script>

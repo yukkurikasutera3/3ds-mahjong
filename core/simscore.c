@@ -1,0 +1,802 @@
+/*
+ * simscore.c - 点数シミュレーション専用モジュール
+ * 全34種 (萬筒索+字牌) の役・翻・符・点数。通常/青天井の両方を返す。
+ * 既存 core (1色36枚) には手を入れず、MjPoints と表示整形だけ借りる。
+ *
+ * 役の範囲: 一般役一式 + 役牌 + 三色同順/同刻 + 混一色/混全帯ヤオ +
+ * 国士無双・小三元/大三元・字一色・大四喜/小四喜・緑一色・清老頭・
+ * 九蓮宝燈・四暗刻・四槓子・天和/地和・大車輪系 (大車輪/大数隣/大竹林)。
+ * 人和・流し満貫は対象外。
+ * 青天井では役満 (13翻x倍数) に一般役・状況役・ドラを全部複合加算する
+ * (既存対局の青天井と同じ方針)。符は通常計算のまま使う
+ * (七対子25符、国士無双は分解がないため40符とする)。
+ */
+#include <string.h>
+#include "simscore.h"
+
+/* ---------- 牌の性質 ---------- */
+static int tile_suit(int t) { return t / 9; }        /* 0萬 1筒 2索 3字 */
+static int tile_rank(int t) { return t % 9; }        /* 0..8 (字牌は0..6) */
+static int is_honor(int t) { return t >= 27; }
+static int is_terminal(int t)
+{
+    return t < 27 && (tile_rank(t) == 0 || tile_rank(t) == 8);
+}
+static int is_yaochu(int t) { return is_honor(t) || is_terminal(t); }
+static int is_simple(int t) { return !is_yaochu(t); }
+static int is_dragon(int t) { return t >= 31; }
+static int is_wind(int t) { return t >= 27 && t <= 30; }
+
+int sim_dora_from_indicator(int ind)
+{
+    if (ind < 0 || ind >= SIM_TILE_TYPES) return -1;
+    if (ind < 27) {
+        int s = tile_suit(ind), r = tile_rank(ind);
+        return s * 9 + (r + 1) % 9;
+    }
+    if (is_wind(ind)) return 27 + (ind - 27 + 1) % 4;
+    return 31 + (ind - 31 + 1) % 3;
+}
+
+const char *sim_tile_name(int tile)
+{
+    static const char *names[SIM_TILE_TYPES] = {
+        "1萬","2萬","3萬","4萬","5萬","6萬","7萬","8萬","9萬",
+        "1筒","2筒","3筒","4筒","5筒","6筒","7筒","8筒","9筒",
+        "1索","2索","3索","4索","5索","6索","7索","8索","9索",
+        "東","南","西","北","白","發","中"
+    };
+    if (tile < 0 || tile >= SIM_TILE_TYPES) return "?";
+    return names[tile];
+}
+
+/* ---------- 点数 (MjPoints の小さい演算) ---------- */
+static MjPoints points_mul_small(MjPoints a, int m)
+{
+    MjPoints r = mj_points_from_ll(0);
+    int i;
+    for (i = 0; i < m; i++) r = mj_points_add(r, a);
+    return r;
+}
+
+static unsigned int points_mod_small(MjPoints a, unsigned int d)
+{
+    uint64_t limbs[4];
+    uint64_t cur = 0;
+    int i;
+    limbs[3] = (uint64_t)a.hi >> 32;
+    limbs[2] = (uint64_t)a.hi & 0xffffffffULL;
+    limbs[1] = a.lo >> 32;
+    limbs[0] = a.lo & 0xffffffffULL;
+    for (i = 3; i >= 0; i--) {
+        cur = (cur << 32) | limbs[i];
+        cur %= d;
+    }
+    return (unsigned int)cur;
+}
+
+static MjPoints ceil100(MjPoints v)
+{
+    unsigned int rem = points_mod_small(v, 100);
+    if (rem) v = mj_points_add_ll(v, 100 - (long long)rem);
+    return v;
+}
+
+static MjPoints clamp_cap(MjPoints v)
+{
+    return mj_points_cmp(v, MJ_AOTENJOU_CAP) > 0 ? MJ_AOTENJOU_CAP : v;
+}
+
+/* 翻・符・役満倍数から支払い内訳を作る。本場・供託込み。 */
+static void compute_points(int han, int fu, int yakuman_count,
+                           const SimInput *in, int aotenjou,
+                           SimPoints *out)
+{
+    MjPoints base, zero = mj_points_from_ll(0);
+    memset(out, 0, sizeof(*out));
+    out->total = out->ron = out->tsumo_all = zero;
+    out->tsumo_dealer = out->tsumo_child = zero;
+    if (han <= 0 && yakuman_count <= 0) return;
+
+    if (aotenjou) {
+        int i, n = han + 2;
+        base = mj_points_from_ll(fu > 0 ? fu : 30);
+        for (i = 0; i < n; i++) {
+            base = mj_points_add(base, base);
+            if (mj_points_cmp(base, MJ_AOTENJOU_CAP) >= 0) {
+                base = MJ_AOTENJOU_CAP;
+                break;
+            }
+        }
+    } else if (yakuman_count > 0) {
+        base = mj_points_from_ll(8000LL * yakuman_count);
+    } else if (han >= 11) base = mj_points_from_ll(6000);  /* 三倍満 */
+    else if (han >= 8)  base = mj_points_from_ll(4000);    /* 倍満 */
+    else if (han >= 6)  base = mj_points_from_ll(3000);    /* 跳満 */
+    else if (han >= 5)  base = mj_points_from_ll(2000);    /* 満貫 */
+    else {
+        long long b = (long long)fu << (2 + han);
+        if (b > 2000) b = 2000;
+        base = mj_points_from_ll(b);
+    }
+
+    if (in->is_tsumo) {
+        if (in->is_dealer) {
+            out->tsumo_all = mj_points_add_ll(
+                ceil100(points_mul_small(base, 2)), 100LL * in->honba);
+            out->tsumo_dealer = out->tsumo_all;
+            out->tsumo_child = out->tsumo_all;
+            out->total = points_mul_small(out->tsumo_all, 3);
+        } else {
+            out->tsumo_dealer = mj_points_add_ll(
+                ceil100(points_mul_small(base, 2)), 100LL * in->honba);
+            out->tsumo_child = mj_points_add_ll(
+                ceil100(base), 100LL * in->honba);
+            out->total = mj_points_add(out->tsumo_dealer,
+                                       points_mul_small(out->tsumo_child, 2));
+        }
+    } else {
+        out->ron = mj_points_add_ll(
+            ceil100(points_mul_small(base, in->is_dealer ? 6 : 4)),
+            300LL * in->honba);
+        out->total = out->ron;
+    }
+    out->total = mj_points_add_ll(out->total, 1000LL * in->kyotaku);
+    if (aotenjou) {
+        out->total = clamp_cap(out->total);
+        out->ron = clamp_cap(out->ron);
+        out->tsumo_all = clamp_cap(out->tsumo_all);
+        out->tsumo_dealer = clamp_cap(out->tsumo_dealer);
+        out->tsumo_child = clamp_cap(out->tsumo_child);
+    }
+}
+
+/* ---------- 候補 (解釈1件) ---------- */
+typedef struct {
+    SimYaku yaku[SIM_MAX_YAKU];
+    int yaku_count;
+    int general_han;     /* 一般役+状況役の翻 (役満は含まない) */
+    int yakuman_count;   /* 役満の倍数 */
+    int fu;
+} Cand;
+
+static const SimInput *g_in;
+static int g_all[SIM_TILE_TYPES];  /* 手牌+和了牌+副露 (槓は4枚) */
+static int g_menzen;
+static int g_dora, g_ura, g_aka;
+static Cand g_best;
+static int g_have_best;
+static MjPoints g_best_total;      /* 通常点数 (高点法の比較用) */
+static int g_best_aotenjou_han;
+
+static void cand_add(Cand *c, const char *name, int han)
+{
+    if (c->yaku_count < SIM_MAX_YAKU) {
+        c->yaku[c->yaku_count].name = name;
+        c->yaku[c->yaku_count].han = han;
+        c->yaku_count++;
+    }
+    c->general_han += han;
+}
+
+static void cand_add_yakuman(Cand *c, const char *name, int mult)
+{
+    if (c->yaku_count < SIM_MAX_YAKU) {
+        c->yaku[c->yaku_count].name = name;
+        c->yaku[c->yaku_count].han = 13 * mult;
+        c->yaku_count++;
+    }
+    c->yakuman_count += mult;
+}
+
+/* 状況役 (全候補共通)。条件に合わない指定は無視する。 */
+static void cand_add_situational(Cand *c)
+{
+    const SimInput *in = g_in;
+    if (g_menzen && in->riichi == 2) cand_add(c, "ダブルリーチ", 2);
+    else if (g_menzen && in->riichi == 1) cand_add(c, "リーチ", 1);
+    if (g_menzen && in->riichi && in->ippatsu) cand_add(c, "一発", 1);
+    if (g_menzen && in->is_tsumo) cand_add(c, "門前清自摸和", 1);
+    if (in->is_tsumo && in->haitei) cand_add(c, "海底摸月", 1);
+    if (!in->is_tsumo && in->houtei) cand_add(c, "河底撈魚", 1);
+    if (in->is_tsumo && in->rinshan) cand_add(c, "嶺上開花", 1);
+    if (!in->is_tsumo && in->chankan) cand_add(c, "槍槓", 1);
+    if (g_menzen && in->is_tsumo && in->is_dealer && in->tenhou)
+        cand_add_yakuman(c, "天和", 1);
+    if (g_menzen && in->is_tsumo && !in->is_dealer && in->chiihou)
+        cand_add_yakuman(c, "地和", 1);
+}
+
+/* 色構成: 0=混色 1=混一色 2=清一色 3=字一色 */
+static int suit_composition(void)
+{
+    int suits = 0, honor = 0, s, t;
+    for (s = 0; s < 3; s++) {
+        for (t = s * 9; t < s * 9 + 9; t++)
+            if (g_all[t] > 0) { suits++; break; }
+    }
+    for (t = 27; t < SIM_TILE_TYPES; t++)
+        if (g_all[t] > 0) honor = 1;
+    if (suits == 0) return 3;
+    if (suits == 1) return honor ? 1 : 2;
+    return 0;
+}
+
+static int all_simple(void)
+{
+    int t;
+    for (t = 0; t < SIM_TILE_TYPES; t++)
+        if (g_all[t] > 0 && !is_simple(t)) return 0;
+    return 1;
+}
+
+static int all_yaochu(void)
+{
+    int t;
+    for (t = 0; t < SIM_TILE_TYPES; t++)
+        if (g_all[t] > 0 && !is_yaochu(t)) return 0;
+    return 1;
+}
+
+static int all_terminal(void)
+{
+    int t;
+    for (t = 0; t < SIM_TILE_TYPES; t++)
+        if (g_all[t] > 0 && !is_terminal(t)) return 0;
+    return 1;
+}
+
+static int all_green(void)
+{
+    /* 索子2,3,4,6,8 (18+1,2,3,5,7) と發 (32) */
+    static const int green[6] = { 19, 20, 21, 23, 25, 32 };
+    int t, i;
+    for (t = 0; t < SIM_TILE_TYPES; t++) {
+        if (g_all[t] == 0) continue;
+        for (i = 0; i < 6; i++) if (green[i] == t) break;
+        if (i == 6) return 0;
+    }
+    return 1;
+}
+
+/* 混一色/清一色/字一色を候補へ (字一色は役満) */
+static void cand_add_suit_yaku(Cand *c)
+{
+    switch (suit_composition()) {
+    case 3: cand_add_yakuman(c, "字一色", 1); break;
+    case 1: cand_add(c, "混一色", g_menzen ? 3 : 2); break;
+    case 2: cand_add(c, "清一色", g_menzen ? 6 : 5); break;
+    default: break;
+    }
+}
+
+/* 候補を確定し、最良なら残す (高点法: 通常点数 > 青天井翻 > 符) */
+static void cand_finish(Cand *c)
+{
+    int han, yakuman = c->yakuman_count;
+    int aotenjou_han = 13 * yakuman + c->general_han + g_dora + g_ura + g_aka;
+    SimPoints pts;
+    if (yakuman > 0) {
+        han = 13 * yakuman;
+    } else {
+        han = c->general_han + g_dora + g_ura + g_aka;
+        if (c->general_han == 0) han = 0;      /* 役なし (ドラだけでは不可) */
+        else if (han >= 13) yakuman = 1;       /* 数え役満 */
+    }
+    compute_points(han, c->fu, yakuman, g_in, 0, &pts);
+    if (!g_have_best ||
+        mj_points_cmp(pts.total, g_best_total) > 0 ||
+        (mj_points_cmp(pts.total, g_best_total) == 0 &&
+         (aotenjou_han > g_best_aotenjou_han ||
+          (aotenjou_han == g_best_aotenjou_han && c->fu > g_best.fu)))) {
+        g_best = *c;
+        g_best_total = pts.total;
+        g_best_aotenjou_han = aotenjou_han;
+        g_have_best = 1;
+    }
+}
+
+/* ---------- 通常形 (4面子1雀頭) ---------- */
+typedef struct {
+    int is_shuntsu;
+    int tile;        /* 順子は先頭、刻子/槓子はその牌 */
+    int is_kan;
+    int open;        /* 明刻/明槓/チーなら1 (暗槓・暗刻は0) */
+    int from_meld;
+} Group;
+
+enum { WAIT_RYANMEN, WAIT_PENCHAN, WAIT_KANCHAN, WAIT_SHANPON, WAIT_TANKI };
+
+static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
+{
+    Group groups[4];
+    Cand c;
+    int i, wait;
+    int ankou = 0, kan = 0, shuntsu_n = 0;
+    int dragon_pon = 0, wind_pon = 0;
+    int all_groups_yaochu = 1;
+    int shuntsu_cnt[3][7];
+    int pon_cnt[3][9];
+    static const char *dragon_names[3] = { "役牌・白", "役牌・發", "役牌・中" };
+    static const char *wind_names[4] = { "東", "南", "西", "北" };
+    static const char *round_names[4] = {
+        "場風・東", "場風・南", "場風・西", "場風・北"
+    };
+    static const char *seat_names[4] = {
+        "自風・東", "自風・南", "自風・西", "自風・北"
+    };
+    static const char *double_wind_names[4] = {
+        "連風牌・東", "連風牌・南", "連風牌・西", "連風牌・北"
+    };
+
+    memcpy(groups, groups_in, sizeof(groups));
+    memset(&c, 0, sizeof(c));
+    memset(shuntsu_cnt, 0, sizeof(shuntsu_cnt));
+    memset(pon_cnt, 0, sizeof(pon_cnt));
+    (void)wind_names;
+
+    /* 待ちの形と、ロンで完成した刻子の明刻化 */
+    if (win_slot < 0) {
+        wait = WAIT_TANKI;
+    } else if (!groups[win_slot].is_shuntsu) {
+        wait = WAIT_SHANPON;
+        if (!g_in->is_tsumo) groups[win_slot].open = 1;
+    } else {
+        int pos = g_in->win_tile - groups[win_slot].tile;
+        int start_rank = tile_rank(groups[win_slot].tile);
+        if (pos == 1) wait = WAIT_KANCHAN;
+        else if (pos == 0) wait = start_rank == 6 ? WAIT_PENCHAN : WAIT_RYANMEN;
+        else wait = start_rank == 0 ? WAIT_PENCHAN : WAIT_RYANMEN;
+    }
+
+    for (i = 0; i < 4; i++) {
+        const Group *gr = &groups[i];
+        if (gr->is_shuntsu) {
+            shuntsu_n++;
+            shuntsu_cnt[tile_suit(gr->tile)][tile_rank(gr->tile)]++;
+            if (!(tile_rank(gr->tile) == 0 || tile_rank(gr->tile) == 6))
+                all_groups_yaochu = 0;
+        } else {
+            if (!gr->open) ankou++;
+            if (gr->is_kan) kan++;
+            if (!is_yaochu(gr->tile)) all_groups_yaochu = 0;
+            if (is_dragon(gr->tile)) dragon_pon++;
+            if (is_wind(gr->tile)) wind_pon++;
+            if (gr->tile < 27)
+                pon_cnt[tile_suit(gr->tile)][tile_rank(gr->tile)]++;
+        }
+    }
+    if (!is_yaochu(pair_tile)) all_groups_yaochu = 0;
+
+    cand_add_situational(&c);
+
+    /* 平和 */
+    {
+        int pair_yakuhai = is_dragon(pair_tile) ||
+            pair_tile == 27 + g_in->round_wind ||
+            pair_tile == 27 + g_in->seat_wind;
+        int pinfu = g_menzen && shuntsu_n == 4 && !pair_yakuhai &&
+                    wait == WAIT_RYANMEN;
+        if (pinfu) cand_add(&c, "平和", 1);
+        /* 符 */
+        if (pinfu && g_in->is_tsumo) {
+            c.fu = 20;
+        } else {
+            int fu = 20;
+            if (g_menzen && !g_in->is_tsumo) fu += 10;
+            if (g_in->is_tsumo) fu += 2;
+            if (wait == WAIT_TANKI || wait == WAIT_PENCHAN ||
+                wait == WAIT_KANCHAN)
+                fu += 2;
+            if (is_dragon(pair_tile)) fu += 2;
+            if (pair_tile == 27 + g_in->round_wind) fu += 2;
+            if (pair_tile == 27 + g_in->seat_wind) fu += 2;
+            for (i = 0; i < 4; i++) {
+                const Group *gr = &groups[i];
+                int f;
+                if (gr->is_shuntsu) continue;
+                f = is_yaochu(gr->tile) ? 4 : 2;
+                if (!gr->open) f *= 2;
+                if (gr->is_kan) f *= 4;
+                fu += f;
+            }
+            fu = (fu + 9) / 10 * 10;
+            if (fu < 30) fu = 30;   /* 食い平和形ロンなど */
+            c.fu = fu;
+        }
+    }
+
+    if (all_simple()) cand_add(&c, "断ヤオ", 1);
+
+    /* 一盃口/二盃口 */
+    if (g_menzen) {
+        int dup = 0, s, r;
+        for (s = 0; s < 3; s++)
+            for (r = 0; r < 7; r++)
+                dup += shuntsu_cnt[s][r] / 2;
+        if (dup >= 2) cand_add(&c, "二盃口", 3);
+        else if (dup == 1) cand_add(&c, "一盃口", 1);
+    }
+
+    /* 役牌 */
+    for (i = 0; i < 4; i++) {
+        const Group *gr = &groups[i];
+        if (gr->is_shuntsu) continue;
+        if (is_dragon(gr->tile)) {
+            cand_add(&c, dragon_names[gr->tile - 31], 1);
+        } else if (is_wind(gr->tile)) {
+            int w = gr->tile - 27;
+            int is_round = w == g_in->round_wind;
+            int is_seat = w == g_in->seat_wind;
+            if (is_round && is_seat) cand_add(&c, double_wind_names[w], 2);
+            else if (is_round) cand_add(&c, round_names[w], 1);
+            else if (is_seat) cand_add(&c, seat_names[w], 1);
+        }
+    }
+
+    /* 三色同順 */
+    {
+        int r;
+        for (r = 0; r < 7; r++)
+            if (shuntsu_cnt[0][r] && shuntsu_cnt[1][r] && shuntsu_cnt[2][r]) {
+                cand_add(&c, "三色同順", g_menzen ? 2 : 1);
+                break;
+            }
+    }
+    /* 一気通貫 */
+    {
+        int s;
+        for (s = 0; s < 3; s++)
+            if (shuntsu_cnt[s][0] && shuntsu_cnt[s][3] && shuntsu_cnt[s][6]) {
+                cand_add(&c, "一気通貫", g_menzen ? 2 : 1);
+                break;
+            }
+    }
+    /* 三色同刻 */
+    {
+        int r;
+        for (r = 0; r < 9; r++)
+            if (pon_cnt[0][r] && pon_cnt[1][r] && pon_cnt[2][r]) {
+                cand_add(&c, "三色同刻", 2);
+                break;
+            }
+    }
+
+    if (ankou == 3) cand_add(&c, "三暗刻", 2);
+    if (kan == 3) cand_add(&c, "三槓子", 2);
+    if (shuntsu_n == 0) cand_add(&c, "対々和", 2);
+
+    /* 混全帯ヤオ/純全帯ヤオ/混老頭 */
+    if (all_groups_yaochu) {
+        int has_honor = 0, t;
+        for (t = 27; t < SIM_TILE_TYPES; t++)
+            if (g_all[t] > 0) has_honor = 1;
+        if (shuntsu_n == 0) cand_add(&c, "混老頭", 2);
+        else if (!has_honor)
+            cand_add(&c, "純全帯ヤオ", g_menzen ? 3 : 2);
+        else
+            cand_add(&c, "混全帯ヤオ", g_menzen ? 2 : 1);
+    }
+
+    if (dragon_pon == 2 && is_dragon(pair_tile))
+        cand_add(&c, "小三元", 2);
+
+    cand_add_suit_yaku(&c);
+
+    /* 役満 */
+    if (ankou == 4) {
+        if (wait == WAIT_TANKI) cand_add_yakuman(&c, "四暗刻単騎", 2);
+        else cand_add_yakuman(&c, "四暗刻", 1);
+    }
+    if (kan == 4) cand_add_yakuman(&c, "四槓子", 1);
+    if (dragon_pon == 3) cand_add_yakuman(&c, "大三元", 1);
+    if (wind_pon == 4) cand_add_yakuman(&c, "大四喜", 2);
+    else if (wind_pon == 3 && is_wind(pair_tile))
+        cand_add_yakuman(&c, "小四喜", 1);
+    if (all_green()) cand_add_yakuman(&c, "緑一色", 1);
+    if (all_terminal()) cand_add_yakuman(&c, "清老頭", 1);
+    /* 九蓮宝燈 (門前・清一色・1112345678999+1枚) */
+    if (g_menzen && suit_composition() == 2) {
+        int s, r, ok = 1, base = -1;
+        static const int pat[9] = { 3,1,1,1,1,1,1,1,3 };
+        for (s = 0; s < 3; s++)
+            if (g_all[s * 9] > 0) base = s * 9;
+        if (base >= 0) {
+            int extra = -1;
+            for (r = 0; r < 9; r++) {
+                int d = g_all[base + r] - pat[r];
+                if (d == 1 && extra < 0) extra = r;
+                else if (d != 0) ok = 0;
+            }
+            if (ok && extra >= 0) {
+                /* 純正: 和了牌を除くと 1112345678999 ちょうど (13面待ち) */
+                int junsei = (base + extra == g_in->win_tile);
+                cand_add_yakuman(&c, junsei ? "純正九蓮宝燈" : "九蓮宝燈",
+                                 junsei ? 2 : 1);
+            }
+        }
+    }
+
+    cand_finish(&c);
+}
+
+/* 分解の列挙: 雀頭を決めてから残りを面子に分ける */
+static Group g_groups[4];
+static int g_group_n;      /* 副露ぶんを含む現在の面子数 */
+static int g_pair_tile;
+
+static void decompose_dfs(int counts[SIM_TILE_TYPES])
+{
+    int i;
+    for (i = 0; i < SIM_TILE_TYPES; i++)
+        if (counts[i] > 0) break;
+    if (i == SIM_TILE_TYPES) {
+        /* 和了牌が入る場所 (雀頭/各面子) ごとに解釈を評価する */
+        int slot;
+        if (g_pair_tile == g_in->win_tile)
+            eval_normal(g_groups, g_pair_tile, -1);
+        for (slot = 0; slot < 4; slot++) {
+            const Group *gr = &g_groups[slot];
+            int contains;
+            if (gr->from_meld) continue;
+            if (gr->is_shuntsu)
+                contains = g_in->win_tile >= gr->tile &&
+                           g_in->win_tile <= gr->tile + 2 &&
+                           tile_suit(g_in->win_tile) == tile_suit(gr->tile);
+            else
+                contains = gr->tile == g_in->win_tile;
+            if (contains) eval_normal(g_groups, g_pair_tile, slot);
+        }
+        return;
+    }
+    if (g_group_n >= 4) return;
+    /* 刻子 */
+    if (counts[i] >= 3) {
+        counts[i] -= 3;
+        g_groups[g_group_n].is_shuntsu = 0;
+        g_groups[g_group_n].tile = i;
+        g_groups[g_group_n].is_kan = 0;
+        g_groups[g_group_n].open = 0;
+        g_groups[g_group_n].from_meld = 0;
+        g_group_n++;
+        decompose_dfs(counts);
+        g_group_n--;
+        counts[i] += 3;
+    }
+    /* 順子 */
+    if (i < 27 && tile_rank(i) <= 6 && counts[i + 1] > 0 && counts[i + 2] > 0) {
+        counts[i]--; counts[i + 1]--; counts[i + 2]--;
+        g_groups[g_group_n].is_shuntsu = 1;
+        g_groups[g_group_n].tile = i;
+        g_groups[g_group_n].is_kan = 0;
+        g_groups[g_group_n].open = 0;
+        g_groups[g_group_n].from_meld = 0;
+        g_group_n++;
+        decompose_dfs(counts);
+        g_group_n--;
+        counts[i]++; counts[i + 1]++; counts[i + 2]++;
+    }
+}
+
+/* ---------- 七対子 ---------- */
+static void eval_chiitoi(void)
+{
+    Cand c;
+    int t, pairs = 0;
+    if (!g_menzen) return;
+    for (t = 0; t < SIM_TILE_TYPES; t++) {
+        if (g_all[t] == 2) pairs++;
+        else if (g_all[t] != 0) return;
+    }
+    if (pairs != 7) return;
+    memset(&c, 0, sizeof(c));
+    c.fu = 25;
+    cand_add_situational(&c);
+    cand_add(&c, "七対子", 2);
+    if (all_simple()) cand_add(&c, "断ヤオ", 1);
+    if (all_yaochu()) cand_add(&c, "混老頭", 2);
+    cand_add_suit_yaku(&c);
+    if (all_green()) cand_add_yakuman(&c, "緑一色", 1);
+    /* 大車輪系: 1色の2-8が全部対子 */
+    if (suit_composition() == 2) {
+        int s, r;
+        static const char *names[3] = { "大数隣", "大車輪", "大竹林" };
+        for (s = 0; s < 3; s++) {
+            int ok = 1;
+            for (r = 1; r <= 7; r++)
+                if (g_all[s * 9 + r] != 2) ok = 0;
+            if (ok) cand_add_yakuman(&c, names[s], 1);
+        }
+    }
+    cand_finish(&c);
+}
+
+/* ---------- 国士無双 ---------- */
+static void eval_kokushi(void)
+{
+    static const int yaochu[13] = {
+        0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33
+    };
+    Cand c;
+    int i, pair = 0;
+    if (!g_menzen) return;
+    for (i = 0; i < 13; i++) {
+        if (g_all[yaochu[i]] == 0) return;
+        if (g_all[yaochu[i]] == 2) pair++;
+        else if (g_all[yaochu[i]] != 1) return;
+    }
+    if (pair != 1) return;
+    /* ヤオチュー以外が混ざっていないこと (合計14枚なので自動で満たす) */
+    memset(&c, 0, sizeof(c));
+    c.fu = 40;
+    cand_add_situational(&c);
+    /* 13面待ち: 和了牌を除いても13種全部ある */
+    if (g_all[g_in->win_tile] == 2)
+        cand_add_yakuman(&c, "国士無双十三面待ち", 2);
+    else
+        cand_add_yakuman(&c, "国士無双", 1);
+    cand_finish(&c);
+}
+
+/* ---------- 本体 ---------- */
+SimStatus sim_evaluate(const SimInput *in, SimResult *out)
+{
+    int i, concealed_n = 0, shape_n;
+    int counts[SIM_TILE_TYPES];
+
+    memset(out, 0, sizeof(*out));
+    out->limit_name = "";
+    if (!in) { out->status = SIM_INVALID; return out->status; }
+    g_in = in;
+
+    if (in->meld_count < 0 || in->meld_count > SIM_MAX_MELDS ||
+        in->win_tile < -1 || in->win_tile >= SIM_TILE_TYPES ||
+        in->dora_ind_count < 0 || in->dora_ind_count > SIM_MAX_DORA_IND ||
+        in->ura_ind_count < 0 || in->ura_ind_count > SIM_MAX_DORA_IND ||
+        in->round_wind < 0 || in->round_wind > 3 ||
+        in->seat_wind < 0 || in->seat_wind > 3 ||
+        in->honba < 0 || in->kyotaku < 0) {
+        out->status = SIM_INVALID;
+        return out->status;
+    }
+
+    memset(g_all, 0, sizeof(g_all));
+    for (i = 0; i < SIM_TILE_TYPES; i++) {
+        if (in->concealed[i] < 0) { out->status = SIM_INVALID; return out->status; }
+        concealed_n += in->concealed[i];
+        g_all[i] = in->concealed[i];
+    }
+    g_menzen = 1;
+    g_group_n = 0;
+    for (i = 0; i < in->meld_count; i++) {
+        const SimMeld *m = &in->melds[i];
+        Group *gr = &g_groups[g_group_n];
+        if (m->tile < 0 || m->tile >= SIM_TILE_TYPES) {
+            out->status = SIM_INVALID; return out->status;
+        }
+        gr->from_meld = 1;
+        gr->tile = m->tile;
+        switch (m->kind) {
+        case SIM_MELD_CHI:
+            if (m->tile >= 27 || tile_rank(m->tile) > 6) {
+                out->status = SIM_INVALID; return out->status;
+            }
+            gr->is_shuntsu = 1; gr->is_kan = 0; gr->open = 1;
+            g_all[m->tile]++; g_all[m->tile + 1]++; g_all[m->tile + 2]++;
+            g_menzen = 0;
+            break;
+        case SIM_MELD_PON:
+            gr->is_shuntsu = 0; gr->is_kan = 0; gr->open = 1;
+            g_all[m->tile] += 3;
+            g_menzen = 0;
+            break;
+        case SIM_MELD_KAN_OPEN:
+            gr->is_shuntsu = 0; gr->is_kan = 1; gr->open = 1;
+            g_all[m->tile] += 4;
+            g_menzen = 0;
+            break;
+        case SIM_MELD_KAN_CLOSED:
+            gr->is_shuntsu = 0; gr->is_kan = 1; gr->open = 0;
+            g_all[m->tile] += 4;
+            break;
+        default:
+            out->status = SIM_INVALID; return out->status;
+        }
+        g_group_n++;
+    }
+    if (in->win_tile >= 0) g_all[in->win_tile]++;
+
+    for (i = 0; i < SIM_TILE_TYPES; i++)
+        if (g_all[i] > 4) { out->status = SIM_INVALID; return out->status; }
+
+    out->is_menzen = g_menzen;
+    shape_n = concealed_n + 3 * in->meld_count + (in->win_tile >= 0 ? 1 : 0);
+    if (shape_n > 14) { out->status = SIM_INVALID; return out->status; }
+    if (shape_n < 14 || in->win_tile < 0) {
+        out->status = SIM_NOT_WIN;
+        return out->status;
+    }
+
+    /* ドラ・裏ドラ・赤ドラ */
+    g_dora = 0;
+    for (i = 0; i < in->dora_ind_count; i++) {
+        int d = sim_dora_from_indicator(in->dora_ind[i]);
+        if (d >= 0) g_dora += g_all[d];
+    }
+    g_ura = 0;
+    if (g_menzen && in->riichi) {
+        for (i = 0; i < in->ura_ind_count; i++) {
+            int d = sim_dora_from_indicator(in->ura_ind[i]);
+            if (d >= 0) g_ura += g_all[d];
+        }
+    }
+    g_aka = in->aka_count > 0 ? in->aka_count : 0;
+    out->dora_count = g_dora;
+    out->ura_count = g_ura;
+    out->aka_count = g_aka;
+
+    g_have_best = 0;
+    memset(&g_best, 0, sizeof(g_best));
+
+    /* 通常形: 雀頭候補ごとに分解 */
+    for (i = 0; i < SIM_TILE_TYPES; i++) counts[i] = in->concealed[i];
+    counts[in->win_tile]++;
+    {
+        int pair, meld_groups = g_group_n;
+        for (pair = 0; pair < SIM_TILE_TYPES; pair++) {
+            if (counts[pair] < 2) continue;
+            counts[pair] -= 2;
+            g_pair_tile = pair;
+            g_group_n = meld_groups;
+            decompose_dfs(counts);
+            counts[pair] += 2;
+        }
+    }
+    eval_chiitoi();
+    eval_kokushi();
+
+    if (!g_have_best) {
+        out->status = SIM_NOT_WIN;
+        return out->status;
+    }
+
+    out->fu = g_best.fu;
+    out->yaku_count = g_best.yaku_count;
+    memcpy(out->yaku, g_best.yaku, sizeof(out->yaku));
+    out->yakuman_count = g_best.yakuman_count;
+
+    if (g_best.yakuman_count > 0) {
+        out->han = 13 * g_best.yakuman_count;
+    } else if (g_best.general_han == 0) {
+        out->status = SIM_NO_YAKU;
+        out->han = 0;
+        out->aotenjou_han = 0;
+        return out->status;
+    } else {
+        out->han = g_best.general_han + g_dora + g_ura + g_aka;
+        if (out->han >= 13) {
+            out->yakuman_count = 1;
+            out->kazoe = 1;
+        }
+    }
+    out->aotenjou_han = g_best_aotenjou_han;
+
+    compute_points(out->han, out->fu, out->yakuman_count, in, 0,
+                   &out->normal);
+    compute_points(out->aotenjou_han, out->fu, 0, in, 1, &out->aotenjou);
+
+    if (out->kazoe) out->limit_name = "数え役満";
+    else if (out->yakuman_count == 1) out->limit_name = "役満";
+    else if (out->yakuman_count == 2) out->limit_name = "ダブル役満";
+    else if (out->yakuman_count >= 3) out->limit_name = "複合役満";
+    else if (out->han >= 11) out->limit_name = "三倍満";
+    else if (out->han >= 8) out->limit_name = "倍満";
+    else if (out->han >= 6) out->limit_name = "跳満";
+    else if (out->han >= 5 ||
+             (out->han == 4 && out->fu >= 40) ||
+             (out->han == 3 && out->fu >= 70))
+        out->limit_name = "満貫";
+
+    out->status = SIM_OK;
+    return out->status;
+}

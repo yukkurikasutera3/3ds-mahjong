@@ -18,6 +18,11 @@
  *         ロン可能時: A/X か RON ボタンでロン, B か PASS ボタンで見逃し
  *         START で人数選択へ戻る
  *   結果: A で再戦, B で人数選択へ
+ *   点数シミュレーション (v1.15): 人数選択の点数計算ボタン/L、
+ *         または1人モードから。牌パレットで手牌・副露・暗槓・
+ *         和了牌・ドラ表示・裏ドラ表示を組み、条件を指定すると
+ *         役・翻・符・点数を通常/青天井で並べて表示する。
+ *         L/R で組み立て/条件ページ切替、B で戻る、Y で1枚戻す
  */
 #include <3ds.h>
 #include <citro2d.h>
@@ -31,6 +36,7 @@
 #include "mahjong.h"
 #include "assist.h"
 #include "game.h"
+#include "simscore.h"
 #include "updater.h"
 
 /* ---------- 色 ---------- */
@@ -483,7 +489,7 @@ typedef enum {
     UI_PLAYERS,     /* 人数選択 (ホーム) */
     UI_MODES,       /* モード選択 (◀▶ページ送り) */
     UI_RULES,       /* ルール設定 */
-    UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS
+    UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS, UI_SIM
 } UiState;
 
 static UiState g_ui = UI_PLAYERS;
@@ -1056,10 +1062,14 @@ static void draw_notice_bottom(void)
 #define PL_GEAR_Y 38
 #define PL_GEAR_W 40
 #define PL_GEAR_H 40
+#define PL_SIM_X 272
+#define PL_SIM_Y 122
+#define PL_SIM_W 40
+#define PL_SIM_H 44
 #define PL_RESUME_X 272
-#define PL_RESUME_Y 134
+#define PL_RESUME_Y 172
 #define PL_RESUME_W 40
-#define PL_RESUME_H 88
+#define PL_RESUME_H 50
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
@@ -1093,14 +1103,17 @@ static void draw_players_bottom(void)
                      COL_WHITE, "設定");
     draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f, 104, 0.4f,
                      COL_ACCENT, "%s", assist_mode_name(g_assist_mode));
+    /* 点数シミュレーション (Lでも入れる) */
+    draw_plate(PL_SIM_X, PL_SIM_Y, PL_SIM_W, PL_SIM_H, 1);
+    draw_text_center(292, PL_SIM_Y + 5, 0.46f, COL_ACCENT, "点数");
+    draw_text_center(292, PL_SIM_Y + 21, 0.46f, COL_ACCENT, "計算");
+    draw_text_center(292, PL_SIM_Y + 35, 0.34f, COL_PLATE_TEAL, "L");
     /* 前回再開 (前回遊んだ人数が実働モードの時だけ) */
     if (g_last_players == 2) {
         draw_plate(PL_RESUME_X, PL_RESUME_Y, PL_RESUME_W, PL_RESUME_H, 1);
-        draw_text_center(292, PL_RESUME_Y + 8, 0.42f, COL_ACCENT, "前回");
-        draw_text_center(292, PL_RESUME_Y + 24, 0.42f, COL_ACCENT, "再開");
-        draw_text_center(292, PL_RESUME_Y + 44, 0.55f, COL_PLATE_TEAL, "Y");
-        draw_text_center(292, PL_RESUME_Y + 64, 0.36f, COL_DIM_TEXT, "2人");
-        draw_text_center(292, PL_RESUME_Y + 76, 0.36f, COL_DIM_TEXT, "清一色");
+        draw_text_center(292, PL_RESUME_Y + 4, 0.42f, COL_ACCENT, "前回");
+        draw_text_center(292, PL_RESUME_Y + 19, 0.42f, COL_ACCENT, "再開");
+        draw_text_center(292, PL_RESUME_Y + 35, 0.42f, COL_PLATE_TEAL, "Y");
     }
 }
 
@@ -1112,36 +1125,40 @@ typedef struct {
     const char *long1;      /* 上画面の説明 (2行) */
     const char *long2;
     int ready;              /* 1=遊べる 0=準備中 */
+    int action;             /* 0=通常 (ルール設定へ) 1=点数シミュレーション */
 } ModeDef;
 
 static const ModeDef g_modes[] = {
+    { 1, "点数シミュレーション", "手牌を組んで点数を計算",
+      "好きに手牌を組んで役・翻・符・点数を計算します。",
+      "通常と青天井を並べて比較できます。", 1, 1 },
     { 1, "何切る", "切る牌を選ぶ一人用",
-      "配牌から切る牌を選ぶ一人用の練習です。", "相手はいません。", 0 },
+      "配牌から切る牌を選ぶ一人用の練習です。", "相手はいません。", 0, 0 },
     { 1, "牌効率", "受け入れを鍛える一人用",
-      "受け入れの広い切りを鍛える一人用です。", "相手はいません。", 0 },
+      "受け入れの広い切りを鍛える一人用です。", "相手はいません。", 0, 0 },
     { 1, "役作りスコア", "高い役を狙う一人用",
-      "高い役を目指して手を作る一人用です。", "相手はいません。", 0 },
+      "高い役を目指して手を作る一人用です。", "相手はいません。", 0, 0 },
     { 1, "上海ミニ", "牌を消す一人用",
-      "同じ牌を消していく一人用です。", "相手はいません。", 0 },
+      "同じ牌を消していく一人用です。", "相手はいません。", 0, 0 },
     { 2, "清一色 36枚", "1色だけ・短期決戦",
       "1色9種36枚だけの二人打ち短期決戦です。",
-      "相手はCPUです。色はルール設定で選べます。", 1 },
+      "相手はCPUです。色はルール設定で選べます。", 1, 0 },
     { 2, "17歩", "満貫テンパイを作って捨て合い",
-      "満貫以上のテンパイを作ってから", "捨て合う二人打ちです。", 0 },
+      "満貫以上のテンパイを作ってから", "捨て合う二人打ちです。", 0, 0 },
     { 2, "清一色の試練", "常時宣言・チョンボあり",
-      "常時宣言とチョンボのある", "清一色36枚の試練型です。", 0 },
+      "常時宣言とチョンボのある", "清一色36枚の試練型です。", 0, 0 },
     { 2, "索發", "索子と發だけの小型麻雀",
-      "索子と發だけを使う小型の二人打ちです。", "", 0 },
+      "索子と發だけを使う小型の二人打ちです。", "", 0, 0 },
     { 2, "すずめ雀", "5枚手の小型麻雀",
-      "手牌5枚の小型麻雀です。", "", 0 },
+      "手牌5枚の小型麻雀です。", "", 0, 0 },
     { 3, "通常ルール", "三人打ち・通常ルール",
-      "三人打ちの通常ルールです。", "相手はCPUです。", 0 },
+      "三人打ちの通常ルールです。", "相手はCPUです。", 0, 0 },
     { 3, "東天紅", "ガリありの三人打ち",
-      "ガリ牌のある三人打ちです。", "相手はCPUです。", 0 },
+      "ガリ牌のある三人打ちです。", "相手はCPUです。", 0, 0 },
     { 4, "通常ルール", "四人打ち・通常ルール",
-      "四人打ちの通常ルールです。", "相手はCPUです。", 0 },
+      "四人打ちの通常ルールです。", "相手はCPUです。", 0, 0 },
     { 4, "四川血戦", "定缺と血戦の四人打ち",
-      "定缺と血戦のある四人打ちです。", "相手はCPUです。", 0 },
+      "定缺と血戦のある四人打ちです。", "相手はCPUです。", 0, 0 },
 };
 #define MODE_COUNT ((int)(sizeof(g_modes) / sizeof(g_modes[0])))
 #define MODE_PER_PAGE 3
@@ -2338,6 +2355,990 @@ static void enter_update(void)
 }
 
 /* ---------- メイン ---------- */
+/* ---------- 点数シミュレーション (v1.15) ---------- */
+/*
+ * 手牌を自由に組んで役・翻・符・点数を自動計算し、通常/青天井を
+ * 並べて比較する画面。下画面1ページ目が牌パレットでの組み立て、
+ * 2ページ目が条件指定。上画面に結果を常時表示する。
+ * 同種は手牌・副露・暗槓・和了牌・ドラ表示・裏ドラ表示を通算して
+ * 4枚まで (赤5は5のうち1枚)。使い切った牌はパレットで薄くなる。
+ * 計算は core/simscore.c (全34種対応、対局coreとは分離)。
+ */
+typedef struct { int tile; int red; } SimTileUi;
+typedef struct { int kind; int tile; int red; } SimMeldUi; /* red=赤ドラ枚数 */
+typedef struct {
+    SimTileUi hand[13]; int hand_n;
+    SimMeldUi melds[4]; int meld_n;
+    int win_tile; int win_red;
+    SimTileUi dora[5]; int dora_n;
+    SimTileUi ura[5]; int ura_n;
+    int dealer, tsumo, round_wind, seat_wind, riichi;
+    int ippatsu, haitei, houtei, rinshan, chankan, tenhou, chiihou;
+    int honba, kyotaku;
+} SimUiState;
+
+static SimUiState g_sim;
+static int g_sim_inited = 0;
+static int g_sim_page = 0;    /* 0=手牌組み立て 1=条件 */
+static int g_sim_target = 0;  /* 0手牌 1副露 2暗槓 3和了牌 4ドラ表示 5裏ドラ表示 */
+static int g_sim_meld_kind = 0; /* 副露の種類 0チー 1ポン 2明槓 */
+static int g_sim_use_red = 1;   /* チーで5を含む時、赤5を使うか */
+static char g_sim_msg[96] = "";
+static SimUiState g_sim_undo[64];
+static int g_sim_undo_n = 0;
+
+static void sim_set_msg(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_sim_msg, sizeof(g_sim_msg), fmt, ap);
+    va_end(ap);
+}
+
+static void sim_push_undo(void)
+{
+    if (g_sim_undo_n >= 64) {
+        memmove(&g_sim_undo[0], &g_sim_undo[1],
+                sizeof(SimUiState) * 63);
+        g_sim_undo_n = 63;
+    }
+    g_sim_undo[g_sim_undo_n++] = g_sim;
+}
+
+/* 副露が使う牌を展開する (戻り値 3 or 4) */
+static int sim_meld_tiles(const SimMeldUi *m, int *out)
+{
+    if (m->kind == SIM_MELD_CHI) {
+        out[0] = m->tile; out[1] = m->tile + 1; out[2] = m->tile + 2;
+        return 3;
+    }
+    out[0] = out[1] = out[2] = m->tile;
+    if (m->kind == SIM_MELD_PON) return 3;
+    out[3] = m->tile;
+    return 4;
+}
+
+/* 同種の使用枚数 (手牌・副露・暗槓・和了牌・ドラ表示・裏ドラ表示の通算) */
+static int sim_used_count(int tile)
+{
+    int n = 0, i, j, tiles[4];
+    for (i = 0; i < g_sim.hand_n; i++)
+        if (g_sim.hand[i].tile == tile) n++;
+    for (i = 0; i < g_sim.meld_n; i++) {
+        int k = sim_meld_tiles(&g_sim.melds[i], tiles);
+        for (j = 0; j < k; j++) if (tiles[j] == tile) n++;
+    }
+    if (g_sim.win_tile == tile) n++;
+    for (i = 0; i < g_sim.dora_n; i++)
+        if (g_sim.dora[i].tile == tile) n++;
+    for (i = 0; i < g_sim.ura_n; i++)
+        if (g_sim.ura[i].tile == tile) n++;
+    return n;
+}
+
+/* その色の赤5が使用済みか (表示牌含む) */
+static int sim_red_used(int suit)
+{
+    int i;
+    for (i = 0; i < g_sim.hand_n; i++)
+        if (g_sim.hand[i].red && g_sim.hand[i].tile / 9 == suit) return 1;
+    for (i = 0; i < g_sim.meld_n; i++)
+        if (g_sim.melds[i].red > 0 && g_sim.melds[i].tile / 9 == suit)
+            return 1;
+    if (g_sim.win_red && g_sim.win_tile / 9 == suit) return 1;
+    for (i = 0; i < g_sim.dora_n; i++)
+        if (g_sim.dora[i].red && g_sim.dora[i].tile / 9 == suit) return 1;
+    for (i = 0; i < g_sim.ura_n; i++)
+        if (g_sim.ura[i].red && g_sim.ura[i].tile / 9 == suit) return 1;
+    return 0;
+}
+
+/* 形としての枚数 (副露は3枚換算) */
+static int sim_shape_n(void)
+{
+    return g_sim.hand_n + 3 * g_sim.meld_n + (g_sim.win_tile >= 0 ? 1 : 0);
+}
+
+static void sim_sort_hand(void)
+{
+    int i, j;
+    for (i = 0; i < g_sim.hand_n; i++)
+        for (j = i + 1; j < g_sim.hand_n; j++)
+            if (g_sim.hand[j].tile < g_sim.hand[i].tile ||
+                (g_sim.hand[j].tile == g_sim.hand[i].tile &&
+                 g_sim.hand[j].red > g_sim.hand[i].red)) {
+                SimTileUi tmp = g_sim.hand[i];
+                g_sim.hand[i] = g_sim.hand[j];
+                g_sim.hand[j] = tmp;
+            }
+}
+
+static void sim_sample(void)
+{
+    /* モック例: 234m234m345p(赤)55p67s 和了8s リーチ ドラ表示4p */
+    static const int hand[13] = { 1,2,3, 1,2,3, 11,12,13, 13,13, 23,24 };
+    int i;
+    memset(&g_sim, 0, sizeof(g_sim));
+    g_sim.win_tile = 25;   /* 8索 */
+    g_sim.hand_n = 13;
+    for (i = 0; i < 13; i++) {
+        g_sim.hand[i].tile = hand[i];
+        g_sim.hand[i].red = (i == 8);
+    }
+    g_sim.dora[0].tile = 12;   /* 4筒 */
+    g_sim.dora_n = 1;
+    g_sim.riichi = 1;
+    g_sim.round_wind = 0;
+    g_sim.seat_wind = 1;
+    sim_set_msg("サンプル手牌です。牌をタップして組み替えられます");
+}
+
+static void enter_sim(void)
+{
+    if (!g_sim_inited) {
+        sim_sample();
+        g_sim_inited = 1;
+    }
+    g_sim_page = 0;
+    g_ui = UI_SIM;
+}
+
+/* パレットの牌を今の入れる先へ入れられるか */
+static int sim_can_add(int tile, int red)
+{
+    int suit = tile / 9;
+    if (red && sim_red_used(suit)) return 0;
+    switch (g_sim_target) {
+    case 0:  /* 手牌 */
+        return sim_shape_n() < 14 && sim_used_count(tile) < 4;
+    case 1:  /* 副露 */
+        if (g_sim.meld_n >= 4 || sim_shape_n() + 3 > 14) return 0;
+        if (g_sim_meld_kind == 0) {          /* チー: タップ牌が先頭 */
+            int start = red ? suit * 9 + 2 : tile;  /* 赤5タップは345 */
+            if (tile >= 27 || start % 9 > 6) return 0;
+            return sim_used_count(start) < 4 &&
+                   sim_used_count(start + 1) < 4 &&
+                   sim_used_count(start + 2) < 4;
+        }
+        if (g_sim_meld_kind == 1)            /* ポン */
+            return sim_used_count(tile) <= 1;
+        return sim_used_count(tile) == 0;    /* 明槓 */
+    case 2:  /* 暗槓 */
+        return g_sim.meld_n < 4 && sim_shape_n() + 3 <= 14 &&
+               sim_used_count(tile) == 0;
+    case 3: {  /* 和了牌 (入れ替え。旧和了牌は空く) */
+        int used = sim_used_count(tile) -
+                   (g_sim.win_tile == tile ? 1 : 0);
+        if (red && g_sim.win_red && g_sim.win_tile == tile) return 1;
+        if (red && sim_red_used(suit) &&
+            !(g_sim.win_red && g_sim.win_tile / 9 == suit)) return 0;
+        return used < 4;
+    }
+    case 4:  /* ドラ表示 */
+        return g_sim.dora_n < 5 && sim_used_count(tile) < 4;
+    default: /* 裏ドラ表示 */
+        return g_sim.ura_n < 5 && sim_used_count(tile) < 4;
+    }
+}
+
+static void sim_add_tile(int tile, int red)
+{
+    if (!sim_can_add(tile, red)) {
+        sim_set_msg("その牌は入れられません (同種4枚まで)");
+        return;
+    }
+    sim_push_undo();
+    switch (g_sim_target) {
+    case 0:
+        g_sim.hand[g_sim.hand_n].tile = tile;
+        g_sim.hand[g_sim.hand_n].red = red;
+        g_sim.hand_n++;
+        sim_sort_hand();
+        break;
+    case 1:
+    case 2: {
+        SimMeldUi *m = &g_sim.melds[g_sim.meld_n];
+        int suit = tile / 9, rank = tile % 9;
+        m->red = 0;
+        if (g_sim_target == 2) {
+            m->kind = SIM_MELD_KAN_CLOSED;
+            m->tile = tile;
+            if (rank == 4 && tile < 27) m->red = 1;  /* 5の槓は赤含む */
+        } else if (g_sim_meld_kind == 0) {
+            m->kind = SIM_MELD_CHI;
+            m->tile = red ? suit * 9 + 2 : tile;
+            /* 5を含むチーは赤5を使う設定なら赤入り */
+            if (m->tile % 9 <= 4 && 4 <= m->tile % 9 + 2 &&
+                (red || (g_sim_use_red && !sim_red_used(suit))))
+                m->red = 1;
+        } else if (g_sim_meld_kind == 1) {
+            m->kind = SIM_MELD_PON;
+            m->tile = tile;
+            m->red = red ? 1 : 0;
+        } else {
+            m->kind = SIM_MELD_KAN_OPEN;
+            m->tile = tile;
+            if (rank == 4 && tile < 27) m->red = 1;
+        }
+        g_sim.meld_n++;
+        sim_set_msg(m->kind == SIM_MELD_CHI ? "チーを追加しました" :
+                    m->kind == SIM_MELD_PON ? "ポンを追加しました" :
+                    m->kind == SIM_MELD_KAN_OPEN ? "明槓を追加しました" :
+                    "暗槓を追加しました");
+        break;
+    }
+    case 3:
+        g_sim.win_tile = tile;
+        g_sim.win_red = red;
+        break;
+    case 4:
+        g_sim.dora[g_sim.dora_n].tile = tile;
+        g_sim.dora[g_sim.dora_n].red = red;
+        g_sim.dora_n++;
+        break;
+    default:
+        g_sim.ura[g_sim.ura_n].tile = tile;
+        g_sim.ura[g_sim.ura_n].red = red;
+        g_sim.ura_n++;
+        break;
+    }
+    if (g_sim_target != 1 && g_sim_target != 2)
+        sim_set_msg("");
+}
+
+/* 現在の状態を simscore 入力へ変換して評価する */
+static SimStatus sim_evaluate_current(SimResult *r)
+{
+    SimInput in;
+    int i;
+    memset(&in, 0, sizeof(in));
+    in.win_tile = g_sim.win_tile;
+    for (i = 0; i < g_sim.hand_n; i++) {
+        in.concealed[g_sim.hand[i].tile]++;
+        in.aka_count += g_sim.hand[i].red;
+    }
+    in.meld_count = g_sim.meld_n;
+    for (i = 0; i < g_sim.meld_n; i++) {
+        in.melds[i].kind = (SimMeldKind)g_sim.melds[i].kind;
+        in.melds[i].tile = g_sim.melds[i].tile;
+        in.aka_count += g_sim.melds[i].red;
+    }
+    in.aka_count += g_sim.win_red;
+    in.dora_ind_count = g_sim.dora_n;
+    for (i = 0; i < g_sim.dora_n; i++) in.dora_ind[i] = g_sim.dora[i].tile;
+    in.ura_ind_count = g_sim.ura_n;
+    for (i = 0; i < g_sim.ura_n; i++) in.ura_ind[i] = g_sim.ura[i].tile;
+    in.is_dealer = g_sim.dealer;
+    in.is_tsumo = g_sim.tsumo;
+    in.round_wind = g_sim.round_wind;
+    in.seat_wind = g_sim.seat_wind;
+    in.riichi = g_sim.riichi;
+    in.ippatsu = g_sim.ippatsu;
+    in.haitei = g_sim.haitei;
+    in.houtei = g_sim.houtei;
+    in.rinshan = g_sim.rinshan;
+    in.chankan = g_sim.chankan;
+    in.tenhou = g_sim.tenhou;
+    in.chiihou = g_sim.chiihou;
+    in.honba = g_sim.honba;
+    in.kyotaku = g_sim.kyotaku;
+    return sim_evaluate(&in, r);
+}
+
+/* シミュレーション牌を描く。画像そのまま、枠は足さない。
+ * dim=薄く、highlight=青緑に光らせる (和了牌)。 */
+static void draw_sim_tile(float x, float y, float w, int tile, int red,
+                          int dim, int highlight, int face_up)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    if (!g_tiles) {
+        C2D_DrawRectSolid(x, y, 0.5f, w, h,
+                          dim ? COL_BTN_OFF : COL_TILE_FACE);
+        if (face_up)
+            draw_text_center(x + w / 2.0f, y + h * 0.3f, w / 34.0f,
+                             red ? COL_BTN_RON : COL_BLACK, "%s",
+                             sim_tile_name(tile));
+        return;
+    }
+    {
+        int idx;
+        C2D_Image img;
+        C2D_ImageTint tint;
+        float scale = w / TILE_IMG_W;
+        if (!face_up) idx = 30;                          /* 裏 */
+        else if (tile >= 27) idx = 31 + (tile - 27);     /* 字牌 z1..z7 */
+        else if (red) idx = (tile / 9) * 10;             /* 赤5 */
+        else idx = (tile / 9) * 10 + (tile % 9) + 1;
+        img = C2D_SpriteSheetGetImage(g_tiles, idx);
+        if (dim)
+            C2D_PlainImageTint(&tint, C2D_Color32(0x30, 0x30, 0x30, 0xFF),
+                               0.72f);
+        else if (highlight)
+            C2D_PlainImageTint(&tint, COL_PLATE_TEAL, 0.35f);
+        else
+            C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
+        C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
+    }
+}
+
+/* 手牌+副露+和了牌の表示レイアウト。描画とタッチ判定で共有する。
+ * hits: kind 0=手牌 1=副露 2=和了牌、idx はその番号。戻り値は牌幅。 */
+typedef struct { float x, y, w, h; int kind, idx; } SimHit;
+static float sim_display_layout(float x0, float y, float max_w, float max_tile_w,
+                                SimHit *hits, int *hit_n)
+{
+    float units = 0, w, x = x0;
+    int i, j, hn = 0;
+    units += g_sim.hand_n;
+    for (i = 0; i < g_sim.meld_n; i++) {
+        int tiles[4];
+        units += sim_meld_tiles(&g_sim.melds[i], tiles) + 0.45f;
+    }
+    if (g_sim.win_tile >= 0) units += 1.55f;
+    if (units < 1) units = 1;
+    w = max_w / units;
+    if (w > max_tile_w) w = max_tile_w;
+    for (i = 0; i < g_sim.hand_n; i++) {
+        if (hits) {
+            hits[hn].x = x; hits[hn].y = y; hits[hn].w = w;
+            hits[hn].h = w * 4.0f / 3.0f; hits[hn].kind = 0;
+            hits[hn].idx = i; hn++;
+        }
+        x += w;
+    }
+    for (i = 0; i < g_sim.meld_n; i++) {
+        int tiles[4];
+        int k = sim_meld_tiles(&g_sim.melds[i], tiles);
+        x += w * 0.45f;
+        for (j = 0; j < k; j++) {
+            if (hits && j == 0) {
+                hits[hn].x = x; hits[hn].y = y; hits[hn].w = w * k;
+                hits[hn].h = w * 4.0f / 3.0f; hits[hn].kind = 1;
+                hits[hn].idx = i; hn++;
+            }
+            x += w;
+        }
+    }
+    if (g_sim.win_tile >= 0) {
+        x += w * 0.55f;
+        if (hits) {
+            hits[hn].x = x; hits[hn].y = y; hits[hn].w = w;
+            hits[hn].h = w * 4.0f / 3.0f; hits[hn].kind = 2;
+            hits[hn].idx = 0; hn++;
+        }
+    }
+    if (hit_n) *hit_n = hn;
+    return w;
+}
+
+static void draw_sim_display(float x0, float y, float max_w, float max_tile_w)
+{
+    float w = sim_display_layout(x0, y, max_w, max_tile_w, NULL, NULL);
+    float x = x0;
+    int i, j;
+    if (g_sim.hand_n == 0 && g_sim.meld_n == 0 && g_sim.win_tile < 0)
+        draw_text(x0 + 4, y + 4, 0.46f, COL_DIM_TEXT,
+                  "パレットの牌をタップして手牌を組んでください");
+    for (i = 0; i < g_sim.hand_n; i++) {
+        draw_sim_tile(x, y, w, g_sim.hand[i].tile, g_sim.hand[i].red,
+                      0, 0, 1);
+        x += w;
+    }
+    for (i = 0; i < g_sim.meld_n; i++) {
+        int tiles[4];
+        int k = sim_meld_tiles(&g_sim.melds[i], tiles);
+        int red_left = g_sim.melds[i].red;
+        x += w * 0.45f;
+        for (j = 0; j < k; j++) {
+            int face = 1, red = 0;
+            /* 暗槓は両端が裏向き */
+            if (g_sim.melds[i].kind == SIM_MELD_KAN_CLOSED &&
+                (j == 0 || j == k - 1))
+                face = 0;
+            if (face && red_left > 0 && tiles[j] % 9 == 4 &&
+                tiles[j] < 27) {
+                red = 1;
+                red_left--;
+            }
+            draw_sim_tile(x, y, w, tiles[j], red, 0, 0, face);
+            x += w;
+        }
+    }
+    if (g_sim.win_tile >= 0) {
+        x += w * 0.55f;
+        draw_sim_tile(x, y, w, g_sim.win_tile, g_sim.win_red, 0, 1, 1);
+        draw_text_center(x + w / 2.0f, y - 11, 0.36f, COL_PLATE_TEAL, "和了");
+    }
+}
+
+/* ドラ表示・裏ドラ表示の小さい列。hits があればタッチ判定用に記録する
+ * (kind 3=ドラ 4=裏)。戻り値は列の右端x。 */
+static float draw_sim_indicators(float x, float y, SimHit *hits, int *hit_n)
+{
+    int i;
+    draw_text(x, y + 2, 0.42f, COL_WHITE, "ドラ");
+    x += 34;
+    for (i = 0; i < 5; i++) {
+        if (i < g_sim.dora_n) {
+            draw_sim_tile(x, y, 13, g_sim.dora[i].tile, g_sim.dora[i].red,
+                          0, 0, 1);
+            if (hits) {
+                hits[*hit_n].x = x; hits[*hit_n].y = y;
+                hits[*hit_n].w = 13; hits[*hit_n].h = 17.3f;
+                hits[*hit_n].kind = 3; hits[*hit_n].idx = i;
+                (*hit_n)++;
+            }
+        } else {
+            draw_sim_tile(x, y, 13, 0, 0, 1, 0, 0);
+        }
+        x += 14;
+    }
+    x += 4;
+    draw_text(x, y + 2, 0.42f, COL_WHITE, "裏");
+    x += 20;
+    for (i = 0; i < 5; i++) {
+        if (i < g_sim.ura_n) {
+            draw_sim_tile(x, y, 13, g_sim.ura[i].tile, g_sim.ura[i].red,
+                          0, 0, 1);
+            if (hits) {
+                hits[*hit_n].x = x; hits[*hit_n].y = y;
+                hits[*hit_n].w = 13; hits[*hit_n].h = 17.3f;
+                hits[*hit_n].kind = 4; hits[*hit_n].idx = i;
+                (*hit_n)++;
+            }
+        } else {
+            draw_sim_tile(x, y, 13, 0, 0, 1, 0, 0);
+        }
+        x += 14;
+    }
+    return x;
+}
+
+static const char *sim_wind_name(int w)
+{
+    static const char *names[4] = { "東", "南", "西", "北" };
+    return names[w & 3];
+}
+
+/* 結果の状態文 (和了でない時) */
+static void sim_status_text(const SimResult *r, char *buf, size_t size)
+{
+    int shape = sim_shape_n();
+    if (r->status == SIM_NO_YAKU)
+        snprintf(buf, size, "和了形ですが役がありません");
+    else if (r->status == SIM_INVALID)
+        snprintf(buf, size, "牌の組み合わせが不正です");
+    else if (shape < 14)
+        snprintf(buf, size, "あと%d枚で14枚になります%s", 14 - shape,
+                 g_sim.win_tile < 0 ? " (和了牌も選んでください)" : "");
+    else
+        snprintf(buf, size, "和了形ではありません");
+}
+
+/* 支払い内訳の文字列 */
+static void sim_breakdown_text(const SimPoints *p, char *buf, size_t size)
+{
+    if (!g_sim.tsumo)
+        snprintf(buf, size, "ロン %s点", fmt_points(p->ron));
+    else if (g_sim.dealer)
+        snprintf(buf, size, "%s点オール", fmt_points(p->tsumo_all));
+    else
+        snprintf(buf, size, "親%s点 / 子%s点",
+                 fmt_points(p->tsumo_dealer), fmt_points(p->tsumo_child));
+}
+
+/* --- 上画面: 結果 --- */
+static void draw_sim_top(void)
+{
+    SimResult r;
+    SimStatus st = sim_evaluate_current(&r);
+    char buf[160];
+    int i;
+
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_text_center(200, 6, 0.72f, COL_ACCENT, "点数シミュレーション");
+    draw_sim_display(16, 36, 368, 20);
+    draw_sim_indicators(16, 68, NULL, NULL);
+    snprintf(buf, sizeof(buf), "%s・%s 場風%s 自風%s%s",
+             g_sim.dealer ? "親" : "子", g_sim.tsumo ? "ツモ" : "ロン",
+             sim_wind_name(g_sim.round_wind),
+             sim_wind_name(g_sim.seat_wind),
+             g_sim.riichi == 2 ? " ダブルリーチ" :
+             g_sim.riichi == 1 ? " リーチ" : "");
+    draw_text_fit(238, 70, 150, 0.44f, COL_WHITE, buf);
+
+    draw_plate(12, 92, 376, 128, 0);
+    if (st != SIM_OK) {
+        sim_status_text(&r, buf, sizeof(buf));
+        draw_text_center(200, 138, 0.62f, COL_WHITE, "%s", buf);
+        draw_text_center(200, 168, 0.46f, COL_DIM_TEXT,
+                         "下画面で牌と条件を選ぶと自動で計算します");
+    } else {
+        /* 役一覧 (4列) + ドラ類 */
+        int n = 0;
+        char entries[24][48];
+        for (i = 0; i < r.yaku_count && n < 21; i++)
+            snprintf(entries[n++], 48, "%s %d翻",
+                     r.yaku[i].name, r.yaku[i].han);
+        if (r.dora_count > 0)
+            snprintf(entries[n++], 48, "ドラ %d翻", r.dora_count);
+        if (r.ura_count > 0)
+            snprintf(entries[n++], 48, "裏ドラ %d翻", r.ura_count);
+        if (r.aka_count > 0)
+            snprintf(entries[n++], 48, "赤ドラ %d翻", r.aka_count);
+        for (i = 0; i < n; i++) {
+            float x = 24 + (i % 4) * 92;
+            float y = 98 + (i / 4) * 17;
+            if (y > 148) break;
+            draw_text_fit(x, y, 90, 0.44f, COL_WHITE, entries[i]);
+        }
+        /* 通常 / 青天井 比較 */
+        {
+            char sub[128];
+            draw_plate(20, 154, 176, 60, 1);
+            snprintf(buf, sizeof(buf), "通常 %d翻%d符 %s",
+                     r.han, r.fu, r.limit_name);
+            draw_text_fit(28, 157, 162, 0.46f, COL_ACCENT, buf);
+            snprintf(buf, sizeof(buf), "%s点", fmt_points(r.normal.total));
+            draw_text_fit(28, 175, 162, 0.78f, COL_WHITE, buf);
+            sim_breakdown_text(&r.normal, sub, sizeof(sub));
+            draw_text_fit(28, 198, 162, 0.4f, COL_DIM_TEXT, sub);
+
+            draw_plate(204, 154, 176, 60, 1);
+            snprintf(buf, sizeof(buf), "青天井 %d翻%d符",
+                     r.aotenjou_han, r.fu);
+            draw_text_fit(212, 157, 162, 0.46f, COL_PLATE_TEAL, buf);
+            snprintf(buf, sizeof(buf), "%s点",
+                     fmt_points(r.aotenjou.total));
+            draw_text_fit(212, 175, 162, 0.78f, COL_WHITE, buf);
+            sim_breakdown_text(&r.aotenjou, sub, sizeof(sub));
+            draw_text_fit(212, 198, 162, 0.4f, COL_DIM_TEXT, sub);
+        }
+        if (g_sim.honba > 0 || g_sim.kyotaku > 0)
+            draw_text(24, 222, 0.4f, COL_DIM_TEXT,
+                      "%d本場・供託%d本込み", g_sim.honba, g_sim.kyotaku);
+    }
+    draw_text_center(200, 224, 0.4f, COL_DIM_TEXT,
+                     "B: 戻る / L・R: ページ切替");
+}
+
+/* --- 下画面 共通ヘッダ --- */
+#define SIM_BACK_X 4
+#define SIM_PAGE_X 236
+#define SIM_HEAD_Y 4
+#define SIM_HEAD_H 20
+static void draw_sim_header(void)
+{
+    draw_plate(SIM_BACK_X, SIM_HEAD_Y, 52, SIM_HEAD_H, 0);
+    draw_text_center(SIM_BACK_X + 26, SIM_HEAD_Y + 3, 0.44f, COL_WHITE,
+                     "戻る");
+    draw_text_center(146, SIM_HEAD_Y + 2, 0.52f, COL_ACCENT,
+                     "点数シミュレーション");
+    draw_plate(SIM_PAGE_X, SIM_HEAD_Y, 80, SIM_HEAD_H, 1);
+    draw_text_center(SIM_PAGE_X + 40, SIM_HEAD_Y + 3, 0.44f, COL_ACCENT,
+                     g_sim_page == 0 ? "条件・結果" : "手牌を直す");
+}
+
+/* --- 下画面1: 手牌組み立て --- */
+#define SIM_TARGET_Y 80
+#define SIM_KIND_Y 102
+#define SIM_PAL_Y 124
+#define SIM_PAL_PITCH 29
+#define SIM_PAL_X 22
+#define SIM_PAL_TILE_W 21
+#define SIM_PAL_TILE_PITCH 22.5f
+
+static void draw_sim_build_bottom(void)
+{
+    static const char *targets[6] = {
+        "手牌", "副露", "暗槓", "和了牌", "ドラ表示", "裏ドラ表示"
+    };
+    static const char *kind_labels[3] = { "チー", "ポン", "明槓" };
+    static const char *row_labels[4] = { "萬", "筒", "索", "字" };
+    int i, row, col;
+
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_sim_header();
+    draw_sim_display(4, 28, 312, 21);
+    draw_sim_indicators(4, 58, NULL, NULL);
+    draw_text_fit(232, 60, 84, 0.38f, COL_DIM_TEXT, g_sim_msg);
+
+    /* 入れる先 */
+    for (i = 0; i < 6; i++) {
+        float x = 4 + i * 53;
+        draw_plate(x, SIM_TARGET_Y, 50, 20, g_sim_target == i);
+        draw_text_center(x + 25, SIM_TARGET_Y + 4, 0.4f,
+                         g_sim_target == i ? COL_ACCENT : COL_WHITE,
+                         "%s", targets[i]);
+    }
+    /* 副露の種類 / ヒント */
+    if (g_sim_target == 1) {
+        for (i = 0; i < 3; i++) {
+            float x = 4 + i * 53;
+            draw_plate(x, SIM_KIND_Y, 50, 18, g_sim_meld_kind == i);
+            draw_text_center(x + 25, SIM_KIND_Y + 3, 0.42f,
+                             g_sim_meld_kind == i ? COL_ACCENT : COL_WHITE,
+                             "%s", kind_labels[i]);
+        }
+        draw_plate(170, SIM_KIND_Y, 96, 18, g_sim_use_red);
+        draw_text_center(218, SIM_KIND_Y + 3, 0.42f,
+                         g_sim_use_red ? COL_ACCENT : COL_WHITE,
+                         "赤5: %s", g_sim_use_red ? "使う" : "使わない");
+    } else if (g_sim_target == 2) {
+        draw_text(6, SIM_KIND_Y + 3, 0.42f, COL_DIM_TEXT,
+                  "暗槓にする牌をタップ (4枚全部使います)");
+    } else {
+        static const char *hints[6] = {
+            "手牌に入れる牌をタップ (表示中の牌タップで外す)",
+            "", "",
+            "和了牌をタップ (もう一度で入れ替え)",
+            "ドラ表示牌をタップ (最大5枚)",
+            "裏ドラ表示牌をタップ (リーチ時のみ有効)"
+        };
+        draw_text(6, SIM_KIND_Y + 3, 0.42f, COL_DIM_TEXT, "%s",
+                  hints[g_sim_target]);
+    }
+
+    /* 牌パレット: 萬筒索は 1-5,赤5,6-9 (赤5は普通の5の右)、字牌は東南西北白發中 */
+    for (row = 0; row < 4; row++) {
+        float y = SIM_PAL_Y + row * SIM_PAL_PITCH;
+        draw_text_center(11, y + 7, 0.5f, COL_ACCENT, "%s", row_labels[row]);
+        for (col = 0; col < 10; col++) {
+            int tile, red = 0;
+            float x = SIM_PAL_X + col * SIM_PAL_TILE_PITCH;
+            if (row < 3) {
+                if (col < 5) tile = row * 9 + col;
+                else if (col == 5) { tile = row * 9 + 4; red = 1; }
+                else tile = row * 9 + col - 1;
+            } else {
+                if (col >= 7) break;
+                tile = 27 + col;
+            }
+            draw_sim_tile(x, y, SIM_PAL_TILE_W, tile, red,
+                          !sim_can_add(tile, red), 0, 1);
+        }
+    }
+    /* 右側ボタン */
+    {
+        static const char *btns[3] = { "1枚戻す", "全部消す", "サンプル" };
+        for (i = 0; i < 3; i++) {
+            float y = SIM_PAL_Y + i * SIM_PAL_PITCH;
+            draw_plate(252, y, 64, 27, 0);
+            draw_text_center(284, y + 6, 0.44f, COL_WHITE, "%s", btns[i]);
+        }
+        draw_text_center(284, SIM_PAL_Y + 3 * SIM_PAL_PITCH + 6, 0.38f,
+                         COL_DIM_TEXT, "形 %d/14枚", sim_shape_n());
+    }
+}
+
+/* --- 下画面2: 条件 --- */
+#define SIM_COND_Y0 30
+#define SIM_COND_PITCH 29
+static void draw_sim_seg(float x, float y, float w, const char *label,
+                         int sel, int dim)
+{
+    draw_plate(x, y, w, 24, sel && !dim);
+    draw_text_center(x + w / 2.0f, y + 5, 0.46f,
+                     dim ? COL_FAINT : sel ? COL_ACCENT : COL_WHITE,
+                     "%s", label);
+}
+
+static void draw_sim_cond_bottom(void)
+{
+    SimResult r;
+    SimStatus st = sim_evaluate_current(&r);
+    char buf[128];
+    int i;
+    static const char *flag_labels[7] = {
+        "一発", "海底", "河底", "嶺上", "槍槓", "天和", "地和"
+    };
+    int flags[7];
+    int open_meld = 0;
+
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_sim_header();
+    for (i = 0; i < g_sim.meld_n; i++)
+        if (g_sim.melds[i].kind != SIM_MELD_KAN_CLOSED) open_meld = 1;
+
+    /* 親子・ロン/ツモ */
+    draw_sim_seg(8, SIM_COND_Y0, 72, "親", g_sim.dealer, 0);
+    draw_sim_seg(84, SIM_COND_Y0, 72, "子", !g_sim.dealer, 0);
+    draw_sim_seg(168, SIM_COND_Y0, 72, "ロン", !g_sim.tsumo, 0);
+    draw_sim_seg(244, SIM_COND_Y0, 68, "ツモ", g_sim.tsumo, 0);
+    /* 場風・自風 */
+    draw_text(8, SIM_COND_Y0 + SIM_COND_PITCH + 5, 0.46f, COL_WHITE, "場風");
+    draw_text(8, SIM_COND_Y0 + SIM_COND_PITCH * 2 + 5, 0.46f, COL_WHITE,
+              "自風");
+    for (i = 0; i < 4; i++) {
+        draw_sim_seg(48 + i * 66, SIM_COND_Y0 + SIM_COND_PITCH, 62,
+                     sim_wind_name(i), g_sim.round_wind == i, 0);
+        draw_sim_seg(48 + i * 66, SIM_COND_Y0 + SIM_COND_PITCH * 2, 62,
+                     sim_wind_name(i), g_sim.seat_wind == i, 0);
+    }
+    /* リーチ */
+    draw_text(8, SIM_COND_Y0 + SIM_COND_PITCH * 3 + 5, 0.46f,
+              open_meld ? COL_FAINT : COL_WHITE, "リーチ");
+    draw_sim_seg(64, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "なし",
+                 g_sim.riichi == 0, open_meld);
+    draw_sim_seg(144, SIM_COND_Y0 + SIM_COND_PITCH * 3, 76, "リーチ",
+                 g_sim.riichi == 1, open_meld);
+    draw_sim_seg(224, SIM_COND_Y0 + SIM_COND_PITCH * 3, 88, "ダブル",
+                 g_sim.riichi == 2, open_meld);
+    /* 状況役 */
+    flags[0] = g_sim.ippatsu; flags[1] = g_sim.haitei;
+    flags[2] = g_sim.houtei; flags[3] = g_sim.rinshan;
+    flags[4] = g_sim.chankan; flags[5] = g_sim.tenhou;
+    flags[6] = g_sim.chiihou;
+    for (i = 0; i < 7; i++) {
+        float x = 8 + (i % 4) * 78;
+        float y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + (i / 4) * 28;
+        int dim = (i == 0 && !g_sim.riichi) ||
+                  ((i == 1 || i == 3 || i == 5 || i == 6) && !g_sim.tsumo) ||
+                  ((i == 2 || i == 4) && g_sim.tsumo) ||
+                  (i == 5 && !g_sim.dealer) || (i == 6 && g_sim.dealer);
+        draw_sim_seg(x, y, 74, flag_labels[i], flags[i], dim);
+    }
+    /* 本場・供託 */
+    {
+        float y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + 58;
+        draw_text(8, y + 5, 0.46f, COL_WHITE, "本場");
+        draw_sim_seg(52, y, 36, "-", 0, g_sim.honba <= 0);
+        draw_text_center(108, y + 5, 0.5f, COL_ACCENT, "%d", g_sim.honba);
+        draw_sim_seg(128, y, 36, "+", 0, 0);
+        draw_text(172, y + 5, 0.46f, COL_WHITE, "供託");
+        draw_sim_seg(216, y, 36, "-", 0, g_sim.kyotaku <= 0);
+        draw_text_center(272, y + 5, 0.5f, COL_ACCENT, "%d", g_sim.kyotaku);
+        draw_sim_seg(288, y, 28, "+", 0, 0);
+    }
+    /* ミニ結果 */
+    if (st == SIM_OK) {
+        snprintf(buf, sizeof(buf), "%d翻%d符 通常%s点 / 青天井%s点",
+                 r.han, r.fu, fmt_points(r.normal.total),
+                 fmt_points(r.aotenjou.total));
+        draw_text_fit(8, 222, 304, 0.46f, COL_ACCENT, buf);
+    } else {
+        sim_status_text(&r, buf, sizeof(buf));
+        draw_text_fit(8, 222, 304, 0.46f, COL_DIM_TEXT, buf);
+    }
+}
+
+static void draw_sim_bottom(void)
+{
+    if (g_sim_page == 0) draw_sim_build_bottom();
+    else draw_sim_cond_bottom();
+}
+
+/* --- 入力 --- */
+static int sim_hit_test(const SimHit *hits, int n, int tx, int ty)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (tx >= hits[i].x && tx < hits[i].x + hits[i].w &&
+            ty >= hits[i].y && ty < hits[i].y + hits[i].h)
+            return i;
+    return -1;
+}
+
+static void sim_remove_hit(const SimHit *hit)
+{
+    int i;
+    sim_push_undo();
+    switch (hit->kind) {
+    case 0:  /* 手牌 */
+        for (i = hit->idx; i < g_sim.hand_n - 1; i++)
+            g_sim.hand[i] = g_sim.hand[i + 1];
+        g_sim.hand_n--;
+        break;
+    case 1:  /* 副露 */
+        for (i = hit->idx; i < g_sim.meld_n - 1; i++)
+            g_sim.melds[i] = g_sim.melds[i + 1];
+        g_sim.meld_n--;
+        break;
+    case 2:  /* 和了牌 */
+        g_sim.win_tile = -1;
+        g_sim.win_red = 0;
+        break;
+    case 3:  /* ドラ表示 */
+        for (i = hit->idx; i < g_sim.dora_n - 1; i++)
+            g_sim.dora[i] = g_sim.dora[i + 1];
+        g_sim.dora_n--;
+        break;
+    default: /* 裏ドラ表示 */
+        for (i = hit->idx; i < g_sim.ura_n - 1; i++)
+            g_sim.ura[i] = g_sim.ura[i + 1];
+        g_sim.ura_n--;
+        break;
+    }
+    sim_set_msg("");
+}
+
+static void update_sim(u32 down, int touch_down, int tx, int ty)
+{
+    if (down & KEY_B) { g_ui = UI_PLAYERS; return; }
+    if (down & (KEY_L | KEY_R)) {
+        g_sim_page = 1 - g_sim_page;
+        return;
+    }
+    if (down & KEY_Y) {  /* 1枚戻す */
+        if (g_sim_undo_n > 0) g_sim = g_sim_undo[--g_sim_undo_n];
+        return;
+    }
+    if (!touch_down) return;
+
+    /* ヘッダ */
+    if (ty >= SIM_HEAD_Y && ty < SIM_HEAD_Y + SIM_HEAD_H) {
+        if (tx >= SIM_BACK_X && tx < SIM_BACK_X + 52) g_ui = UI_PLAYERS;
+        else if (tx >= SIM_PAGE_X && tx < SIM_PAGE_X + 80)
+            g_sim_page = 1 - g_sim_page;
+        return;
+    }
+
+    if (g_sim_page == 0) {
+        SimHit hits[32];
+        int hit_n = 0, idx, i;
+        sim_display_layout(4, 28, 312, 21, hits, &hit_n);
+        /* ドラ/裏ドラ表示の判定 (描画と同じ配置) */
+        {
+            float x = 4 + 34;
+            for (i = 0; i < g_sim.dora_n; i++) {
+                hits[hit_n].x = x; hits[hit_n].y = 58;
+                hits[hit_n].w = 13; hits[hit_n].h = 17.3f;
+                hits[hit_n].kind = 3; hits[hit_n].idx = i; hit_n++;
+                x += 14;
+            }
+            x = 4 + 34 + 5 * 14 + 4 + 20;
+            for (i = 0; i < g_sim.ura_n; i++) {
+                hits[hit_n].x = x; hits[hit_n].y = 58;
+                hits[hit_n].w = 13; hits[hit_n].h = 17.3f;
+                hits[hit_n].kind = 4; hits[hit_n].idx = i; hit_n++;
+                x += 14;
+            }
+        }
+        idx = sim_hit_test(hits, hit_n, tx, ty);
+        if (idx >= 0) { sim_remove_hit(&hits[idx]); return; }
+
+        /* 入れる先 */
+        if (ty >= SIM_TARGET_Y && ty < SIM_TARGET_Y + 20) {
+            for (i = 0; i < 6; i++)
+                if (tx >= 4 + i * 53 && tx < 4 + i * 53 + 50)
+                    g_sim_target = i;
+            return;
+        }
+        /* 副露の種類・赤5設定 */
+        if (g_sim_target == 1 && ty >= SIM_KIND_Y &&
+            ty < SIM_KIND_Y + 18) {
+            for (i = 0; i < 3; i++)
+                if (tx >= 4 + i * 53 && tx < 4 + i * 53 + 50)
+                    g_sim_meld_kind = i;
+            if (tx >= 170 && tx < 266) g_sim_use_red = !g_sim_use_red;
+            return;
+        }
+        /* 右側ボタン */
+        if (tx >= 252 && tx < 316) {
+            for (i = 0; i < 3; i++) {
+                float y = SIM_PAL_Y + i * SIM_PAL_PITCH;
+                if (ty >= y && ty < y + 27) {
+                    if (i == 0) {
+                        if (g_sim_undo_n > 0)
+                            g_sim = g_sim_undo[--g_sim_undo_n];
+                    } else if (i == 1) {
+                        sim_push_undo();
+                        g_sim.hand_n = 0;
+                        g_sim.meld_n = 0;
+                        g_sim.win_tile = -1;
+                        g_sim.win_red = 0;
+                        g_sim.dora_n = 0;
+                        g_sim.ura_n = 0;
+                        sim_set_msg("全部消しました");
+                    } else {
+                        sim_push_undo();
+                        sim_sample();
+                    }
+                    return;
+                }
+            }
+        }
+        /* パレット */
+        if (ty >= SIM_PAL_Y && tx >= SIM_PAL_X) {
+            int row = (ty - SIM_PAL_Y) / SIM_PAL_PITCH;
+            int col = (int)((tx - SIM_PAL_X) / SIM_PAL_TILE_PITCH);
+            if (row >= 0 && row < 4 && col >= 0 && col < 10) {
+                int tile, red = 0;
+                float px = SIM_PAL_X + col * SIM_PAL_TILE_PITCH;
+                if (tx >= px + SIM_PAL_TILE_W) return;  /* 隙間 */
+                if (row < 3) {
+                    if (col < 5) tile = row * 9 + col;
+                    else if (col == 5) { tile = row * 9 + 4; red = 1; }
+                    else tile = row * 9 + col - 1;
+                } else {
+                    if (col >= 7) return;
+                    tile = 27 + col;
+                }
+                sim_add_tile(tile, red);
+            }
+        }
+        return;
+    }
+
+    /* 条件ページ */
+    {
+        int i;
+        float y;
+        /* 親子・ロン/ツモ */
+        y = SIM_COND_Y0;
+        if (ty >= y && ty < y + 24) {
+            if (tx >= 8 && tx < 80) g_sim.dealer = 1;
+            else if (tx >= 84 && tx < 156) g_sim.dealer = 0;
+            else if (tx >= 168 && tx < 240) g_sim.tsumo = 0;
+            else if (tx >= 244 && tx < 312) g_sim.tsumo = 1;
+            return;
+        }
+        /* 場風・自風 */
+        for (i = 0; i < 4; i++) {
+            float x = 48 + i * 66;
+            if (tx >= x && tx < x + 62) {
+                y = SIM_COND_Y0 + SIM_COND_PITCH;
+                if (ty >= y && ty < y + 24) g_sim.round_wind = i;
+                y = SIM_COND_Y0 + SIM_COND_PITCH * 2;
+                if (ty >= y && ty < y + 24) g_sim.seat_wind = i;
+            }
+        }
+        /* リーチ */
+        y = SIM_COND_Y0 + SIM_COND_PITCH * 3;
+        if (ty >= y && ty < y + 24) {
+            if (tx >= 64 && tx < 140) g_sim.riichi = 0;
+            else if (tx >= 144 && tx < 220) g_sim.riichi = 1;
+            else if (tx >= 224 && tx < 312) g_sim.riichi = 2;
+            return;
+        }
+        /* 状況役 */
+        for (i = 0; i < 7; i++) {
+            float x = 8 + (i % 4) * 78;
+            y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + (i / 4) * 28;
+            if (tx >= x && tx < x + 74 && ty >= y && ty < y + 24) {
+                int *flags[7] = {
+                    &g_sim.ippatsu, &g_sim.haitei, &g_sim.houtei,
+                    &g_sim.rinshan, &g_sim.chankan, &g_sim.tenhou,
+                    &g_sim.chiihou
+                };
+                *flags[i] = !*flags[i];
+                return;
+            }
+        }
+        /* 本場・供託 */
+        y = SIM_COND_Y0 + SIM_COND_PITCH * 4 + 58;
+        if (ty >= y && ty < y + 24) {
+            if (tx >= 52 && tx < 88 && g_sim.honba > 0) g_sim.honba--;
+            else if (tx >= 128 && tx < 164 && g_sim.honba < 99)
+                g_sim.honba++;
+            else if (tx >= 216 && tx < 252 && g_sim.kyotaku > 0)
+                g_sim.kyotaku--;
+            else if (tx >= 288 && tx < 316 && g_sim.kyotaku < 99)
+                g_sim.kyotaku++;
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -2402,6 +3403,7 @@ int main(int argc, char *argv[])
                 g_ui = UI_SETTINGS;
             }
             if ((down & KEY_Y) && g_last_players == 2) start_game();
+            if (down & KEY_L) enter_sim();
             if (down & KEY_A) {
                 g_mode_page = 0;
                 g_mode_sel = 0;
@@ -2414,6 +3416,9 @@ int main(int argc, char *argv[])
                     /* 歯車タップで設定画面 */
                     g_settings_sel = 0;
                     g_ui = UI_SETTINGS;
+                } else if (tx >= PL_SIM_X && tx < PL_SIM_X + PL_SIM_W &&
+                           ty >= PL_SIM_Y && ty < PL_SIM_Y + PL_SIM_H) {
+                    enter_sim();   /* 点数シミュレーション */
                 } else if (g_last_players == 2 &&
                            tx >= PL_RESUME_X &&
                            tx < PL_RESUME_X + PL_RESUME_W &&
@@ -2455,8 +3460,12 @@ int main(int argc, char *argv[])
             if (down & (KEY_DUP | KEY_DDOWN))
                 g_mode_page = g_mode_sel / MODE_PER_PAGE;
             if ((down & KEY_A) && g_modes[idx[g_mode_sel]].ready) {
-                g_rules_sel = 0;
-                g_ui = UI_RULES;
+                if (g_modes[idx[g_mode_sel]].action == 1) {
+                    enter_sim();
+                } else {
+                    g_rules_sel = 0;
+                    g_ui = UI_RULES;
+                }
             }
             if (touch_down) {
                 int i;
@@ -2481,8 +3490,12 @@ int main(int argc, char *argv[])
                         if (pos < n && ty >= y && ty < y + MODE_ROW_H) {
                             if (g_mode_sel == pos &&
                                 g_modes[idx[pos]].ready) {
-                                g_rules_sel = 0;
-                                g_ui = UI_RULES;
+                                if (g_modes[idx[pos]].action == 1) {
+                                    enter_sim();
+                                } else {
+                                    g_rules_sel = 0;
+                                    g_ui = UI_RULES;
+                                }
                             } else {
                                 g_mode_sel = pos;
                             }
@@ -2661,6 +3674,8 @@ int main(int argc, char *argv[])
                         updaterRequestCancel();
                 }
             }
+        } else if (g_ui == UI_SIM) {
+            update_sim(down, touch_down, tx, ty);
         } else if (g_ui == UI_GAME) {
             if (down & KEY_START) {
                 g_ui = UI_PLAYERS;
@@ -2689,6 +3704,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_MODES) draw_modes_top();
         else if (g_ui == UI_RULES) draw_rules_top();
         else if (g_ui == UI_SETTINGS) draw_settings_top();
+        else if (g_ui == UI_SIM) draw_sim_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
         else draw_result_top();
@@ -2700,6 +3716,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_MODES) draw_modes_bottom();
         else if (g_ui == UI_RULES) draw_rules_bottom();
         else if (g_ui == UI_SETTINGS) draw_settings_bottom();
+        else if (g_ui == UI_SIM) draw_sim_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();
         else draw_result_bottom();
