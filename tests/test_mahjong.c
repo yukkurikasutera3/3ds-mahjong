@@ -1026,145 +1026,22 @@ int main(void)
               (r.local_yaku_mask & MJ_LOCAL_KINKEI) &&
               !(r.local_yaku_mask & MJ_LOCAL_SHIIN) && r.han == 10);
 
-        /* 減点 M1 中張偏重 / M5 闇聴 / M7 素手 */
-        t_reset("23423423467855", MJ_SUIT_MAN, 5, MJ_LOCAL_MINUS_CHUCHOU);
-        t_eval(&r);
-        check("minus chuchou hencho",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_CHUCHOU) && r.han == 8);
-        t_reset("12345678912333", MJ_SUIT_MAN, 3, MJ_LOCAL_MINUS_ANCHAN);
-        t_eval(&r);
-        check("minus anchan dama ron",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_ANCHAN) && r.han == 8);
-        tc.riichi = 1;
-        t_eval(&r);
-        check("minus anchan not with riichi",
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_ANCHAN));
-        t_reset("12345678912333", MJ_SUIT_MAN, 3, MJ_LOCAL_MINUS_SUDE);
-        t_eval(&r);
-        check("minus sude no dora",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE) && r.han == 8);
-        tc.dora_count = 1;
-        t_eval(&r);
-        check("minus sude not with dora",
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE) && r.han == 10);
-
-        /* 減点 M2 三副露と十二落抬例外 */
-        t_reset("88855", MJ_SUIT_MAN, 5, MJ_LOCAL_MINUS_SANFURO);
-        t_meld(0, MJ_MELD_CHI, 1);
-        t_meld(1, MJ_MELD_CHI, 4);
-        t_meld(2, MJ_MELD_PON, 7);
-        t_eval(&r);
-        check("minus sanfuro",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_SANFURO) && r.han == 4);
-        t_reset("99", MJ_SUIT_MAN, 9,
-                MJ_LOCAL_SHIIN | MJ_LOCAL_MINUS_SANFURO);
-        t_meld(0, MJ_MELD_CHI, 1);
-        t_meld(1, MJ_MELD_CHI, 4);
-        t_meld(2, MJ_MELD_PON, 7);
-        t_meld(3, MJ_MELD_PON, 8);
-        t_eval(&r);
-        check("minus sanfuro exempt on shiin",
-              (r.local_yaku_mask & MJ_LOCAL_SHIIN) &&
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_SANFURO));
-
-        /* 減点 M3 単騎地獄と欠牌和優先 */
-        t_reset("11122233378955", MJ_SUIT_MAN, 5,
-                MJ_LOCAL_MINUS_TANKI_JIGOKU);
-        tc.keppai_visible = 2;
-        t_eval(&r);
-        check("minus tanki jigoku",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_TANKI_JIGOKU) &&
-              r.han == 7);
-        tc.keppai_visible = 3;
-        tc.local_yaku_mask |= MJ_LOCAL_KEPPAIHOU;
-        t_eval(&r);
-        check("keppaihou wins over tanki jigoku",
-              (r.local_yaku_mask & MJ_LOCAL_KEPPAIHOU) &&
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_TANKI_JIGOKU) &&
-              r.han == 9);
-
-        /* 減点 M4 平和崩れ */
-        t_reset("45678923455", MJ_SUIT_MAN, 5,
-                MJ_LOCAL_MINUS_PINFU_KUZURE);
-        t_meld(0, MJ_MELD_CHI, 1);
-        t_eval(&r);
-        check("minus pinfu kuzure",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_PINFU_KUZURE) &&
-              r.han == 5);
-
-        /* 減点 M6 小石高 */
-        t_reset("11122233312355", MJ_SUIT_MAN, 5, MJ_LOCAL_MINUS_KOISHI);
-        t_eval(&r);
-        check("minus koishi sum<=35",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_KOISHI) && r.han == 8);
-
-        /* 減点 M8 鳴き一盃口と一色三順例外 */
-        t_reset("23423467855", MJ_SUIT_MAN, 5,
-                MJ_LOCAL_MINUS_NAKI_IIPEIKOU);
-        t_meld(0, MJ_MELD_CHI, 2);
-        t_eval(&r);
-        check("minus naki iipeikou",
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_NAKI_IIPEIKOU) &&
-              r.han == 6);
-        tc.local_yaku_mask |= MJ_LOCAL_ISSOKU;
-        t_eval(&r);
-        check("minus naki iipeikou exempt on issoku",
-              (r.local_yaku_mask & MJ_LOCAL_ISSOKU) &&
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_NAKI_IIPEIKOU) &&
-              r.han == 8);
-
-        /* 減点は役満時に無効 */
-        t_reset("22233344455566", MJ_SUIT_MAN, 6,
-                MJ_LOCAL_SUURENKOU | MJ_LOCAL_MINUS_SUDE |
-                MJ_LOCAL_MINUS_ANCHAN);
-        t_eval(&r);
-        check("minus invalid on yakuman",
-              r.yakuman_count >= 1 &&
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE) &&
-              !(r.local_yaku_mask & MJ_LOCAL_MINUS_ANCHAN));
-
-        /* 数え役満は減点で13未満なら格下げ */
-        t_reset("12345678912333", MJ_SUIT_MAN, 3,
-                MJ_LOCAL_TSUBAME | MJ_LOCAL_MINUS_SUDE);
+        /* 数え役満 (13翻) */
+        t_reset("12345678912333", MJ_SUIT_MAN, 3, MJ_LOCAL_TSUBAME);
         tc.riichi = 1; tc.double_riichi = 1; tc.ippatsu = 1;
         tc.tsubame_gaeshi = 1;
         t_eval(&r);
-        check("minus downgrades kazoe yakuman",
-              r.han == 12 && !r.is_yakuman &&
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE));
-        tc.local_yaku_mask = MJ_LOCAL_TSUBAME;
-        t_eval(&r);
-        check("kazoe yakuman without minus",
+        check("kazoe yakuman 13 han",
               r.han == 13 && r.is_yakuman &&
               (r.yaku_mask & MJ_YAKU_KAZOE));
 
-        /* 合計ドラ込み1翻未満は役なし扱い
-           (清一色5+一盃口1 - 減点6 = 0) */
-        t_reset("34511", MJ_SUIT_MAN, 1,
-                MJ_LOCAL_MINUS_SANFURO | MJ_LOCAL_MINUS_TANKI_JIGOKU |
-                MJ_LOCAL_MINUS_PINFU_KUZURE | MJ_LOCAL_MINUS_KOISHI |
-                MJ_LOCAL_MINUS_SUDE | MJ_LOCAL_MINUS_NAKI_IIPEIKOU);
-        t_meld(0, MJ_MELD_CHI, 1);
-        t_meld(1, MJ_MELD_CHI, 1);
-        t_meld(2, MJ_MELD_CHI, 2);
-        tc.keppai_visible = 2;
-        t_eval(&r);
-        /* 清一色が土台にある本変種では減点で1翻未満には届かず、
-           高点法で単騎地獄を避けた分解が1翻で残る */
-        check("minus stacking floors at 1 han in core variant",
-              r.is_win && r.han == 1 &&
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE) != 0);
+        /* 旧設定の削除済み減点役ビット (56..63) は無効 */
+        check("removed minus bits masked out",
+              MJ_LOCAL_COUNT == 56 &&
+              (MJ_LOCAL_ALL & (0xFFULL << 56)) == 0 &&
+              ((~0ULL & MJ_LOCAL_ALL) == MJ_LOCAL_ALL));
 
-        /* 七対子形の減点 (中張偏重・闇聴・素手) */
-        t_reset("11223344558899", MJ_SUIT_PIN, 9,
-                MJ_LOCAL_MINUS_ANCHAN | MJ_LOCAL_MINUS_SUDE);
-        t_eval(&r);
-        check("minus on chiitoi form",
-              (r.yaku_mask & MJ_YAKU_CHIITOI) &&
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_ANCHAN) &&
-              (r.local_yaku_mask & MJ_LOCAL_MINUS_SUDE) && r.han == 6);
-
-        /* ローカル役翻数表 (全64種の代表値) */
+        /* ローカル役翻数表 (全56種の代表値) */
         check("local yaku han table additions",
               mj_local_yaku_han(MJ_LOCAL_OPEN_RIICHI, 1) == 2 &&
               mj_local_yaku_han(MJ_LOCAL_RENKAIHOU, 1) == 2 &&
@@ -1178,19 +1055,16 @@ int main(void)
               mj_local_yaku_han(MJ_LOCAL_SUURENKOU, 0) == 13 &&
               mj_local_yaku_han(MJ_LOCAL_JUNSEI_RYUU, 0) == 26 &&
               mj_local_yaku_han(MJ_LOCAL_SHICHISEI_WUKAO, 1) == 5 &&
-              mj_local_yaku_han(MJ_LOCAL_MINUS_CHUCHOU, 1) == -1 &&
-              mj_local_yaku_han(MJ_LOCAL_MINUS_NAKI_IIPEIKOU, 0) == -1 &&
               mj_local_yaku_is_yakuman(MJ_LOCAL_SUURENKOU) == 1 &&
               mj_local_yaku_is_yakuman(MJ_LOCAL_JUNSEI_RYUU) == 1 &&
-              mj_local_yaku_is_yakuman(MJ_LOCAL_SHICHISEI_WUKAO) == 0 &&
-              mj_local_yaku_is_yakuman(MJ_LOCAL_MINUS_SUDE) == 0);
+              mj_local_yaku_is_yakuman(MJ_LOCAL_SHICHISEI_WUKAO) == 0);
     }
 
     /* ---------- 結果画面のはみ出し (役数最大級) ----------
      * 実対局で起こり得る状況に絞った総当たり (副露・暗槓込み、
      * 青天井+ローカル全ON) で役行数が最大だった和了:
      * 暗槓2222/3333/4444 + 77 + 888 (ロン8)、リーチ・一発・河底・
-     * 燕返し・槓振り。役13種+ドラ行=14行 (中張偏重を含む)。 */
+     * 燕返し・槓振り。役12種+ドラ行=13行。 */
     {
         MjHand hand;
         MjEvalContext ctx;
@@ -1217,8 +1091,8 @@ int main(void)
         for (m = r.yaku_mask; m; m &= m - 1) rows++;
         for (lm = r.local_yaku_mask; lm; lm &= lm - 1) rows++;
         if (r.dora_count || r.uradora_count || r.aka_count) rows++;
-        check("result max yaku rows == 14", r.is_win && rows == 14);
-        check("result plate layout 14 rows fits",
+        check("result max yaku rows == 13", r.is_win && rows == 13);
+        check("result plate layout 13 rows fits",
               mj_result_plate_layout(rows, &lay) && lay.cols == 2 &&
               lay.rows_per_col == 7 &&
               lay.rows_per_col * lay.pitch <= 84.0f + 0.01f &&

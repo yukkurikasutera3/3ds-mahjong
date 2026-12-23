@@ -7,8 +7,8 @@
  * 国士無双・小三元/大三元・字一色・大四喜/小四喜・緑一色・清老頭・
  * 九蓮宝燈・四暗刻・四槓子・天和/地和・大車輪系 (大車輪/大数隣/大竹林)。
  * ローカル役は雀魂14種 + LOCAL-YAKU-CANDIDATES.md 追加分 (真似満除く)
- * 全64種を local_yaku_mask で切り替えて判定する。減点役 (M1-M8) は
- * 各-1翻で、役満時は無効、数え役満は格下げ、合計1翻未満は役なし。
+ * 全56種を local_yaku_mask で切り替えて判定する。
+ * 自作減点役8種は 2026-12-23 本人指示で削除済み。
  * 流し満貫は対象外。
  * 青天井では役満 (13翻x倍数) に一般役・状況役・ドラを全部複合加算する
  * (既存対局の青天井と同じ方針)。符は通常計算のまま使う
@@ -228,8 +228,8 @@ static void compute_points(int han, int fu, int yakuman_count,
 typedef struct {
     SimYaku yaku[SIM_MAX_YAKU];
     int yaku_count;
-    int general_han;     /* 一般役+状況役の翻 (役満は含まない、減点込み) */
-    int positive_han;    /* 正の一般役の翻合計 (減点で消えても役あり判定用) */
+    int general_han;     /* 一般役+状況役の翻 (役満は含まない) */
+    int positive_han;    /* 正の一般役の翻合計 (役あり判定用) */
     int yakuman_count;   /* 役満の倍数 */
     int fu;
 } Cand;
@@ -237,7 +237,7 @@ typedef struct {
 static const SimInput *g_in;
 static int g_all[SIM_TILE_TYPES];  /* 手牌+和了牌+副露 (槓は4枚) */
 static int g_menzen;
-static int g_open_melds;           /* 暗槓を除く副露数 (三副露減点用) */
+static int g_open_melds;           /* 暗槓を除く副露数 (十二落抬判定用) */
 static int g_dora, g_ura, g_aka;
 static Cand g_best;
 static int g_have_best;
@@ -564,56 +564,6 @@ static void cand_add_ryuu(Cand *c, int pair_tile)
     }
 }
 
-/*
- * 減点役 M1-M8 (各-1翻、自作)。共通仕様 (候補文書 2-2):
- * 役満役では無効。数え役満は減点後の合計で判定するので格下げになる。
- * 合計 (正翻+ドラ-減点) が1翻未満なら役なし (cand_finish 側)。
- * tanki_wait: 単騎待ちか (七対子は単騎扱い)。
- * keppai_applied: 欠牌和が付いたら単騎地獄は付けない (競合回避)。
- * pinfu_kuzure: 全順子だが平和でない。naki_iipeikou: 鳴きで同順子2組
- * (一色三順成立時は呼び出し側で外す)。sanfuro_exempt: 十二落抬または
- * その上位 (金鶏独立・独釣寒江雪) 成立時は三副露減点を付けない。
- */
-static void cand_add_minus(Cand *c, int tanki_wait, int keppai_applied,
-                           int pinfu_kuzure, int naki_iipeikou,
-                           int sanfuro_exempt)
-{
-    int chinitsu = suit_composition() == 2;
-    if (c->yakuman_count > 0) return;
-    /* M1 中張偏重: 1・9なしの清一色 */
-    if (local_on(MJ_LOCAL_MINUS_CHUCHOU) && chinitsu) {
-        int s, has_terminal = 0;
-        for (s = 0; s < 3; s++)
-            if (g_all[s * 9] > 0 || g_all[s * 9 + 8] > 0)
-                has_terminal = 1;
-        if (!has_terminal) cand_add(c, "中張偏重", -1);
-    }
-    /* M2 三副露: 副露3面子以上 (暗槓は含めない) */
-    if (local_on(MJ_LOCAL_MINUS_SANFURO) && g_open_melds >= 3 &&
-        !sanfuro_exempt)
-        cand_add(c, "三副露", -1);
-    /* M3 単騎地獄: 単騎待ちで待ち牌が2枚以上見えている */
-    if (local_on(MJ_LOCAL_MINUS_TANKI_JIGOKU) && tanki_wait &&
-        !keppai_applied && g_in->keppai_visible >= 2)
-        cand_add(c, "単騎地獄", -1);
-    /* M4 平和崩れ */
-    if (local_on(MJ_LOCAL_MINUS_PINFU_KUZURE) && pinfu_kuzure)
-        cand_add(c, "平和崩れ", -1);
-    /* M5 闇聴: 門前・非リーチのロン */
-    if (local_on(MJ_LOCAL_MINUS_ANCHAN) && g_menzen &&
-        !g_in->riichi && !g_in->is_tsumo)
-        cand_add(c, "闇聴", -1);
-    /* M6 小石高: 清一色で数字合計35以下 */
-    if (local_on(MJ_LOCAL_MINUS_KOISHI) && chinitsu && digit_sum() <= 35)
-        cand_add(c, "小石高", -1);
-    /* M7 素手: ドラ・裏ドラ・赤ドラなし */
-    if (local_on(MJ_LOCAL_MINUS_SUDE) && g_dora + g_ura + g_aka == 0)
-        cand_add(c, "素手", -1);
-    /* M8 鳴き一盃口 */
-    if (local_on(MJ_LOCAL_MINUS_NAKI_IIPEIKOU) && naki_iipeikou)
-        cand_add(c, "鳴き一盃口", -1);
-}
-
 /* 候補を確定し、最良なら残す (高点法: 通常点数 > 青天井翻 > 符) */
 static void cand_finish(Cand *c)
 {
@@ -627,8 +577,7 @@ static void cand_finish(Cand *c)
     } else if (!has_yaku) {
         han = 0;                               /* 役なし (ドラだけでは不可) */
     } else {
-        /* 減点込みの合計。1翻未満は役なし、13翻以上は数え役満
-         * (減点で12翻に落ちれば三倍満へ格下げ) */
+        /* 合計。1翻未満は役なし、13翻以上は数え役満 */
         han = c->general_han + g_dora + g_ura + g_aka;
         if (han < 1) han = 0;
         else if (han >= 13) yakuman = 1;       /* 数え役満 */
@@ -674,8 +623,8 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
     int i, wait;
     int ankou = 0, kan = 0, shuntsu_n = 0;
     int dragon_pon = 0, wind_pon = 0;
-    int pinfu = 0, issoku_est = 0, dup_pairs = 0;
-    int keppai_applied = 0, sanfuro_exempt = 0;
+    int pinfu = 0, dup_pairs = 0;
+    
     int all_groups_yaochu = 1;
     int shuntsu_cnt[3][7];
     int pon_cnt[3][9];
@@ -813,7 +762,6 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
                    local_on(MJ_LOCAL_CHINPEIKOU)) {
             cand_add(&c, "清盃口", 4);
         } else if (issoku && local_on(MJ_LOCAL_ISSOKU)) {
-            issoku_est = 1;
             cand_add(&c, "一色三順", g_menzen ? 3 : 2);
         } else if (g_menzen) {
             if (dup_pairs >= 2) cand_add(&c, "二盃口", 3);
@@ -850,13 +798,10 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
             wait == WAIT_TANKI) {
             if (pair_tile == 18 && local_on(MJ_LOCAL_KINKEI)) {
                 cand_add(&c, "金鶏独立", 5);
-                sanfuro_exempt = 1;
             } else if (pair_tile == 31 && local_on(MJ_LOCAL_DOKUCHOU)) {
                 cand_add(&c, "独釣寒江雪", 5);
-                sanfuro_exempt = 1;
             } else if (local_on(MJ_LOCAL_SHIIN)) {
                 cand_add(&c, "十二落抬", 1);
-                sanfuro_exempt = 1;
             }
         }
         if (local_on(MJ_LOCAL_UUMENCHII) && is_uumenchii())
@@ -1072,12 +1017,7 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
         (wait == WAIT_PENCHAN || wait == WAIT_KANCHAN ||
          wait == WAIT_TANKI)) {
         cand_add(&c, "欠牌和", 1);
-        keppai_applied = 1;
     }
-    cand_add_minus(&c, wait == WAIT_TANKI, keppai_applied,
-                   shuntsu_n == 4 && !pinfu,
-                   !g_menzen && dup_pairs >= 1 && !issoku_est,
-                   sanfuro_exempt);
     cand_finish(&c);
 }
 
@@ -1207,14 +1147,8 @@ static void eval_chiitoi(void)
     cand_add_common_shape(&c);
     cand_add_ryuu(&c, -1);
     /* 欠牌和 (七対子の待ちは単騎扱い) */
-    {
-        int keppai_applied = 0;
-        if (local_on(MJ_LOCAL_KEPPAIHOU) && g_in->keppai_visible >= 3) {
-            cand_add(&c, "欠牌和", 1);
-            keppai_applied = 1;
-        }
-        cand_add_minus(&c, 1, keppai_applied, 0, 0, 0);
-    }
+    if (local_on(MJ_LOCAL_KEPPAIHOU) && g_in->keppai_visible >= 3)
+        cand_add(&c, "欠牌和", 1);
     cand_finish(&c);
 }
 
@@ -1251,7 +1185,7 @@ static void eval_kokushi(void)
  * ---------- 特殊形 (面子分解に乗らない形) ----------
  * 十三不塔・十三無靠・七星無靠・南北戦争。いずれも門前・副露なし
  * (配牌形/特殊形のため暗槓も不可)。符は国士無双と同じ40符とする
- * (役満では通常点数に効かず、七星無靠は減点で満貫を割った時だけ効く)。
+ * (役満では通常点数に効かない)。
  * 複数の特殊形に当てはまる手 (七星無靠は十三無靠でもある等) は
  * 候補を分けて高点法で選ぶので、上位役が優先される。
  */
@@ -1343,8 +1277,6 @@ static void eval_special(void)
         else
             cand_add(&c, forms[i].name, forms[i].han);
         if (aka_sanshoku_ok()) cand_add(&c, "赤ドラ三色", 2);
-        /* 減点は役満形では無効、七星無靠では闇聴・素手が付きうる */
-        cand_add_minus(&c, 0, 0, 0, 0, 0);
         cand_finish(&c);
     }
 }
@@ -1523,7 +1455,7 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
     } else {
         out->han = g_best.general_han + g_dora + g_ura + g_aka;
         if (out->han < 1) {
-            /* 減点で合計1翻未満: 役なし。青天井翻は役一覧+ドラの
+            /* 合計1翻未満: 役なし。青天井翻は役一覧+ドラの
              * 合計のまま返す (一覧と合計を一致させる) */
             out->status = SIM_NO_YAKU;
             out->han = 0;

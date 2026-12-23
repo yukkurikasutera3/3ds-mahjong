@@ -68,7 +68,7 @@ typedef struct {
     int consecutive_kan; /* 連続槓回数 (連開花) */
     int first_turn_kan;  /* 第1巡槓の嶺上 (頭槓和) */
     int win_streak;      /* 何連勝目か (八連荘) */
-    int keppai_visible;  /* 待ち牌見え枚数、-1=不明 (欠牌和/単騎地獄) */
+    int keppai_visible;  /* 待ち牌見え枚数、-1=不明 (欠牌和) */
     int aka_suits_mask;  /* 赤5がある色 bit0萬 bit1筒 bit2索 (赤ドラ三色) */
     int honba;           /* 本場数 */
     int kyotaku;         /* 供託 (リーチ棒) の本数 */

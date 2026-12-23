@@ -123,8 +123,9 @@ enum {
 };
 
 /* ローカル役フラグ (EvalResult.local_yaku_mask)。64bitマスク。
- * 雀魂14種 + LOCAL-YAKU-CANDIDATES.md 追加52種のうち真似満を除く51種
- * (真似満は和了役でなく精算仕様が未確定のため未実装)。
+ * 雀魂14種 + LOCAL-YAKU-CANDIDATES.md 追加分のうち真似満と
+ * 自作減点役8種を除く42種 (真似満は精算仕様未確定、減点役は
+ * 2026-12-23 本人指示「けそう」で削除)。
  * simのみの役は対局coreでは成立せず simscore 側でのみ判定する。 */
 typedef uint64_t MjLocalMask;
 #define MJ_LOCAL_TSUBAME (1ULL << 0) /* 燕返し 1翻 */
@@ -183,16 +184,9 @@ typedef uint64_t MjLocalMask;
 #define MJ_LOCAL_NANBOKU_SENSOU (1ULL << 53) /* 南北戦争 役満 (simのみ) */
 #define MJ_LOCAL_SHICHISEI_WUKAO (1ULL << 54) /* 七星無靠 5翻 (simのみ) */
 #define MJ_LOCAL_SOURYUU (1ULL << 55) /* 双竜争珠 5翻 (simのみ) */
-#define MJ_LOCAL_MINUS_CHUCHOU (1ULL << 56) /* 中張偏重 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_SANFURO (1ULL << 57) /* 三副露 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_TANKI_JIGOKU (1ULL << 58) /* 単騎地獄 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_PINFU_KUZURE (1ULL << 59) /* 平和崩れ -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_ANCHAN (1ULL << 60) /* 闇聴 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_KOISHI (1ULL << 61) /* 小石高 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_SUDE (1ULL << 62) /* 素手 -1翻 (自作減点) */
-#define MJ_LOCAL_MINUS_NAKI_IIPEIKOU (1ULL << 63) /* 鳴き一盃口 -1翻 (自作減点) */
-#define MJ_LOCAL_COUNT 64
-#define MJ_LOCAL_ALL (~0ULL)
+#define MJ_LOCAL_COUNT 56
+/* 旧設定の上位ビット (削除済み自作減点役56..63) は読み込み時に落とす */
+#define MJ_LOCAL_ALL ((1ULL << MJ_LOCAL_COUNT) - 1ULL)
 
 /* 和了評価の文脈 */
 typedef struct {
@@ -220,7 +214,7 @@ typedef struct {
     int consecutive_kan;/* 連続槓の回数 (連開花用、嶺上ツモ時) */
     int first_turn_kan; /* 第1巡の槓からの嶺上なら1 (頭槓和用) */
     int win_streak;     /* この和了が何連勝目か (八連荘用、1始まり) */
-    int keppai_visible; /* 待ち牌の見え枚数 (和了牌を除く。欠牌和/単騎地獄用、-1=不明) */
+    int keppai_visible; /* 待ち牌の見え枚数 (和了牌を除く。欠牌和用、-1=不明) */
     int aotenjou;       /* 青天井: 満貫打ち切りなしで符×2^(翻+2) を伸ばす */
 } MjEvalContext;
 

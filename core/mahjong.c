@@ -632,11 +632,6 @@ static int ev_found;        /* 役あり候補が見つかったか */
 static int ev_full[MJ_RANKS]; /* 副露 (槓子は4枚) 込みの全牌枚数 */
 static int ev_digit_sum;      /* ev_full の数字合計 (槓子は4枚分) */
 
-#define MJ_LOCAL_MINUS_ALL (MJ_LOCAL_MINUS_CHUCHOU | MJ_LOCAL_MINUS_SANFURO | \
-    MJ_LOCAL_MINUS_TANKI_JIGOKU | MJ_LOCAL_MINUS_PINFU_KUZURE | \
-    MJ_LOCAL_MINUS_ANCHAN | MJ_LOCAL_MINUS_KOISHI | MJ_LOCAL_MINUS_SUDE | \
-    MJ_LOCAL_MINUS_NAKI_IIPEIKOU)
-
 static int ev_enabled(MjLocalMask bit)
 {
     return (ev_ctx->local_yaku_mask & bit) != 0;
@@ -653,11 +648,9 @@ static int full_only(const int allowed[MJ_RANKS])
 
 /* 状況役 (通常形・七対子共通)。wait は WAIT_*、menzen は門前か */
 static void eval_situational(int wait, int menzen, unsigned *mask,
-                             MjLocalMask *local, int *han, int *yakuman,
-                             int *keppai_awarded)
+                             MjLocalMask *local, int *han, int *yakuman)
 {
     int renhou_awarded = 0;
-    *keppai_awarded = 0;
     /* リーチ / オープンリーチ (置換: 通常リーチ翻と二重にしない) */
     if (ev_ctx->riichi && menzen) {
         if (ev_ctx->open_riichi && ev_enabled(MJ_LOCAL_OPEN_RIICHI)) {
@@ -744,7 +737,7 @@ static void eval_situational(int wait, int menzen, unsigned *mask,
     if (ev_enabled(MJ_LOCAL_KEPPAIHOU) && ev_ctx->keppai_visible >= 3 &&
         (wait == WAIT_PENCHAN || wait == WAIT_KANCHAN ||
          wait == WAIT_TANKI)) {
-        *local |= MJ_LOCAL_KEPPAIHOU; *han += 1; *keppai_awarded = 1;
+        *local |= MJ_LOCAL_KEPPAIHOU; *han += 1;
     }
 }
 
@@ -795,68 +788,14 @@ static void eval_tileset(int pair_rank, unsigned *mask, MjLocalMask *local,
     }
 }
 
-/* 減点役 M1-M8。役満時は呼び出し側で付けない。戻り値は減点数 */
-static int eval_minus(int wait, int open_melds, int dup_pairs,
-                      int all_shuntsu, int pinfu, int shiin_or_kinkei,
-                      int issoku, int keppai_awarded, MjLocalMask *local)
-{
-    int n = 0;
-    /* M1 中張偏重: 1・9を1枚も使わない */
-    if (ev_enabled(MJ_LOCAL_MINUS_CHUCHOU) &&
-        ev_full[0] == 0 && ev_full[8] == 0) {
-        *local |= MJ_LOCAL_MINUS_CHUCHOU; n++;
-    }
-    /* M2 三副露: 副露 (暗槓除く) 3面子以上。十二落抬/金鶏独立時は無効 */
-    if (ev_enabled(MJ_LOCAL_MINUS_SANFURO) && open_melds >= 3 &&
-        !shiin_or_kinkei) {
-        *local |= MJ_LOCAL_MINUS_SANFURO; n++;
-    }
-    /* M3 単騎地獄: 単騎待ちで待ち牌が2枚以上見えている。
-       欠牌和と競合したら欠牌和優先 */
-    if (ev_enabled(MJ_LOCAL_MINUS_TANKI_JIGOKU) && wait == WAIT_TANKI &&
-        ev_ctx->keppai_visible >= 2 && !keppai_awarded) {
-        *local |= MJ_LOCAL_MINUS_TANKI_JIGOKU; n++;
-    }
-    /* M4 平和崩れ: 全順子だが平和でない */
-    if (ev_enabled(MJ_LOCAL_MINUS_PINFU_KUZURE) && all_shuntsu && !pinfu) {
-        *local |= MJ_LOCAL_MINUS_PINFU_KUZURE; n++;
-    }
-    /* M5 闇聴: 門前でリーチせずロン */
-    if (ev_enabled(MJ_LOCAL_MINUS_ANCHAN) && ev_is_menzen &&
-        !ev_ctx->riichi && !ev_ctx->is_tsumo) {
-        *local |= MJ_LOCAL_MINUS_ANCHAN; n++;
-    }
-    /* M6 小石高: 数字合計35以下 (槓子は4枚分) */
-    if (ev_enabled(MJ_LOCAL_MINUS_KOISHI) && ev_digit_sum <= 35) {
-        *local |= MJ_LOCAL_MINUS_KOISHI; n++;
-    }
-    /* M7 素手: ドラ・裏ドラ・赤ドラなし */
-    if (ev_enabled(MJ_LOCAL_MINUS_SUDE) &&
-        ev_ctx->dora_count + ev_ctx->uradora_count + ev_ctx->aka_count == 0) {
-        *local |= MJ_LOCAL_MINUS_SUDE; n++;
-    }
-    /* M8 鳴き一盃口: 鳴いた手に同じ順子2組。一色三順時は無効 */
-    if (ev_enabled(MJ_LOCAL_MINUS_NAKI_IIPEIKOU) && !ev_is_menzen &&
-        dup_pairs >= 1 && !issoku) {
-        *local |= MJ_LOCAL_MINUS_NAKI_IIPEIKOU; n++;
-    }
-    return n;
-}
-
-/* 候補の最終化: ドラ加算・減点・数え役満・青天井・点数。
-   han は正翻の合計 (減点・ドラ前)。合計がドラ込み1翻未満なら役なし扱い */
+/* 候補の最終化: ドラ加算・数え役満・青天井・点数。
+   han は役翻の合計 (ドラ前) */
 static void finalize_candidate(unsigned mask, MjLocalMask local, int han,
                                int yakuman_count, int fu, MjEvalResult *r)
 {
-    MjLocalMask m;
-    int minus = 0;
-    for (m = local & MJ_LOCAL_MINUS_ALL; m; m &= m - 1) minus++;
-    if ((mask != 0 || (local & ~MJ_LOCAL_MINUS_ALL) != 0) &&
+    if ((mask != 0 || local != 0) &&
         (yakuman_count == 0 || ev_ctx->aotenjou))
         han += ev_ctx->dora_count + ev_ctx->uradora_count + ev_ctx->aka_count;
-    /* 減点は役満時に無効 (ビット自体付けない前提だが念のため)。
-       数え役満は減点後の翻数で判定するので13未満なら格下げになる */
-    if (yakuman_count == 0) han -= minus;
     if (yakuman_count == 0 && han < 1) {
         memset(r, 0, sizeof(*r));
         r->is_win = 1;   /* 和了形だが役なし (マスク0・0翻) */
@@ -916,7 +855,7 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     int open_meld_groups = 0;
     int dup_pairs = 0;
     int kan_count = 0;
-    int pinfu = 0, issoku = 0, shiin_or_kinkei = 0, keppai_awarded = 0;
+    int issoku = 0;
     unsigned mask = 0;
     MjLocalMask local_mask = 0;
     int han = 0;
@@ -976,11 +915,11 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
 
     /* ---- 状況役 ---- */
     eval_situational(wait, ev_is_menzen, &mask, &local_mask, &han,
-                     &yakuman_count, &keppai_awarded);
+                     &yakuman_count);
 
     /* 平和: 門前・全順子・両面待ち (役牌雀頭は字牌なしの本変種では不問) */
     if (ev_is_menzen && all_shuntsu && wait == WAIT_RYANMEN) {
-        mask |= MJ_YAKU_PINFU; han += 1; pinfu = 1;
+        mask |= MJ_YAKU_PINFU; han += 1;
     }
     if (is_tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
     /* 一色四順 (役満・門前) は一色三順/二盃口/一盃口と二重にしない。
@@ -1074,10 +1013,8 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
         if (ev_enabled(MJ_LOCAL_KINKEI) && ev_ctx->suit == MJ_SUIT_SOU &&
             pair_rank == 0) {
             local_mask |= MJ_LOCAL_KINKEI; han += 5;
-            shiin_or_kinkei = 1;
         } else if (ev_enabled(MJ_LOCAL_SHIIN)) {
             local_mask |= MJ_LOCAL_SHIIN; han += 1;
-            shiin_or_kinkei = 1;
         }
     }
     if (all_pon) { mask |= MJ_YAKU_TOITOI; han += 2; }
@@ -1113,10 +1050,6 @@ static void eval_candidate(const EvalGroup *groups, int ngroups, int pair_rank,
     }
     /* 推不倒・断紅和・百万石・緑一色輪・緑一色/純正緑一色 */
     eval_tileset(pair_rank, &mask, &local_mask, &han, &yakuman_count);
-    /* 減点役 (役満時は無効) */
-    if (yakuman_count == 0)
-        eval_minus(wait, open_meld_groups, dup_pairs, all_shuntsu, pinfu,
-                   shiin_or_kinkei, issoku, keppai_awarded, &local_mask);
 
     /* ---- 符 ---- */
     if (mask & MJ_YAKU_PINFU) {
@@ -1291,15 +1224,14 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
         int yakuman_count = 0;
         int han = 2 + 6;
         int tanyao = 1;
-        int keppai_awarded = 0;
         MjEvalResult r;
         for (i = 0; i < MJ_RANKS; i++) {
             if (hand->counts[i] > 0 && (i == 0 || i == 8)) tanyao = 0;
         }
         if (tanyao) { mask |= MJ_YAKU_TANYAO; han += 1; }
-        /* 状況役 (待ちは単騎扱い: 欠牌和・単騎地獄の判定に使う) */
+        /* 状況役 (待ちは単騎扱い: 欠牌和の判定に使う) */
         eval_situational(WAIT_TANKI, 1, &mask, &local_mask, &han,
-                         &yakuman_count, &keppai_awarded);
+                         &yakuman_count);
         if (ctx->local_yaku_mask) {
             /* 大車輪系: 2-8が全部対子。色で役名が変わる */
             int ok = 1;
@@ -1324,11 +1256,6 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
         /* 七対子形でも成立する手役: 推不倒・断紅和・百万石・緑系
            (雀頭が定まらないので緑一色輪は pair_rank=-1 で不成立) */
         eval_tileset(-1, &mask, &local_mask, &han, &yakuman_count);
-        /* 減点役のうち七対子形で成立するもの
-           (中張偏重・単騎地獄・闇聴・小石高・素手) */
-        if (yakuman_count == 0)
-            eval_minus(WAIT_TANKI, 0, 0, 0, 0, 0, 0, keppai_awarded,
-                       &local_mask);
         finalize_candidate(mask, local_mask, han, yakuman_count, 25, &r);
         consider_candidate(&r);
     }
@@ -1576,14 +1503,6 @@ int mj_local_yaku_han(MjLocalMask bit, int menzen)
     case MJ_LOCAL_NANBOKU_SENSOU:    return 13;
     case MJ_LOCAL_DAISHICHISEI:
     case MJ_LOCAL_JUNSEI_RYUU:       return 26;
-    case MJ_LOCAL_MINUS_CHUCHOU:
-    case MJ_LOCAL_MINUS_SANFURO:
-    case MJ_LOCAL_MINUS_TANKI_JIGOKU:
-    case MJ_LOCAL_MINUS_PINFU_KUZURE:
-    case MJ_LOCAL_MINUS_ANCHAN:
-    case MJ_LOCAL_MINUS_KOISHI:
-    case MJ_LOCAL_MINUS_SUDE:
-    case MJ_LOCAL_MINUS_NAKI_IIPEIKOU: return -1;
     default:                         return 0;
     }
 }

@@ -234,7 +234,7 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
                           g->first_turn_kan_player == player);
     /* この和了が何連勝目か (現在の連勝数+1) */
     ctx.win_streak = g->win_streak[player] + 1;
-    /* 欠牌和/単騎地獄用: 待ち牌 (=和了牌) の見え枚数。
+    /* 欠牌和用: 待ち牌 (=和了牌) の見え枚数。
        両者の河 + めくれているドラ表示 + 自分の手牌 (和了前) で数え、
        和了牌自体 (ツモなら手牌中、ロンなら河の末尾) は除く。
        槍槓ロンの牌は河にも手牌にも無いので除かない */
