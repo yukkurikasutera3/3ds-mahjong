@@ -20,8 +20,6 @@
 #include <3ds.h>
 #include <3ds/services/ac.h>
 #include <3ds/services/am.h>
-#include <errno.h>
-#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,114 +52,16 @@ static void sha_final(Sha256*s,u8 out[32]){u64 bits=s->bits;s->buf[s->used++]=0x
 static void hex32(const u8*d,char*out){static const char*x="0123456789abcdef";for(int i=0;i<32;i++){out[i*2]=x[d[i]>>4];out[i*2+1]=x[d[i]&15];}out[64]=0;}
 
 /* ---------- JSON 簡易パース (MIDI Player と同じ) ---------- */
-/* 切り詰めで UTF-8 の途中を切らないよう、不完全な末尾シーケンスを落とす
- * (note/reason の日本語が化けたまま表示されるのを防ぐ)。 */
-static void utf8_trim_incomplete(char *out, size_t *np)
-{
-    size_t n = *np, i = 0, last = 0;
-    while (i < n) {
-        unsigned char c = (unsigned char)out[i];
-        size_t len = c < 0x80 ? 1 : c < 0xC0 ? 0 :
-                     c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 0;
-        size_t j;
-        if (len == 0 || i + len > n) break;
-        for (j = 1; j < len; j++)
-            if (((unsigned char)out[i + j] & 0xC0) != 0x80) break;
-        if (j < len) break;
-        i += len;
-        last = i;
-    }
-    *np = last;
-    out[last] = 0;
-}
-/* 文字列リテラルの中をキーと誤認しない簡易JSON走査。
- * note/reason の中に "version": 等があっても誤分割・誤判定しない。
- * コロンの前後の空白・改行やキー順の変化にも耐える。 */
-static const char *json_skip_ws(const char *p)
-{
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    return p;
-}
-static const char *json_string_end(const char *p)
-{
-    p++;  /* 開き引用符 */
-    while (*p) {
-        if (*p == '\\') {
-            if (!p[1]) return NULL;
-            p += 2;
-            continue;
-        }
-        if (*p == '"') return p + 1;
-        p++;
-    }
-    return NULL;
-}
-/* キー k の値の先頭 (コロンの後) を返す。無ければ NULL。 */
-static const char *json_find_key(const char *j, const char *k)
-{
-    size_t klen = strlen(k);
-    const char *p = j;
-    while (*p) {
-        if (*p == '"') {
-            const char *end = json_string_end(p);
-            if (!end) return NULL;
-            if ((size_t)(end - p - 2) == klen &&
-                strncmp(p + 1, k, klen) == 0) {
-                const char *q = json_skip_ws(end);
-                if (*q == ':') return json_skip_ws(q + 1);
-            }
-            p = end;
-        } else {
-            p++;
-        }
-    }
-    return NULL;
-}
-static bool json_string(const char *j, const char *k, char *out, size_t cap)
-{
-    const char *p = json_find_key(j, k);
-    size_t n = 0;
-    if (!p || *p != '"') return false;
-    p++;
-    while (*p && *p != '"' && n + 1 < cap) {
-        if (*p == '\\' && p[1]) p++;
-        out[n++] = *p++;
-    }
-    out[n] = 0;
-    utf8_trim_incomplete(out, &n);
-    return *p == '"';
-}
-static bool json_u64(const char *j, const char *k, u64 *out)
-{
-    const char *p = json_find_key(j, k);
-    char *e;
-    unsigned long long v;
-    if (!p || *p == '-' || *p == '+') return false;
-    errno = 0;
-    v = strtoull(p, &e, 10);
-    if (e == p || errno == ERANGE) return false;
-    *out = v;
-    return true;
-}
+static bool json_string(const char*j,const char*k,char*out,size_t cap){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')p++;if(*p!='\"')return false;p++;size_t n=0;while(*p&&*p!='\"'&&n+1<cap){if(*p=='\\'&&p[1])p++;out[n++]=*p++;}out[n]=0;return *p=='\"';}
+static bool json_u64(const char*j,const char*k,u64*out){char pat[64];snprintf(pat,sizeof(pat),"\"%s\"",k);const char*p=strstr(j,pat);if(!p)return false;p=strchr(p+strlen(pat),':');if(!p)return false;p++;while(*p==' '||*p=='\t')p++;char*e;unsigned long long v=strtoull(p,&e,10);if(e==p)return false;*out=v;return true;}
 
 /* ---------- 状態 ---------- */
 static UpdaterState g_state = UPDATER_IDLE;
 static char g_message[160] = "";
 static char g_remote_version[24] = "-";
-static volatile int g_progress = 0;
+static int g_progress = 0;
 static volatile bool g_busy = false;
 static volatile bool g_cancel_requested = false;
-/* ワーカーとメインで共有する状態 (メッセージ・一覧など) の保護。
- * LightLock は静的ゼロ初期化が初期状態 (libctru)。 */
-static LightLock g_lock;
-static void state_lock(void) { LightLock_Lock(&g_lock); }
-static void state_unlock(void) { LightLock_Unlock(&g_lock); }
-static void set_state(UpdaterState st)
-{
-    state_lock();
-    g_state = st;
-    state_unlock();
-}
 
 /* 確認フェーズから適用フェーズへ引き継ぐマニフェスト情報 */
 static char g_dl_url[1024] = "";
@@ -169,25 +69,14 @@ static char g_dl_hash[80] = "";
 static u64 g_dl_size = 0;
 static char g_new_version[24] = "-";
 static bool g_downgrade = false; /* 現在以下の版を入れる (要タイトル削除) */
-static volatile bool g_title_deleted = false;
-/* タイトル削除後の失敗で検証済みCIAから入れ直せる状態か */
-static volatile bool g_can_retry = false;
-static bool g_retry_install_only = false; /* 再試行時はダウンロードを省く */
+static bool g_title_deleted = false;
 
 static void set_message(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    state_lock();
     vsnprintf(g_message, sizeof(g_message), fmt, ap);
-    state_unlock();
     va_end(ap);
-}
-static void set_remote_version(const char *v)
-{
-    state_lock();
-    snprintf(g_remote_version, sizeof(g_remote_version), "%s", v);
-    state_unlock();
 }
 
 /* ---------- libcurl 転送 (MIDI Player の updater.c を踏襲) ---------- */
@@ -211,11 +100,9 @@ static u32 *g_soc_buffer = NULL;
 static size_t memory_write(void *ptr, size_t size, size_t count, void *userdata)
 {
     MemorySink *sink = (MemorySink *)userdata;
-    size_t bytes;
-    if (count && size > (size_t)-1 / count) return 0;
-    bytes = size * count;
+    size_t bytes = size * count;
     if (!bytes) return 0;
-    if (bytes >= sink->cap || sink->used >= sink->cap - bytes) {
+    if (sink->used + bytes >= sink->cap) {
         sink->overflow = true;
         return 0;
     }
@@ -228,20 +115,8 @@ static size_t memory_write(void *ptr, size_t size, size_t count, void *userdata)
 static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
 {
     FileSink *sink = (FileSink *)userdata;
-    size_t bytes;
-    if (count && size > (size_t)-1 / count) {
-        sink->write_failed = true;
-        return 0;
-    }
-    bytes = size * count;
+    size_t bytes = size * count;
     if (!bytes) return 0;
-    /* 期待サイズを超えたら、その場で中断する (SD を埋めさせない) */
-    if (sink->expected &&
-        (u64)bytes > sink->expected - (sink->written < sink->expected
-                                       ? sink->written : sink->expected)) {
-        sink->write_failed = true;
-        return 0;
-    }
     if (fwrite(ptr, 1, bytes, sink->file) != bytes) {
         sink->write_failed = true;
         return 0;
@@ -442,10 +317,8 @@ static int install_cia(const char *path, u64 total_size)
         } else {
             u64 offset = 0;
             bool failed = false;
-            bool cancelled = false;
             for (;;) {
                 if (g_cancel_requested && !g_title_deleted) {
-                    cancelled = true;
                     failed = true;
                     break;
                 }
@@ -468,10 +341,7 @@ static int install_cia(const char *path, u64 total_size)
             if (!failed && ferror(file)) failed = true;
             if (failed) {
                 AM_CancelCIAInstall(ciaHandle);
-                /* 実際にキャンセルで抜けた場合だけ -35。タイトル削除後に
-                 * キャンセルが押されていても書き込み失敗は失敗として返す
-                 * (「今の版は無事です」と誤報しないため) */
-                ret = cancelled ? -35 : -36;
+                ret = g_cancel_requested ? -35 : -36;
             } else {
                 g_install_result = AM_FinishCiaInstall(ciaHandle);
                 if (R_FAILED(g_install_result)) ret = -37;
@@ -488,13 +358,13 @@ static void check_worker(void *arg)
 {
     (void)arg;
     g_progress = 0;
-    set_remote_version("-");
+    snprintf(g_remote_version, sizeof(g_remote_version), "-");
     set_message("更新を確認しています...");
 
     Result soc_result = 0;
     CURLcode curl_result = CURLE_OK;
     if (!network_start(&soc_result, &curl_result)) {
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         if (R_FAILED(soc_result))
             set_message("通信の初期化に失敗しました (%08lX)", (unsigned long)soc_result);
         else
@@ -506,8 +376,8 @@ static void check_worker(void *arg)
     char *json = malloc(MANIFEST_CAP);
     if (!json) {
         network_stop();
+        g_state = UPDATER_ERROR;
         set_message("メモリ不足で更新を確認できません");
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
@@ -519,32 +389,32 @@ static void check_worker(void *arg)
     if (g_cancel_requested) {
         free(json);
         network_stop();
+        g_state = UPDATER_CANCELLED;
         set_message("キャンセルしました。今の版は無事です");
-        set_state(UPDATER_CANCELLED);
         g_busy = false;
         return;
     }
     if (overflow) {
         free(json);
         network_stop();
+        g_state = UPDATER_ERROR;
         set_message("更新情報が大きすぎます");
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
     if (curl_result != CURLE_OK) {
         free(json);
         network_stop();
+        g_state = UPDATER_ERROR;
         set_message("更新情報が取得できません (curl %d)", (int)curl_result);
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
     if (status != 200) {
         free(json);
         network_stop();
+        g_state = UPDATER_ERROR;
         set_message("更新情報が取得できません (HTTP %ld)", status);
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
@@ -559,18 +429,17 @@ static void check_worker(void *arg)
     free(json);
     network_stop();
 
-    if (!ok || code > (u64)INT_MAX ||
-        size == 0 || size > 256ULL * 1024 * 1024) {
+    if (!ok || size == 0 || size > 256ULL * 1024 * 1024) {
+        g_state = UPDATER_ERROR;
         set_message("更新情報の形式が不正です (%u bytes)", (unsigned)got);
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
 
-    set_remote_version(version);
+    snprintf(g_remote_version, sizeof(g_remote_version), "%s", version);
     if (code <= (u64)APP_VERSION_CODE) {
+        g_state = UPDATER_CURRENT;
         set_message("最新です (v%s)", APP_VERSION);
-        set_state(UPDATER_CURRENT);
         g_busy = false;
         return;
     }
@@ -580,150 +449,105 @@ static void check_worker(void *arg)
     snprintf(g_dl_hash, sizeof(g_dl_hash), "%s", hash);
     g_dl_size = size;
     snprintf(g_new_version, sizeof(g_new_version), "%s", version);
+    g_state = UPDATER_AVAILABLE;
     set_message("新しい版 v%s があります (%llu KB)",
                 version, (unsigned long long)(size / 1024ULL));
-    set_state(UPDATER_AVAILABLE);
     g_busy = false;
 }
 
 static void apply_worker(void *arg)
 {
     (void)arg;
-    bool retry_only = g_retry_install_only;
-    g_retry_install_only = false;
+    g_state = UPDATER_DOWNLOADING;
     g_progress = 0;
-    if (retry_only) {
-        set_state(UPDATER_INSTALLING);
-        set_message("v%s をインストール中...", g_new_version);
-    } else {
-        set_state(UPDATER_DOWNLOADING);
-        set_message("v%s をダウンロード中... B: キャンセル", g_new_version);
+    set_message("v%s をダウンロード中... B: キャンセル", g_new_version);
+
+    Result soc_result = 0;
+    CURLcode curl_result = CURLE_OK;
+    if (!network_start(&soc_result, &curl_result)) {
+        g_state = UPDATER_ERROR;
+        if (R_FAILED(soc_result))
+            set_message("通信の初期化に失敗しました (%08lX)", (unsigned long)soc_result);
+        else
+            set_message("通信の初期化に失敗しました (curl %d)", (int)curl_result);
+        g_busy = false;
+        return;
     }
 
-    if (!retry_only) {
-        Result soc_result = 0;
-        CURLcode curl_result = CURLE_OK;
-        if (!network_start(&soc_result, &curl_result)) {
-            set_state(UPDATER_ERROR);
-            if (R_FAILED(soc_result))
-                set_message("通信の初期化に失敗しました (%08lX)",
-                            (unsigned long)soc_result);
-            else
-                set_message("通信の初期化に失敗しました (curl %d)",
-                            (int)curl_result);
-            g_busy = false;
-            return;
-        }
+    mkdir("sdmc:/cias", 0777);
+    long download_status = 0;
+    bool write_failed = false;
+    int result = download_cia(g_dl_url, g_dl_size, g_dl_hash,
+                              &curl_result, &download_status, &write_failed);
+    network_stop();
 
-        mkdir("sdmc:/cias", 0777);
-        long download_status = 0;
-        bool write_failed = false;
-        int result = download_cia(g_dl_url, g_dl_size, g_dl_hash,
-                                  &curl_result, &download_status,
-                                  &write_failed);
-        network_stop();
-
-        if (result != 0) {
-            g_can_retry = false;
-            if (result == -23) {
-                set_message("キャンセルしました。今の版は無事です");
-                set_state(UPDATER_CANCELLED);
-            } else {
-                set_state(UPDATER_ERROR);
-                switch (result) {
-                case -20:
-                    set_message("本体が取得できません (HTTP %ld)",
-                                download_status);
-                    break;
-                case -21:
-                    set_message("SDカードに書けません");
-                    break;
-                case -22:
-                    set_message("通信の初期化に失敗しました (curl %d)",
-                                (int)curl_result);
-                    break;
-                case -24:
-                    if (write_failed)
-                        set_message("SDカードへの書き込みに失敗しました");
-                    else
-                        set_message("本体が取得できません (curl %d)",
-                                    (int)curl_result);
-                    break;
-                case -25:
-                    set_message("サイズが一致しません");
-                    break;
-                case -26:
-                    set_message("検証 (SHA-256) に失敗しました");
-                    break;
-                case -27:
-                    set_message("ファイルの確定に失敗しました");
-                    break;
-                default:
-                    set_message("更新に失敗しました (%d)", result);
-                    break;
-                }
+    if (result != 0) {
+        if (result == -23) {
+            g_state = UPDATER_CANCELLED;
+            set_message("キャンセルしました。今の版は無事です");
+        } else {
+            g_state = UPDATER_ERROR;
+            switch (result) {
+            case -20:
+                set_message("本体が取得できません (HTTP %ld)", download_status);
+                break;
+            case -21:
+                set_message("SDカードに書けません");
+                break;
+            case -22:
+                set_message("通信の初期化に失敗しました (curl %d)", (int)curl_result);
+                break;
+            case -24:
+                if (write_failed)
+                    set_message("SDカードへの書き込みに失敗しました");
+                else
+                    set_message("本体が取得できません (curl %d)", (int)curl_result);
+                break;
+            case -25:
+                set_message("サイズが一致しません");
+                break;
+            case -26:
+                set_message("検証 (SHA-256) に失敗しました");
+                break;
+            case -27:
+                set_message("ファイルの確定に失敗しました");
+                break;
+            default:
+                set_message("更新に失敗しました (%d)", result);
+                break;
             }
-            g_busy = false;
-            return;
         }
+        g_busy = false;
+        return;
     }
 
     /* ダウンロードできたら自動でインストールまで行う (適用は了承済み) */
-    set_state(UPDATER_INSTALLING);
+    g_state = UPDATER_INSTALLING;
     set_message("v%s をインストール中...", g_new_version);
     g_progress = 0;
-    if (!retry_only) g_title_deleted = false;
-    if (g_downgrade && !g_title_deleted) {
+    g_title_deleted = false;
+    if (g_downgrade) {
         /* 現在以下の版は TitleVersion が下がるため、そのままでは AM が
          * 上書きを拒否する。FBI と同じく既存タイトルを消してから入れる。
          * CIA は検証済みで SD に残るので、失敗しても FBI で復旧できる。 */
-        if (g_cancel_requested) {
-            /* 削除の直前でキャンセルを確認する (消してから気づかない) */
-            set_message("キャンセルしました。今の版は無事です");
-            set_state(UPDATER_CANCELLED);
-            g_busy = false;
-            return;
-        }
-        g_install_result = amInit();
-        if (R_FAILED(g_install_result)) {
-            set_message("AM の初期化に失敗しました (%08lX)。今の版は無事です",
-                        (unsigned long)g_install_result);
-            set_state(UPDATER_ERROR);
-            g_busy = false;
-            return;
-        }
-        {
-            Result del = AM_DeleteTitle(MEDIATYPE_SD,
-                                        0x000400000FF00200ULL);
+        if (R_SUCCEEDED(amInit())) {
+            Result del = AM_DeleteTitle(MEDIATYPE_SD, 0x000400000FF00200ULL);
             amExit();
-            if (R_FAILED(del)) {
-                /* 消せないままインストールへ進まない (原因が埋もれる) */
-                g_install_result = del;
-                set_message("既存の版を消せませんでした (%08lX)。"
-                            "今の版は無事です",
-                            (unsigned long)del);
-                set_state(UPDATER_ERROR);
-                g_busy = false;
-                return;
-            }
-            g_title_deleted = true;
-            set_message("入れ直し中です。電源を切らないでください");
+            g_title_deleted = R_SUCCEEDED(del);
+            if (!g_title_deleted) g_install_result = del;
         }
     }
     int install_result = install_cia(APP_UPDATE_CIA_PATH, g_dl_size);
     if (install_result != 0) {
-        if (g_title_deleted) {
-            /* 既存タイトルは消えている。キャンセル扱いにせず、
-             * 検証済みCIAからの再試行を出せる状態にする */
-            g_can_retry = true;
+        if (install_result == -35) {
+            g_state = UPDATER_CANCELLED;
+            set_message("キャンセルしました。今の版は無事です");
+        } else if (g_title_deleted) {
+            g_state = UPDATER_ERROR;
             set_message("入れ直しに失敗しました。FBIで %s を入れてください",
                         APP_UPDATE_CIA_PATH);
-            set_state(UPDATER_ERROR);
-        } else if (install_result == -35) {
-            set_message("キャンセルしました。今の版は無事です");
-            set_state(UPDATER_CANCELLED);
         } else {
-            set_state(UPDATER_ERROR);
+            g_state = UPDATER_ERROR;
             switch (install_result) {
             case -31:
                 set_message("本体ファイルが開けません");
@@ -748,8 +572,7 @@ static void apply_worker(void *arg)
                             (unsigned long)g_install_result);
                 break;
             default:
-                set_message("インストールに失敗しました (%d)",
-                            install_result);
+                set_message("インストールに失敗しました (%d)", install_result);
                 break;
             }
         }
@@ -758,15 +581,11 @@ static void apply_worker(void *arg)
     }
     remove(APP_UPDATE_CIA_PATH);
     g_progress = 100;
-    g_can_retry = false;
-    g_title_deleted = false;
-    set_state(UPDATER_DONE);
+    g_state = UPDATER_DONE;
     if (g_downgrade)
-        set_message("v%s を入れました。何かボタンを押すと再起動します",
-                    g_new_version);
+        set_message("v%s を入れました。何かボタンを押すと再起動します", g_new_version);
     else
-        set_message("v%s に更新しました。何かボタンを押すと再起動します",
-                    g_new_version);
+        set_message("v%s に更新しました。何かボタンを押すと再起動します", g_new_version);
     g_busy = false;
 }
 
@@ -787,38 +606,36 @@ void updaterStartCheck(void)
     if (g_busy) return;
     g_cancel_requested = false;
     g_progress = 0;
-    set_remote_version("-");
+    snprintf(g_remote_version, sizeof(g_remote_version), "-");
     if (wifi_not_connected()) {
+        g_state = UPDATER_ERROR;
         set_message("Wi-Fiに接続されていません");
-        set_state(UPDATER_ERROR);
         return;
     }
-    set_state(UPDATER_CHECKING);
+    g_state = UPDATER_CHECKING;
     set_message("更新を確認しています...");
     g_busy = true;
     Thread th = threadCreate(check_worker, NULL, 256 * 1024, 0x32, -2, true);
     if (!th) {
         g_busy = false;
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         set_message("更新確認を開始できません");
     }
 }
 
 void updaterStartApply(void)
 {
-    if (g_busy || updaterGetState() != UPDATER_AVAILABLE) return;
+    if (g_busy || g_state != UPDATER_AVAILABLE) return;
     g_downgrade = false;
-    g_can_retry = false;
-    g_title_deleted = false;
     g_cancel_requested = false;
     g_progress = 0;
-    set_state(UPDATER_DOWNLOADING);
+    g_state = UPDATER_DOWNLOADING;
     set_message("ダウンロードの準備中...");
     g_busy = true;
     Thread th = threadCreate(apply_worker, NULL, 256 * 1024, 0x32, -2, true);
     if (!th) {
         g_busy = false;
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         set_message("ダウンロードを開始できません");
     }
 }
@@ -831,51 +648,15 @@ void updaterStep(void)
 
 void updaterRequestCancel(void)
 {
-    /* タイトル削除後はキャンセルを受け付けない */
-    if (!g_title_deleted) g_cancel_requested = true;
-}
-
-bool updaterCanCancel(void)
-{
-    return g_busy && !g_title_deleted;
-}
-
-bool updaterCanRetryInstall(void)
-{
-    return !g_busy && g_can_retry && updaterGetState() == UPDATER_ERROR;
-}
-
-bool updaterRetryInstall(void)
-{
-    if (!updaterCanRetryInstall()) return false;
-    g_can_retry = false;
-    g_retry_install_only = true;
-    g_cancel_requested = false;
-    g_progress = 0;
-    set_state(UPDATER_INSTALLING);
-    set_message("インストールの準備中...");
-    g_busy = true;
-    Thread th = threadCreate(apply_worker, NULL, 256 * 1024, 0x32, -2, true);
-    if (!th) {
-        g_busy = false;
-        g_retry_install_only = false;
-        g_can_retry = true;   /* もう一度試せる状態に戻す */
-        set_message("入れ直しを開始できません");
-        set_state(UPDATER_ERROR);
-        return false;
-    }
-    return true;
+    g_cancel_requested = true;
 }
 
 void updaterReset(void)
 {
     if (g_busy) return;
-    set_state(UPDATER_IDLE);
+    g_state = UPDATER_IDLE;
     g_progress = 0;
-    g_can_retry = false;
-    g_title_deleted = false;
-    g_retry_install_only = false;
-    set_remote_version("-");
+    snprintf(g_remote_version, sizeof(g_remote_version), "-");
     set_message("");
 }
 
@@ -883,31 +664,9 @@ bool updaterIsBusy(void)
 {
     return g_busy;
 }
-UpdaterState updaterGetState(void)
-{
-    UpdaterState st;
-    state_lock();
-    st = g_state;
-    state_unlock();
-    return st;
-}
-/* 書き換え途中の文字列を読まないよう、ロック下でコピーして返す */
-const char* updaterGetMessage(void)
-{
-    static char buf[sizeof(g_message)];
-    state_lock();
-    snprintf(buf, sizeof(buf), "%s", g_message);
-    state_unlock();
-    return buf;
-}
-const char* updaterGetRemoteVersion(void)
-{
-    static char buf[sizeof(g_remote_version)];
-    state_lock();
-    snprintf(buf, sizeof(buf), "%s", g_remote_version);
-    state_unlock();
-    return buf;
-}
+UpdaterState updaterGetState(void) { return g_state; }
+const char* updaterGetMessage(void) { return g_message; }
+const char* updaterGetRemoteVersion(void) { return g_remote_version; }
 int updaterGetProgressPercent(void) { return g_progress; }
 
 /* ---------- 好きなバージョン取得 (v1.18) ---------- */
@@ -917,94 +676,50 @@ static int g_version_count = 0;
 
 static bool json_bool_true(const char *j, const char *k)
 {
-    const char *p = json_find_key(j, k);
-    return p && strncmp(p, "true", 4) == 0;
-}
-
-/* 文字列リテラル外の '{' に対応する '}' の位置を返す (無ければ NULL)。
- * 入れ子オブジェクトがある場合は nested に 1 を立てる。 */
-static char *json_object_end(char *obj, int *nested)
-{
-    int depth = 0;
-    char *p = obj;
-    *nested = 0;
-    while (*p) {
-        if (*p == '"') {
-            const char *end = json_string_end(p);
-            if (!end) return NULL;
-            p = (char *)end;
-            continue;
-        }
-        if (*p == '{') {
-            depth++;
-            if (depth > 1) *nested = 1;
-        } else if (*p == '}') {
-            depth--;
-            if (depth == 0) return p;
-        }
-        p++;
-    }
-    return NULL;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", k);
+    const char *p = strstr(j, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return strncmp(p, "true", 4) == 0;
 }
 
 /* versions.json の各オブジェクトを切り出して読む (新しい順に並んでいる前提)。
- * 致命的な不具合のあった版は blocked=true + reason 付きで載せ、選べなくする。
- * オブジェクト境界は文字列リテラル外の { } 対応で決めるので、
- * note/reason の中身やキー順・空白の変化で誤分割しない。 */
+ * 致命的な不具合のあった版は blocked=true + reason 付きで載せ、選べなくする。 */
 static int parse_versions(char *json)
 {
     int count = 0;
     char *p = json;
-    while (count < UPDATER_MAX_VERSIONS && *p) {
-        char *obj, *end;
-        int nested = 0;
-        /* 文字列リテラル外の '{' を探す */
-        obj = NULL;
-        while (*p) {
-            if (*p == '"') {
-                const char *e = json_string_end(p);
-                if (!e) return count;
-                p = (char *)e;
-                continue;
-            }
-            if (*p == '{') { obj = p; break; }
-            p++;
-        }
+    while (count < UPDATER_MAX_VERSIONS) {
+        char *obj = strstr(p, "\"version\":");
         if (!obj) break;
-        end = json_object_end(obj, &nested);
-        if (!end) break;
-        if (nested) {   /* 外側オブジェクト。中身を走査する */
-            p = obj + 1;
-            continue;
+        char *next = strstr(obj + 10, "\"version\":");
+        char saved = 0;
+        if (next) { saved = *next; *next = 0; }
+        UpdaterVersionEntry *e = &g_versions[count];
+        memset(e, 0, sizeof(*e));
+        u64 code = 0, size = 0;
+        bool ok = json_string(obj, "version", e->version, sizeof(e->version)) &&
+                  json_u64(obj, "version_code", &code) &&
+                  json_string(obj, "cia_url", e->cia_url, sizeof(e->cia_url)) &&
+                  json_u64(obj, "cia_size", &size) &&
+                  json_string(obj, "cia_sha256", e->cia_sha256,
+                              sizeof(e->cia_sha256));
+        if (ok && size > 0 && size <= 256ULL * 1024 * 1024 &&
+            strlen(e->cia_sha256) == 64) {
+            e->version_code = (int)code;
+            e->cia_size = size;
+            e->blocked = json_bool_true(obj, "blocked");
+            json_string(obj, "reason", e->reason, sizeof(e->reason));
+            json_string(obj, "note", e->note, sizeof(e->note));
+            count++;
         }
-        {
-            char saved = end[1];
-            UpdaterVersionEntry *e = &g_versions[count];
-            u64 code = 0, size = 0;
-            bool ok;
-            end[1] = 0;
-            memset(e, 0, sizeof(*e));
-            ok = json_string(obj, "version", e->version,
-                             sizeof(e->version)) &&
-                 json_u64(obj, "version_code", &code) &&
-                 json_string(obj, "cia_url", e->cia_url,
-                             sizeof(e->cia_url)) &&
-                 json_u64(obj, "cia_size", &size) &&
-                 json_string(obj, "cia_sha256", e->cia_sha256,
-                             sizeof(e->cia_sha256));
-            if (ok && code <= (u64)INT_MAX &&
-                size > 0 && size <= 256ULL * 1024 * 1024 &&
-                strlen(e->cia_sha256) == 64) {
-                e->version_code = (int)code;
-                e->cia_size = size;
-                e->blocked = json_bool_true(obj, "blocked");
-                json_string(obj, "reason", e->reason, sizeof(e->reason));
-                json_string(obj, "note", e->note, sizeof(e->note));
-                count++;
-            }
-            end[1] = saved;
-        }
-        p = end + 1;
+        if (!next) break;
+        *next = saved;
+        p = next;
     }
     return count;
 }
@@ -1017,16 +732,16 @@ static void version_list_worker(void *arg)
     Result soc_result = 0;
     CURLcode curl_result = CURLE_OK;
     if (!network_start(&soc_result, &curl_result)) {
+        g_state = UPDATER_ERROR;
         set_message("通信の初期化に失敗しました");
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
     char *json = malloc(VERSIONS_CAP);
     if (!json) {
         network_stop();
+        g_state = UPDATER_ERROR;
         set_message("メモリ不足で一覧を取得できません");
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
@@ -1038,14 +753,14 @@ static void version_list_worker(void *arg)
     network_stop();
     if (g_cancel_requested) {
         free(json);
+        g_state = UPDATER_CANCELLED;
         set_message("キャンセルしました。今の版は無事です");
-        set_state(UPDATER_CANCELLED);
         g_busy = false;
         return;
     }
     if (overflow || curl_result != CURLE_OK || status != 200) {
         free(json);
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         if (status != 200 && curl_result == CURLE_OK)
             set_message("一覧が取得できません (HTTP %ld)", status);
         else
@@ -1053,22 +768,18 @@ static void version_list_worker(void *arg)
         g_busy = false;
         return;
     }
-    {
-        int parsed = parse_versions(json);
-        state_lock();
-        g_version_count = parsed;
-        state_unlock();
-    }
+    g_version_count = parse_versions(json);
     free(json);
-    if (updaterVersionCount() <= 0) {
+    if (g_version_count <= 0) {
+        g_state = UPDATER_ERROR;
         set_message("一覧の形式が不正です");
-        set_state(UPDATER_ERROR);
         g_busy = false;
         return;
     }
-    set_remote_version(g_versions[0].version);
+    snprintf(g_remote_version, sizeof(g_remote_version), "%s",
+             g_versions[0].version);
+    g_state = UPDATER_LIST_READY;
     set_message("入れたいバージョンを選んでください");
-    set_state(UPDATER_LIST_READY);
     g_busy = false;
 }
 
@@ -1077,46 +788,34 @@ void updaterStartVersionList(void)
     if (g_busy) return;
     g_cancel_requested = false;
     g_progress = 0;
-    state_lock();
     g_version_count = 0;
-    state_unlock();
     if (wifi_not_connected()) {
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         set_message("Wi-Fiに接続されていません");
         return;
     }
-    set_state(UPDATER_CHECKING);
+    g_state = UPDATER_CHECKING;
     set_message("バージョン一覧を取得しています...");
     g_busy = true;
     Thread th = threadCreate(version_list_worker, NULL, 256 * 1024, 0x32, -2, true);
     if (!th) {
         g_busy = false;
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         set_message("一覧取得を開始できません");
     }
 }
 
-int updaterVersionCount(void)
-{
-    int n;
-    state_lock();
-    n = g_version_count;
-    state_unlock();
-    return n;
-}
+int updaterVersionCount(void) { return g_version_count; }
 
-/* 一覧は取得完了後 (busy でない時) にだけ読む前提。
- * 件数チェックだけロック下で行う。 */
 const UpdaterVersionEntry *updaterVersionAt(int index)
 {
-    if (index < 0 || index >= updaterVersionCount()) return NULL;
+    if (index < 0 || index >= g_version_count) return NULL;
     return &g_versions[index];
 }
 
 bool updaterStartInstallVersion(int index)
 {
-    if (g_busy || index < 0 || index >= updaterVersionCount())
-        return false;
+    if (g_busy || index < 0 || index >= g_version_count) return false;
     const UpdaterVersionEntry *e = &g_versions[index];
     if (e->blocked) return false;
     snprintf(g_dl_url, sizeof(g_dl_url), "%s", e->cia_url);
@@ -1124,17 +823,15 @@ bool updaterStartInstallVersion(int index)
     g_dl_size = e->cia_size;
     snprintf(g_new_version, sizeof(g_new_version), "%s", e->version);
     g_downgrade = e->version_code <= APP_VERSION_CODE;
-    g_can_retry = false;
-    g_title_deleted = false;
     g_cancel_requested = false;
     g_progress = 0;
-    set_state(UPDATER_DOWNLOADING);
+    g_state = UPDATER_DOWNLOADING;
     set_message("ダウンロードの準備中...");
     g_busy = true;
     Thread th = threadCreate(apply_worker, NULL, 256 * 1024, 0x32, -2, true);
     if (!th) {
         g_busy = false;
-        set_state(UPDATER_ERROR);
+        g_state = UPDATER_ERROR;
         set_message("ダウンロードを開始できません");
         return false;
     }

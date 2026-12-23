@@ -5,8 +5,8 @@
  * CIA の TitleVersion もこの版に合わせて単調増加させること
  * (同版数以下だと AM が上書きインストールを拒否する。
  *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
-#define APP_VERSION "1.19.2"
-#define APP_VERSION_CODE 11902
+#define APP_VERSION "1.18.0"
+#define APP_VERSION_CODE 11800
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
@@ -39,11 +39,6 @@ void updaterStep(void);
 void updaterRequestCancel(void);
 void updaterReset(void);
 bool updaterIsBusy(void);
-/* 今キャンセルできるか (タイトル削除後は不可) */
-bool updaterCanCancel(void);
-/* タイトル削除後のインストール失敗で、検証済みCIAから入れ直せるか */
-bool updaterCanRetryInstall(void);
-bool updaterRetryInstall(void);
 UpdaterState updaterGetState(void);
 const char* updaterGetMessage(void);
 const char* updaterGetRemoteVersion(void);
@@ -56,7 +51,7 @@ int updaterGetProgressPercent(void);
 typedef struct {
     char version[16];
     int version_code;
-    char cia_url[1024];  /* g_dl_url と同じ長さまで受ける */
+    char cia_url[256];
     unsigned long long cia_size;
     char cia_sha256[65];
     bool blocked;      /* 致命的な不具合のため取得不可 */
