@@ -607,7 +607,7 @@ int main(void)
     in.dora_ind_count = 99;
     CHECK(sim_evaluate(&in, &r) == SIM_INVALID);
 
-    /* ---------- Neonレビュー指摘の回帰 (v1.18.3) ---------- */
+    /* ---------- Neonレビュー指摘の回帰 (v1.18.4) ---------- */
     /* 副露・暗槓の追加で手牌上限13-3*副露を破らない */
     CHECK(sim_can_add_meld(10, 0) == 1);
     CHECK(sim_can_add_meld(11, 0) == 0);  /* 手牌11+副露1組は和了牌が入らない */
