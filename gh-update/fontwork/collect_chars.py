@@ -15,12 +15,15 @@ for path in glob.glob('/home/hatch/workspace/mahjong-3ds/app-3ds/source/*') + gl
 
 # 2) ひらがな・カタカナ全般 + CJK 記号
 for lo, hi in [(0x3040, 0x309F),   # ひらがな
-               (0x30A0, 0x30FF),   # カタカナ
-               (0x3000, 0x303F),   # CJK の記号と句読点
-               (0xFF01, 0xFF5E),   # 全角英数・記号
-               (0xFF61, 0xFF9F)]:  # 半角カタカナ
+               (0x30A0, 0x30FF)]:  # カタカナ
+    # 記号類は全範囲を入れるとグリフ数が約1000を超えてbcfntが
+    # 2シート化し容量が倍増するため、使う記号だけに絞る (v1.14)。
+    # 半角カタカナ (FF61-FF9F) もUIで使わないため収録しない。
     for cp in range(lo, hi + 1):
         chars.add(chr(cp))
+
+for ch in "、。々「」『』【】〜！（）：；？［］｛｝＝＞＜＋－／％＠":
+    chars.add(ch)
 
 # 3) 半角 ASCII 印字可能文字
 for cp in range(0x20, 0x7F):

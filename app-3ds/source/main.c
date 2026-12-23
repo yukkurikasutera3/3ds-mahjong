@@ -1,21 +1,23 @@
 /*
- * main.c - 3DS麻雀 v1.1 (libctru + citro2d)
+ * main.c - 3DS麻雀 (libctru + citro2d)
  *
- * v1.1: システムフォントで日本語表示に対応 (失敗時は既定フォントに
- * フォールバック)。タイトルに GitHub 自己更新 (updater.c) を追加。
- *
- * 遊べる版: 色選択 -> 対局 (ツモ/ロン/リーチ) -> 結果 -> 再戦/タイトル。
+ * 選択フロー (v1.14): 初回注意書き -> 人数選択 -> モード選択
+ * (◀▶ページ送り) -> ルール設定 (プリセット標準/硬派/インフレ/カスタム)
+ * -> 対局 -> 結果。歯車は共通設定 (アシスト等)、SELECT は自己更新。
+ * 実働モードは2人「清一色 36枚」のみで、他は準備中表示。
  * 対局進行は core/game.c (MjGame)、役・点数は core/mahjong.c に任せる。
  * プレイヤーは下画面タッチで捨て牌を選ぶ (十字キー+A でも可)。
- * 副露 (ポン/チー/カン) は v1 の範囲外。
  *
  * 操作:
- *   タイトル: 上下/左右で色選択, A で開始, START で終了
+ *   人数選択: 上下で選択, A で決定, X で設定, Y で前回再開,
+ *             SELECT で更新確認, START で終了
+ *   モード選択: 上下で選択, L/R・左右でページ送り, A で決定, B で戻る
+ *   ルール設定: 上下で項目, 左右/A で値変更, START で対局開始, B で戻る
  *   対局: タッチで牌をタップ (選択 -> もう一度タップで捨てる)
  *         十字キー左右で選択, A で捨てる, X でツモ, Y でリーチ
  *         ロン可能時: A/X か RON ボタンでロン, B か PASS ボタンで見逃し
- *         START でタイトルへ戻る
- *   結果: A で再戦, B でタイトルへ
+ *         START で人数選択へ戻る
+ *   結果: A で再戦, B で人数選択へ
  */
 #include <3ds.h>
 #include <citro2d.h>
@@ -81,7 +83,7 @@
 
 static C3D_RenderTarget *g_top, *g_bottom;
 static C2D_TextBuf g_textbuf;
-/* 使用中のフォントと、その出どころ (タイトル画面の診断表示用)。
+/* 使用中のフォントと、その出どころ (ホーム画面の診断表示用)。
  * 優先順: 同梱フォント (romfs の font.bcfnt) → システムフォント → 既定フォント。
  * v1.1 のシステムフォント方式 (C2D_FontLoadSystem) は実機で日本語が
  * 表示されなかったため、v1.2 からはアプリにフォントを持たせる方式を本命にした。
@@ -476,10 +478,25 @@ static int hand_tile_x(int i, int n, int separated)
 }
 
 /* ---------- ゲーム状態 ---------- */
-typedef enum { UI_TITLE = 0, UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS } UiState;
+typedef enum {
+    UI_NOTICE = 0,  /* 初回注意書き */
+    UI_PLAYERS,     /* 人数選択 (ホーム) */
+    UI_MODES,       /* モード選択 (◀▶ページ送り) */
+    UI_RULES,       /* ルール設定 */
+    UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS
+} UiState;
 
-static UiState g_ui = UI_TITLE;
-static int g_suit_sel = 2;              /* 既定は索子 */
+static UiState g_ui = UI_PLAYERS;
+static int g_suit_sel = 2;              /* 既定は索子 (ルール設定の使用色) */
+static int g_notice_seen = 0;           /* 初回注意書きを表示済みか */
+static int g_players_sel = 1;           /* 人数選択の選択行 0..3 (1人..4人) */
+static int g_last_players = 0;          /* 前回遊んだ人数 (0=なし、前回再開用) */
+static int g_mode_page = 0;             /* モード選択のページ */
+static int g_mode_sel = 0;              /* モード選択の選択位置 (一覧内の通し番号) */
+static int g_rules_sel = 0;             /* ルール設定の選択行 0..5 */
+static int g_rule_naki = MJG_NAKI_ARI;  /* 鳴き (対局ルール) */
+static int g_rule_dora = 1;             /* ドラ表示 0/1/2 */
+static int g_rule_shibari = MJG_SHIBARI_1HAN; /* 和了縛り (標準プリセット) */
 static MjGame g_game;
 static int g_dealer = 0;                /* 初局はプレイヤーが親 */
 static unsigned g_seed_counter = 1;
@@ -512,6 +529,12 @@ static void settings_save(void)
     fprintf(f, "auto_win=%d\n", g_auto_win);
     fprintf(f, "aotenjou=%d\n", g_aotenjou);
     fprintf(f, "aka_count=%d\n", g_aka_count);
+    fprintf(f, "notice_seen=%d\n", g_notice_seen);
+    fprintf(f, "last_players=%d\n", g_last_players);
+    fprintf(f, "suit=%d\n", g_suit_sel);
+    fprintf(f, "rule_naki=%d\n", g_rule_naki);
+    fprintf(f, "rule_dora=%d\n", g_rule_dora);
+    fprintf(f, "rule_shibari=%d\n", g_rule_shibari);
     fclose(f);
 }
 
@@ -533,6 +556,21 @@ static void settings_load(void)
             g_aotenjou = !!v;
         else if (sscanf(line, "aka_count=%d", &v) == 1)
             g_aka_count = v < 0 ? 0 : (v > MJG_MAX_AKA ? MJG_MAX_AKA : v);
+        else if (sscanf(line, "notice_seen=%d", &v) == 1)
+            g_notice_seen = !!v;
+        else if (sscanf(line, "last_players=%d", &v) == 1)
+            g_last_players = (v >= 1 && v <= 4) ? v : 0;
+        else if (sscanf(line, "suit=%d", &v) == 1)
+            g_suit_sel = (v >= 0 && v <= 2) ? v : 2;
+        else if (sscanf(line, "rule_naki=%d", &v) == 1)
+            g_rule_naki = (v >= MJG_NAKI_ARI && v <= MJG_NAKI_NASHI)
+                        ? v : MJG_NAKI_ARI;
+        else if (sscanf(line, "rule_dora=%d", &v) == 1)
+            g_rule_dora = v < 0 ? 0 : (v > 2 ? 2 : v);
+        else if (sscanf(line, "rule_shibari=%d", &v) == 1)
+            g_rule_shibari = (v >= MJG_SHIBARI_NONE &&
+                              v <= MJG_SHIBARI_YAKUMAN)
+                           ? v : MJG_SHIBARI_1HAN;
     }
     fclose(f);
 }
@@ -581,10 +619,18 @@ static unsigned next_seed(void)
 
 static void start_game(void)
 {
-    /* 青天井ONなら初期点は両者100万点 */
-    mjg_setup_ex2(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
-                  g_aotenjou, g_aka_count);
+    /* ルール設定の値をそのまま対局へ渡す (青天井ONなら初期点100万点) */
+    MjgRules rules;
+    rules.naki = g_rule_naki;
+    rules.dora_display = g_rule_dora;
+    rules.aka_total = g_aka_count;
+    rules.aotenjou = g_aotenjou;
+    rules.shibari = g_rule_shibari;
+    mjg_setup_rules(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
+                    &rules);
     g_game.call_enabled[0] = !g_naki_nashi;
+    g_last_players = 2;   /* 前回再開用 */
+    settings_save();
     g_ui = UI_GAME;
     g_selected = -1;
     g_cpu_timer = 0;
@@ -600,10 +646,14 @@ static void rematch(void)
         g_dealer = 1 - g_game.dealer;
     else if (g_game.winner < 0)
         g_dealer = 1 - g_game.dealer;
-    g_game.aka_total = g_aka_count;  /* 次局から設定枚数を反映 */
+    /* 次局からルール設定の現在値を反映する */
+    g_game.aka_total = g_aka_count;
+    g_game.aotenjou = g_aotenjou;
+    g_game.naki_rule = g_rule_naki;
+    g_game.dora_display = g_rule_dora;
+    g_game.shibari = g_rule_shibari;
     mjg_next_round(&g_game, g_dealer, next_seed());
     g_game.call_enabled[0] = !g_naki_nashi;
-    g_game.aotenjou = g_aotenjou;
     g_ui = UI_GAME;
     g_selected = -1;
     g_cpu_timer = 0;
@@ -915,72 +965,488 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
     }
 }
 
-/* ---------- 描画: タイトル ---------- */
-static void draw_title_top(void)
+/* ---------- 描画: 選択フロー (注意書き/人数/モード/ルール) ---------- */
+/*
+ * 座標は mock/flow-ui-mock.html (320x240実寸) に合わせる。
+ * 下画面=操作、上画面=説明・プレビュー。◀▶●はフォントに無いため
+ * 三角形・円の図形で描く。判定矩形はプレート矩形そのもの。
+ */
+#define COL_DIM_TEXT C2D_Color32(0xB8, 0xC8, 0xC0, 0xFF)
+#define COL_FAINT    C2D_Color32(0x5A, 0x6E, 0x66, 0xFF)
+
+/* 戻るボタン (x12 y6 w56 h22)。モード/ルール/設定で共通 */
+#define BACK_X 12
+#define BACK_Y 6
+#define BACK_W 56
+#define BACK_H 22
+static void draw_back_button(void)
+{
+    draw_plate(BACK_X, BACK_Y, BACK_W, BACK_H, 0);
+    /* ◀ 三角形 */
+    C2D_DrawTriangle(BACK_X + 10, BACK_Y + 11, COL_ACCENT,
+                     BACK_X + 18, BACK_Y + 6, COL_ACCENT,
+                     BACK_X + 18, BACK_Y + 16, COL_ACCENT, 0.5f);
+    draw_text(BACK_X + 22, BACK_Y + 4, 0.42f, COL_WHITE, "戻る");
+}
+
+/* ページ送り矢印 (dir=-1 左 / +1 右)。dim なら暗く描く */
+static void draw_page_arrow(float x, float y, float w, float h,
+                            int dir, int dim)
+{
+    float cx = x + w / 2.0f, cy = y + h / 2.0f;
+    u32 col = dim ? COL_FAINT : COL_ACCENT;
+    draw_plate(x, y, w, h, 0);
+    if (dim)
+        C2D_DrawRectSolid(x, y, 0.5f, w, h,
+                          C2D_Color32(0x00, 0x00, 0x00, 0x66));
+    C2D_DrawTriangle(cx + dir * 7, cy, col,
+                     cx - dir * 5, cy - 8, col,
+                     cx - dir * 5, cy + 8, col, 0.5f);
+}
+
+/* ドット + ページ数 (中心 cx、y はドットの中心) */
+static void draw_page_dots(float cx, float y, int page, int pages)
+{
+    int i;
+    float x0 = cx - (pages - 1) * 9.0f;
+    for (i = 0; i < pages; i++)
+        C2D_DrawCircleSolid(x0 + i * 18.0f, y, 0.5f, 4.0f,
+                            i == page ? COL_PLATE_TEAL : COL_FAINT);
+    draw_text_center(cx, y + 8, 0.4f, COL_DIM_TEXT, "%d / %d",
+                     page + 1, pages);
+}
+
+static void draw_home_top(const char *sub)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
     draw_text_center(200, 40, 1.4f, COL_WHITE, "3DS 麻雀");
-    draw_text_center(200, 92, 0.7f, COL_WHITE, "二人打ち・清一色・36枚の短期決戦");
-    draw_text_center(200, 130, 0.6f, COL_ACCENT, "色を選んで A で開始");
-    draw_text_center(200, 164, 0.55f, COL_WHITE, "アシスト: %s",
+    draw_text_center(200, 92, 0.7f, COL_WHITE, "%s", sub);
+    draw_text_center(200, 130, 0.6f, COL_ACCENT, "アシスト: %s",
                      assist_mode_name(g_assist_mode));
-    draw_text_center(200, 200, 0.5f, COL_WHITE, "v" APP_VERSION " / START: 終了");
+    draw_text_center(200, 200, 0.5f, COL_WHITE,
+                     "v" APP_VERSION " / SELECT: 更新確認 / START: 終了");
     draw_text_center(200, 220, 0.45f, COL_WHITE, "FONT: %s", g_font_source);
 }
 
-/*
- * タイトル下画面 (320x240)。座標表:
- *   見出し「色を選ぶ」      x24 y14 / 「A で開始」x196 y16
- *   色プレート x24 w240 h40  y38 / y86 / y134 (間隔8)
- *     牌画像 x38 y+6 w21、色名は中央、選択時は金縁+青緑帯+「＞」
- *   歯車 (設定) プレート     x272 y38 w40 h40、歯車中心 (292,58) r13
- *     下に「設定」ラベル x272..312 y82、現在のアシスト表示 y104
- *     タップで設定画面 (UI_SETTINGS) を開く。判定はプレート矩形。
- *   アップデート確認         x24 y190 w288 h32
- */
-#define TITLE_SUIT_X 24
-#define TITLE_SUIT_W 240
-#define TITLE_SUIT_H 40
-#define TITLE_SUIT_Y0 38
-#define TITLE_SUIT_PITCH 48
-#define TITLE_GEAR_X 272
-#define TITLE_GEAR_Y 38
-#define TITLE_GEAR_W 40
-#define TITLE_GEAR_H 40
-#define TITLE_UPDATE_Y 190
-#define TITLE_UPDATE_H 32
-
-static void draw_title_bottom(void)
+/* --- 初回注意書き --- */
+#define NOTICE_OK_X 86
+#define NOTICE_OK_Y 168
+#define NOTICE_OK_W 148
+#define NOTICE_OK_H 40
+static void draw_notice_bottom(void)
 {
-    static const MjSuit suits[3] = {MJ_SUIT_MAN, MJ_SUIT_PIN, MJ_SUIT_SOU};
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_text(24, 14, 0.55f, COL_ACCENT, "はじめに");
+    draw_plate(24, 44, 272, 116, 0);
+    draw_text(42, 62, 0.58f, COL_WHITE, "相手はCPUのみです。");
+    draw_text(42, 88, 0.58f, COL_WHITE, "通信対戦はありません");
+    draw_text(42, 114, 0.58f, COL_WHITE, "（コストの都合）。");
+    draw_text(42, 138, 0.42f, COL_DIM_TEXT, "（この画面は初回だけ出ます）");
+    draw_plate(NOTICE_OK_X, NOTICE_OK_Y, NOTICE_OK_W, NOTICE_OK_H, 1);
+    draw_text_center(160, NOTICE_OK_Y + 10, 0.7f, COL_ACCENT, "OK");
+}
+
+/* --- 人数選択 --- */
+#define PL_ROW_X 24
+#define PL_ROW_W 240
+#define PL_ROW_H 40
+#define PL_ROW_Y0 38
+#define PL_ROW_PITCH 48
+#define PL_GEAR_X 272
+#define PL_GEAR_Y 38
+#define PL_GEAR_W 40
+#define PL_GEAR_H 40
+#define PL_RESUME_X 272
+#define PL_RESUME_Y 134
+#define PL_RESUME_W 40
+#define PL_RESUME_H 88
+
+static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
+static const char *const g_player_descs[4] = {
+    "何切るなどの一人用", "清一色36枚・17歩", "通常ルール", "通常ルール"
+};
+
+static void draw_players_bottom(void)
+{
+    int i, k;
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_text(24, 14, 0.55f, COL_ACCENT, "遊ぶ人数は？");
+    draw_text(252, 16, 0.42f, COL_WHITE, "A で決定");
+    for (i = 0; i < 4; i++) {
+        float y = PL_ROW_Y0 + i * PL_ROW_PITCH;
+        int sel = (i == g_players_sel);
+        draw_plate(PL_ROW_X, y, PL_ROW_W, PL_ROW_H, sel);
+        draw_text(PL_ROW_X + 16, y + 7, 0.85f,
+                  sel ? COL_ACCENT : COL_WHITE, "%s", g_player_labels[i]);
+        draw_text(PL_ROW_X + 70, y + 15, 0.42f, COL_DIM_TEXT, "%s",
+                  g_player_descs[i]);
+        /* 人数ぶんの牌アイコン */
+        for (k = 0; k <= i; k++)
+            draw_tile_tex(202 + k * 12, y + 12, 10, 4, MJ_SUIT_SOU, 1,
+                          0.0f, COL_WHITE, 0.0f);
+    }
+    /* 歯車 (設定) */
+    draw_plate(PL_GEAR_X, PL_GEAR_Y, PL_GEAR_W, PL_GEAR_H, 0);
+    draw_gear(PL_GEAR_X + PL_GEAR_W / 2.0f,
+              PL_GEAR_Y + PL_GEAR_H / 2.0f, 13.0f);
+    draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f, 82, 0.5f,
+                     COL_WHITE, "設定");
+    draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f, 104, 0.4f,
+                     COL_ACCENT, "%s", assist_mode_name(g_assist_mode));
+    /* 前回再開 (前回遊んだ人数が実働モードの時だけ) */
+    if (g_last_players == 2) {
+        draw_plate(PL_RESUME_X, PL_RESUME_Y, PL_RESUME_W, PL_RESUME_H, 1);
+        draw_text_center(292, PL_RESUME_Y + 8, 0.42f, COL_ACCENT, "前回");
+        draw_text_center(292, PL_RESUME_Y + 24, 0.42f, COL_ACCENT, "再開");
+        draw_text_center(292, PL_RESUME_Y + 44, 0.55f, COL_PLATE_TEAL, "Y");
+        draw_text_center(292, PL_RESUME_Y + 64, 0.36f, COL_DIM_TEXT, "2人");
+        draw_text_center(292, PL_RESUME_Y + 76, 0.36f, COL_DIM_TEXT, "清一色");
+    }
+}
+
+/* --- モード選択 --- */
+typedef struct {
+    int players;            /* 1..4 */
+    const char *name;
+    const char *desc;       /* 下画面の1行説明 */
+    const char *long1;      /* 上画面の説明 (2行) */
+    const char *long2;
+    int ready;              /* 1=遊べる 0=準備中 */
+} ModeDef;
+
+static const ModeDef g_modes[] = {
+    { 1, "何切る", "切る牌を選ぶ一人用",
+      "配牌から切る牌を選ぶ一人用の練習です。", "相手はいません。", 0 },
+    { 1, "牌効率", "受け入れを鍛える一人用",
+      "受け入れの広い切りを鍛える一人用です。", "相手はいません。", 0 },
+    { 1, "役作りスコア", "高い役を狙う一人用",
+      "高い役を目指して手を作る一人用です。", "相手はいません。", 0 },
+    { 1, "上海ミニ", "牌を消す一人用",
+      "同じ牌を消していく一人用です。", "相手はいません。", 0 },
+    { 2, "清一色 36枚", "1色だけ・短期決戦",
+      "1色9種36枚だけの二人打ち短期決戦です。",
+      "相手はCPUです。色はルール設定で選べます。", 1 },
+    { 2, "17歩", "満貫テンパイを作って捨て合い",
+      "満貫以上のテンパイを作ってから", "捨て合う二人打ちです。", 0 },
+    { 2, "清一色の試練", "常時宣言・チョンボあり",
+      "常時宣言とチョンボのある", "清一色36枚の試練型です。", 0 },
+    { 2, "索發", "索子と發だけの小型麻雀",
+      "索子と發だけを使う小型の二人打ちです。", "", 0 },
+    { 2, "すずめ雀", "5枚手の小型麻雀",
+      "手牌5枚の小型麻雀です。", "", 0 },
+    { 3, "通常ルール", "三人打ち・通常ルール",
+      "三人打ちの通常ルールです。", "相手はCPUです。", 0 },
+    { 3, "東天紅", "ガリありの三人打ち",
+      "ガリ牌のある三人打ちです。", "相手はCPUです。", 0 },
+    { 4, "通常ルール", "四人打ち・通常ルール",
+      "四人打ちの通常ルールです。", "相手はCPUです。", 0 },
+    { 4, "四川血戦", "定缺と血戦の四人打ち",
+      "定缺と血戦のある四人打ちです。", "相手はCPUです。", 0 },
+};
+#define MODE_COUNT ((int)(sizeof(g_modes) / sizeof(g_modes[0])))
+#define MODE_PER_PAGE 3
+#define MODE_ROW_X 16
+#define MODE_ROW_W 288
+#define MODE_ROW_H 44
+#define MODE_ROW_Y0 36
+#define MODE_ROW_PITCH 50
+#define MODE_ARROW_Y 196
+#define MODE_ARROW_W 52
+#define MODE_ARROW_H 32
+
+/* 選択中の人数のモード一覧 (g_modes への添字) を out に書き件数を返す */
+static int modes_for_players(int players, int *out)
+{
+    int i, n = 0;
+    for (i = 0; i < MODE_COUNT; i++)
+        if (g_modes[i].players == players) out[n++] = i;
+    return n;
+}
+
+static int mode_pages(int players)
+{
+    int idx[MODE_COUNT];
+    int n = modes_for_players(players, idx);
+    return (n + MODE_PER_PAGE - 1) / MODE_PER_PAGE;
+}
+
+static void draw_modes_top(void)
+{
+    int idx[MODE_COUNT];
+    int n = modes_for_players(g_players_sel + 1, idx);
+    const ModeDef *m = &g_modes[idx[g_mode_sel < n ? g_mode_sel : 0]];
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_text_center(200, 30, 1.0f, COL_ACCENT, "%s", m->name);
+    draw_text_center(200, 76, 0.6f, COL_WHITE, "%s", m->long1);
+    if (m->long2[0])
+        draw_text_center(200, 102, 0.6f, COL_WHITE, "%s", m->long2);
+    draw_text_center(200, 140, 0.65f,
+                     m->ready ? COL_PLATE_TEAL : COL_DIM_TEXT,
+                     m->ready ? "遊べます" : "準備中");
+    draw_text_center(200, 200, 0.5f, COL_WHITE,
+                     "v" APP_VERSION " / B: 戻る");
+    draw_text_center(200, 220, 0.45f, COL_WHITE, "FONT: %s", g_font_source);
+}
+
+static void draw_modes_bottom(void)
+{
+    int idx[MODE_COUNT];
+    int n = modes_for_players(g_players_sel + 1, idx);
+    int pages = mode_pages(g_players_sel + 1);
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
-    draw_text(24, 14, 0.55f, COL_ACCENT, "色を選ぶ");
-    draw_text(196, 16, 0.42f, COL_WHITE, "A で開始");
-    for (i = 0; i < 3; i++) {
-        float y = TITLE_SUIT_Y0 + i * TITLE_SUIT_PITCH;
-        int sel = (i == g_suit_sel);
-        draw_plate(TITLE_SUIT_X, y, TITLE_SUIT_W, TITLE_SUIT_H, sel);
-        draw_tile_tex(38, y + 6, 21, 4, suits[i], 1, 0.0f,
-                      COL_WHITE, 0.0f);
-        draw_text_center(152, y + 9, 0.8f,
-                         sel ? COL_ACCENT : COL_WHITE,
-                         "%s", suit_name_jp(suits[i]));
-        if (sel)
-            draw_text(228, y + 11, 0.6f, COL_PLATE_TEAL, "＞");
+    draw_back_button();
+    draw_text_center(160, 8, 0.55f, COL_ACCENT, "%d人モード",
+                     g_players_sel + 1);
+    for (i = 0; i < MODE_PER_PAGE; i++) {
+        int pos = g_mode_page * MODE_PER_PAGE + i;
+        float y = MODE_ROW_Y0 + i * MODE_ROW_PITCH;
+        const ModeDef *m;
+        int sel;
+        if (pos >= n) break;
+        m = &g_modes[idx[pos]];
+        sel = (pos == g_mode_sel);
+        draw_plate(MODE_ROW_X, y, MODE_ROW_W, MODE_ROW_H, sel);
+        if (!m->ready)
+            C2D_DrawRectSolid(MODE_ROW_X, y, 0.5f, MODE_ROW_W, MODE_ROW_H,
+                              C2D_Color32(0x00, 0x00, 0x00, 0x59));
+        draw_text(MODE_ROW_X + 16, y + 5, 0.68f,
+                  !m->ready ? COL_DIM_TEXT
+                            : sel ? COL_ACCENT : COL_WHITE,
+                  "%s", m->name);
+        if (!m->ready)
+            draw_text(MODE_ROW_X + 196, y + 9, 0.42f, COL_DIM_TEXT,
+                      "準備中");
+        draw_text(MODE_ROW_X + 16, y + 27, 0.42f, COL_DIM_TEXT, "%s",
+                  m->desc);
+        if (m->ready) {
+            /* 象徴牌 (使用色の1・3・5・7・9) */
+            static const int ranks[5] = { 0, 2, 4, 6, 8 };
+            int k;
+            for (k = 0; k < 5; k++)
+                draw_tile_tex(150 + k * 23, y + 7, 20, ranks[k],
+                              (MjSuit)g_suit_sel, 1, 0.0f, COL_WHITE, 0.0f);
+            if (sel)
+                draw_text(MODE_ROW_X + 262, y + 12, 0.6f, COL_PLATE_TEAL,
+                          "＞");
+        }
     }
-    /* 歯車 (設定)。タップで設定画面を開く */
-    draw_plate(TITLE_GEAR_X, TITLE_GEAR_Y, TITLE_GEAR_W, TITLE_GEAR_H, 0);
-    draw_gear(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f,
-              TITLE_GEAR_Y + TITLE_GEAR_H / 2.0f, 13.0f);
-    draw_text_center(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f, 82, 0.5f,
-                     COL_WHITE, "設定");
-    draw_text_center(TITLE_GEAR_X + TITLE_GEAR_W / 2.0f, 104, 0.4f,
-                     COL_ACCENT, "%s", assist_mode_name(g_assist_mode));
-    /* アップデート確認ボタン (SELECT でも開ける) */
-    draw_plate(TITLE_SUIT_X, TITLE_UPDATE_Y, 288, TITLE_UPDATE_H, 0);
-    draw_text_center(168, TITLE_UPDATE_Y + 7, 0.5f, COL_WHITE,
-                     "アップデート確認 (SELECT)");
+    draw_page_arrow(16, MODE_ARROW_Y, MODE_ARROW_W, MODE_ARROW_H, -1,
+                    pages <= 1);
+    draw_page_arrow(252, MODE_ARROW_Y, MODE_ARROW_W, MODE_ARROW_H, 1,
+                    pages <= 1);
+    draw_page_dots(160, MODE_ARROW_Y + 8, g_mode_page, pages);
+    draw_text_center(160, MODE_ARROW_Y + 24, 0.36f, COL_FAINT,
+                     "L・Rでも送れる");
+}
+
+/* --- ルール設定 --- */
+/*
+ * 項目6件を3件/ページで出す。プリセット帯 (標準/硬派/インフレ/カスタム)
+ * は使用色以外の5項目に効く。値を個別に変えると自動でカスタム表示。
+ * 青天井・赤ドラは歯車設定と同じ変数を共有する。
+ */
+#define RULE_COUNT 6
+#define RULE_PER_PAGE 3
+#define RULE_ROW_X 16
+#define RULE_ROW_W 288
+#define RULE_ROW_H 38
+#define RULE_ROW_Y0 62
+#define RULE_ROW_PITCH 42
+#define RULE_SEG_X 128
+#define RULE_SEG_W 168
+#define PRESET_Y 32
+#define PRESET_H 24
+#define RULE_FOOT_Y 194
+#define RULE_START_X 68
+#define RULE_START_W 184
+#define RULE_START_H 34
+
+typedef struct {
+    const char *name;
+    int opt_count;
+    const char *opts[5];
+    const char *desc1;
+    const char *desc2;
+    const char *desc3;
+} RuleDef;
+
+static const RuleDef g_rule_defs[RULE_COUNT] = {
+    { "使用色", 3, { "萬", "筒", "索" },
+      "使う牌の色です。", "索子では緑一色も狙えます。", "" },
+    { "鳴き", 3, { "あり", "暗槓のみ", "なし" },
+      "全員対象です。暗槓のみはポン・チー・",
+      "大明槓・加槓ができず、なしはカンも",
+      "できません。" },
+    { "ドラ表示", 3, { "なし", "1枚", "2枚" },
+      "開始時にめくるドラ表示牌の枚数です。",
+      "なしでは裏ドラ・カンドラもありません。",
+      "カンで1組ずつ増えます。" },
+    { "赤ドラ", 5, { "なし", "1枚", "2枚", "3枚", "4枚" },
+      "赤5の枚数です。", "赤5はドラとして1翻増えます。", "" },
+    { "青天井", 2, { "OFF", "ON" },
+      "満貫で打ち切らず、翻ごとに点数が",
+      "倍々になります。初期点は100万点です。", "" },
+    { "和了縛り", 5, { "なし", "1翻", "2翻", "満貫", "役満" },
+      "役の翻数（ドラを除く）が足りないと",
+      "和了できません。清一色36枚では通常の",
+      "和了は満貫以上で、主に効くのは役満縛りです。" },
+};
+
+/* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り) */
+static const int g_presets[3][5] = {
+    { MJG_NAKI_ARI,       1, 1, 0, MJG_SHIBARI_1HAN },   /* 標準 */
+    { MJG_NAKI_ANKAN_ONLY, 0, 0, 0, MJG_SHIBARI_MANGAN }, /* 硬派 */
+    { MJG_NAKI_ARI,       2, 4, 1, MJG_SHIBARI_NONE },   /* インフレ */
+};
+static const char *const g_preset_names[4] = {
+    "標準", "硬派", "インフレ", "カスタム"
+};
+
+static int rule_value(int row)
+{
+    switch (row) {
+    case 0: return g_suit_sel;
+    case 1: return g_rule_naki;
+    case 2: return g_rule_dora;
+    case 3: return g_aka_count;
+    case 4: return g_aotenjou;
+    default: return g_rule_shibari;
+    }
+}
+
+static void rule_set_value(int row, int val)
+{
+    int count = g_rule_defs[row].opt_count;
+    if (val < 0) val = 0;
+    if (val >= count) val = count - 1;
+    switch (row) {
+    case 0: g_suit_sel = val; break;
+    case 1: g_rule_naki = val; break;
+    case 2: g_rule_dora = val; break;
+    case 3: g_aka_count = val; break;
+    case 4: g_aotenjou = val; break;
+    default: g_rule_shibari = val; break;
+    }
+    settings_save();
+}
+
+/* 現在値がどのプリセットか (3=カスタム)。使用色は対象外 */
+static int preset_current(void)
+{
+    int p;
+    for (p = 0; p < 3; p++) {
+        if (g_rule_naki == g_presets[p][0] &&
+            g_rule_dora == g_presets[p][1] &&
+            g_aka_count == g_presets[p][2] &&
+            g_aotenjou == g_presets[p][3] &&
+            g_rule_shibari == g_presets[p][4])
+            return p;
+    }
+    return 3;
+}
+
+static void preset_apply(int p)
+{
+    if (p < 0 || p > 2) return;
+    g_rule_naki = g_presets[p][0];
+    g_rule_dora = g_presets[p][1];
+    g_aka_count = g_presets[p][2];
+    g_aotenjou = g_presets[p][3];
+    g_rule_shibari = g_presets[p][4];
+    settings_save();
+}
+
+static void draw_rules_top(void)
+{
+    const RuleDef *d = &g_rule_defs[g_rules_sel];
+    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_text(24, 16, 0.65f, COL_ACCENT, "清一色 36枚");
+    draw_text(196, 18, 0.55f, COL_PLATE_TEAL, "%s",
+              g_preset_names[preset_current()]);
+    draw_plate(24, 48, 352, 104, 0);
+    draw_text(40, 58, 0.6f, COL_ACCENT, "%s", d->name);
+    draw_text(40, 86, 0.55f, COL_WHITE, "%s", d->desc1);
+    if (d->desc2[0]) draw_text(40, 110, 0.55f, COL_WHITE, "%s", d->desc2);
+    if (d->desc3[0]) draw_text(40, 134, 0.55f, COL_WHITE, "%s", d->desc3);
+    draw_text_fit(24, 166, 352, 0.5f, COL_DIM_TEXT,
+                  "適用中のルールは下画面で変更できます");
+    {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%s / 鳴き%s / ドラ%s / 赤ドラ%s / 縛り%s%s",
+                 suit_name_jp((MjSuit)g_suit_sel),
+                 g_rule_defs[1].opts[g_rule_naki],
+                 g_rule_defs[2].opts[g_rule_dora],
+                 g_rule_defs[3].opts[g_aka_count],
+                 g_rule_defs[5].opts[g_rule_shibari],
+                 g_aotenjou ? " / 青天井" : "");
+        draw_text_fit(24, 190, 352, 0.5f, COL_WHITE, buf);
+    }
+    draw_text(24, 216, 0.42f, COL_FAINT, "上画面は説明、下画面は操作です");
+}
+
+static void draw_rules_bottom(void)
+{
+    int page = g_rules_sel / RULE_PER_PAGE;
+    int pages = (RULE_COUNT + RULE_PER_PAGE - 1) / RULE_PER_PAGE;
+    int i, p;
+    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_back_button();
+    draw_text_center(160, 8, 0.55f, COL_ACCENT, "ルール設定");
+    draw_plate(248, 6, 60, 22, 0);
+    draw_text_center(278, 10, 0.42f, COL_WHITE, "初期化 Y");
+    /* プリセット帯 */
+    draw_plate(16, PRESET_Y, 288, PRESET_H, 0);
+    for (p = 0; p < 4; p++) {
+        float x = 20 + p * 71;
+        int sel = (preset_current() == p);
+        if (sel) {
+            C2D_DrawRectSolid(x, PRESET_Y + 2, 0.5f, 68, 20,
+                              COL_PLATE_TEAL_DIM);
+            C2D_DrawRectSolid(x, PRESET_Y + 2, 0.5f, 68, 1, COL_PLATE_TEAL);
+            C2D_DrawRectSolid(x, PRESET_Y + PRESET_H - 3, 0.5f, 68, 1,
+                              COL_PLATE_TEAL);
+        }
+        draw_text_center(x + 34, PRESET_Y + 5, 0.48f,
+                         sel ? COL_ACCENT : COL_WHITE, "%s",
+                         g_preset_names[p]);
+    }
+    /* ルール行 (3件/ページ) */
+    for (i = 0; i < RULE_PER_PAGE; i++) {
+        int row = page * RULE_PER_PAGE + i;
+        float y = RULE_ROW_Y0 + i * RULE_ROW_PITCH;
+        const RuleDef *d;
+        int val, k;
+        float seg_w;
+        if (row >= RULE_COUNT) break;
+        d = &g_rule_defs[row];
+        val = rule_value(row);
+        draw_plate(RULE_ROW_X, y, RULE_ROW_W, RULE_ROW_H,
+                   g_rules_sel == row);
+        draw_text(RULE_ROW_X + 14, y + 10, 0.6f, COL_WHITE, "%s", d->name);
+        seg_w = (float)RULE_SEG_W / d->opt_count;
+        for (k = 0; k < d->opt_count; k++) {
+            float x = RULE_SEG_X + k * seg_w;
+            int sel = (val == k);
+            if (sel) {
+                C2D_DrawRectSolid(x, y + 7, 0.5f, seg_w - 2, 24,
+                                  COL_PLATE_TEAL_DIM);
+                C2D_DrawRectSolid(x, y + 7, 0.5f, seg_w - 2, 1,
+                                  COL_PLATE_TEAL);
+                C2D_DrawRectSolid(x, y + 30, 0.5f, seg_w - 2, 1,
+                                  COL_PLATE_TEAL);
+            }
+            draw_text_center(x + (seg_w - 2) / 2.0f, y + 11, 0.48f,
+                             sel ? COL_ACCENT : COL_WHITE, "%s", d->opts[k]);
+        }
+    }
+    /* フッタ: ◀ 対局開始 ▶ */
+    draw_page_arrow(16, RULE_FOOT_Y, 44, RULE_START_H, -1, pages <= 1);
+    draw_page_arrow(260, RULE_FOOT_Y, 44, RULE_START_H, 1, pages <= 1);
+    draw_plate(RULE_START_X, RULE_FOOT_Y, RULE_START_W, RULE_START_H, 1);
+    draw_text_center(160, RULE_FOOT_Y + 8, 0.6f, COL_ACCENT,
+                     "対局開始 (START)");
+    draw_text_center(160, 230, 0.36f, COL_FAINT, "%d / %d", page + 1, pages);
 }
 
 /*
@@ -1278,12 +1744,34 @@ static void draw_game_top(void)
               g->riichi[0] ? " [リーチ]" : "");
     draw_text(330, 2, 0.5f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
 
-    /* ドラ表示牌 (左上) */
-    draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
-    for (i = 0; i < g->dora_indicator_count; i++) {
-        g_next_tile_red = mjg_dora_indicator_is_red(g, i);
-        draw_tile_tex(6 + i * 16, 42, 15, g->dora_indicators[i], g->suit,
-                      1, 0.0f, COL_WHITE, 0.0f);
+    /* ドラ表示牌 (左上)。ドラ表示なしのルールでは「ドラなし」 */
+    if (g->dora_display > 0) {
+        draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
+        for (i = 0; i < g->dora_indicator_count; i++) {
+            g_next_tile_red = mjg_dora_indicator_is_red(g, i);
+            draw_tile_tex(6 + i * 16, 42, 15, g->dora_indicators[i], g->suit,
+                          1, 0.0f, COL_WHITE, 0.0f);
+        }
+    } else {
+        draw_text(6, 24, 0.5f, COL_DIM_TEXT, "ドラなし");
+    }
+    /* 適用中ルールの短縮表示 (標準と違う時だけ左側に出す) */
+    {
+        float ry = 68;
+        if (g->naki_rule == MJG_NAKI_ANKAN_ONLY) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "暗槓のみ");
+            ry += 18;
+        } else if (g->naki_rule == MJG_NAKI_NASHI) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "鳴きなし");
+            ry += 18;
+        }
+        if (g->shibari >= MJG_SHIBARI_2HAN) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "%s縛り",
+                      g_rule_defs[5].opts[g->shibari]);
+            ry += 18;
+        }
+        if (g->aotenjou)
+            draw_text(6, ry, 0.45f, COL_ACCENT, "青天井");
     }
 
     /* CPU の副露 (右上) */
@@ -1798,7 +2286,7 @@ static void draw_result_bottom(void)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     draw_button(30, 90, 120, 44, "再戦 (A)", 1, COL_BTN);
-    draw_button(170, 90, 120, 44, "タイトル (B)", 1, COL_BTN);
+    draw_button(170, 90, 120, 44, "人数選択 (B)", 1, COL_BTN);
     draw_text_center(160, 160, 0.5f, COL_WHITE, "再戦は点数持ち越し・親交代あり");
 }
 
@@ -1867,6 +2355,7 @@ int main(int argc, char *argv[])
      * mkbcfnt で変換したもの)。本体フォントには頼らない。 */
     romfsInit();
     settings_load();
+    if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
     g_buttons = C2D_SpriteSheetLoad("romfs:/buttons.t3x");
     g_font = C2D_FontLoad("romfs:/font.bcfnt");
@@ -1892,41 +2381,191 @@ int main(int argc, char *argv[])
         }
 
         /* 状態ごとの入力 */
-        if (g_ui == UI_TITLE) {
+        if (g_ui == UI_NOTICE) {
+            if ((down & KEY_A) ||
+                (touch_down && tx >= NOTICE_OK_X &&
+                 tx < NOTICE_OK_X + NOTICE_OK_W &&
+                 ty >= NOTICE_OK_Y && ty < NOTICE_OK_Y + NOTICE_OK_H)) {
+                g_notice_seen = 1;
+                settings_save();
+                g_ui = UI_PLAYERS;
+            }
+        } else if (g_ui == UI_PLAYERS) {
             if (down & KEY_START) break;
             if (down & KEY_SELECT) enter_update();
-            if (down & (KEY_DUP | KEY_DLEFT))  g_suit_sel = (g_suit_sel + 2) % 3;
-            if (down & (KEY_DDOWN | KEY_DRIGHT)) g_suit_sel = (g_suit_sel + 1) % 3;
+            if (down & KEY_DUP)
+                g_players_sel = (g_players_sel + 3) % 4;
+            if (down & KEY_DDOWN)
+                g_players_sel = (g_players_sel + 1) % 4;
             if (down & KEY_X) {
                 g_settings_sel = 0;
                 g_ui = UI_SETTINGS;
             }
-            if (down & KEY_A) start_game();
+            if ((down & KEY_Y) && g_last_players == 2) start_game();
+            if (down & KEY_A) {
+                g_mode_page = 0;
+                g_mode_sel = 0;
+                g_ui = UI_MODES;
+            }
             if (touch_down) {
                 int i;
-                if (tx >= TITLE_GEAR_X && tx < TITLE_GEAR_X + TITLE_GEAR_W &&
-                    ty >= TITLE_GEAR_Y && ty < TITLE_GEAR_Y + TITLE_GEAR_H) {
+                if (tx >= PL_GEAR_X && tx < PL_GEAR_X + PL_GEAR_W &&
+                    ty >= PL_GEAR_Y && ty < PL_GEAR_Y + PL_GEAR_H) {
                     /* 歯車タップで設定画面 */
                     g_settings_sel = 0;
                     g_ui = UI_SETTINGS;
-                } else if (tx >= TITLE_SUIT_X && tx < TITLE_SUIT_X + 288 &&
-                           ty >= TITLE_UPDATE_Y &&
-                           ty < TITLE_UPDATE_Y + TITLE_UPDATE_H) {
-                    enter_update();
-                } else if (tx >= TITLE_SUIT_X &&
-                           tx < TITLE_SUIT_X + TITLE_SUIT_W) {
-                    for (i = 0; i < 3; i++) {
-                        int y = TITLE_SUIT_Y0 + i * TITLE_SUIT_PITCH;
-                        if (ty >= y && ty < y + TITLE_SUIT_H) {
-                            if (g_suit_sel == i) start_game();
-                            else g_suit_sel = i;
+                } else if (g_last_players == 2 &&
+                           tx >= PL_RESUME_X &&
+                           tx < PL_RESUME_X + PL_RESUME_W &&
+                           ty >= PL_RESUME_Y &&
+                           ty < PL_RESUME_Y + PL_RESUME_H) {
+                    start_game();   /* 前回再開 */
+                } else if (tx >= PL_ROW_X && tx < PL_ROW_X + PL_ROW_W) {
+                    for (i = 0; i < 4; i++) {
+                        int y = PL_ROW_Y0 + i * PL_ROW_PITCH;
+                        if (ty >= y && ty < y + PL_ROW_H) {
+                            if (g_players_sel == i) {
+                                g_mode_page = 0;
+                                g_mode_sel = 0;
+                                g_ui = UI_MODES;
+                            } else {
+                                g_players_sel = i;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (g_ui == UI_MODES) {
+            int idx[MODE_COUNT];
+            int n = modes_for_players(g_players_sel + 1, idx);
+            int pages = mode_pages(g_players_sel + 1);
+            if (down & KEY_B) g_ui = UI_PLAYERS;
+            if (down & KEY_DUP)
+                g_mode_sel = (g_mode_sel + n - 1) % n;
+            if (down & KEY_DDOWN)
+                g_mode_sel = (g_mode_sel + 1) % n;
+            if (down & (KEY_L | KEY_DLEFT)) {
+                g_mode_page = (g_mode_page + pages - 1) % pages;
+                g_mode_sel = g_mode_page * MODE_PER_PAGE;
+            }
+            if (down & (KEY_R | KEY_DRIGHT)) {
+                g_mode_page = (g_mode_page + 1) % pages;
+                g_mode_sel = g_mode_page * MODE_PER_PAGE;
+            }
+            if (down & (KEY_DUP | KEY_DDOWN))
+                g_mode_page = g_mode_sel / MODE_PER_PAGE;
+            if ((down & KEY_A) && g_modes[idx[g_mode_sel]].ready) {
+                g_rules_sel = 0;
+                g_ui = UI_RULES;
+            }
+            if (touch_down) {
+                int i;
+                if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+                    ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+                    g_ui = UI_PLAYERS;
+                } else if (ty >= MODE_ARROW_Y &&
+                           ty < MODE_ARROW_Y + MODE_ARROW_H &&
+                           tx >= 16 && tx < 16 + MODE_ARROW_W) {
+                    g_mode_page = (g_mode_page + pages - 1) % pages;
+                    g_mode_sel = g_mode_page * MODE_PER_PAGE;
+                } else if (ty >= MODE_ARROW_Y &&
+                           ty < MODE_ARROW_Y + MODE_ARROW_H &&
+                           tx >= 252 && tx < 252 + MODE_ARROW_W) {
+                    g_mode_page = (g_mode_page + 1) % pages;
+                    g_mode_sel = g_mode_page * MODE_PER_PAGE;
+                } else if (tx >= MODE_ROW_X &&
+                           tx < MODE_ROW_X + MODE_ROW_W) {
+                    for (i = 0; i < MODE_PER_PAGE; i++) {
+                        int pos = g_mode_page * MODE_PER_PAGE + i;
+                        int y = MODE_ROW_Y0 + i * MODE_ROW_PITCH;
+                        if (pos < n && ty >= y && ty < y + MODE_ROW_H) {
+                            if (g_mode_sel == pos &&
+                                g_modes[idx[pos]].ready) {
+                                g_rules_sel = 0;
+                                g_ui = UI_RULES;
+                            } else {
+                                g_mode_sel = pos;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (g_ui == UI_RULES) {
+            int pages = (RULE_COUNT + RULE_PER_PAGE - 1) / RULE_PER_PAGE;
+            if (down & KEY_B) g_ui = UI_MODES;
+            if (down & KEY_DUP)
+                g_rules_sel = (g_rules_sel + RULE_COUNT - 1) % RULE_COUNT;
+            if (down & KEY_DDOWN)
+                g_rules_sel = (g_rules_sel + 1) % RULE_COUNT;
+            if (down & KEY_DLEFT)
+                rule_set_value(g_rules_sel, rule_value(g_rules_sel) - 1);
+            if (down & KEY_DRIGHT)
+                rule_set_value(g_rules_sel, rule_value(g_rules_sel) + 1);
+            if (down & KEY_A)
+                rule_set_value(g_rules_sel,
+                               (rule_value(g_rules_sel) + 1) %
+                               g_rule_defs[g_rules_sel].opt_count);
+            if (down & KEY_Y) preset_apply(0);   /* 初期化=標準 */
+            if (down & KEY_L) {
+                int page = (g_rules_sel / RULE_PER_PAGE + pages - 1) % pages;
+                g_rules_sel = page * RULE_PER_PAGE;
+            }
+            if (down & KEY_R) {
+                int page = (g_rules_sel / RULE_PER_PAGE + 1) % pages;
+                g_rules_sel = page * RULE_PER_PAGE;
+            }
+            if (down & KEY_START) start_game();
+            if (touch_down) {
+                int i, p;
+                int page = g_rules_sel / RULE_PER_PAGE;
+                if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+                    ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+                    g_ui = UI_MODES;
+                } else if (tx >= 248 && tx < 308 &&
+                           ty >= 6 && ty < 28) {
+                    preset_apply(0);
+                } else if (ty >= PRESET_Y && ty < PRESET_Y + PRESET_H &&
+                           tx >= 16 && tx < 304) {
+                    for (p = 0; p < 3; p++)
+                        if (tx >= 20 + p * 71 && tx < 20 + p * 71 + 68)
+                            preset_apply(p);
+                } else if (ty >= RULE_FOOT_Y &&
+                           ty < RULE_FOOT_Y + RULE_START_H &&
+                           tx >= RULE_START_X &&
+                           tx < RULE_START_X + RULE_START_W) {
+                    start_game();
+                } else if (ty >= RULE_FOOT_Y &&
+                           ty < RULE_FOOT_Y + RULE_START_H &&
+                           tx >= 16 && tx < 60) {
+                    int pg = (page + pages - 1) % pages;
+                    g_rules_sel = pg * RULE_PER_PAGE;
+                } else if (ty >= RULE_FOOT_Y &&
+                           ty < RULE_FOOT_Y + RULE_START_H &&
+                           tx >= 260 && tx < 304) {
+                    int pg = (page + 1) % pages;
+                    g_rules_sel = pg * RULE_PER_PAGE;
+                } else if (tx >= RULE_ROW_X &&
+                           tx < RULE_ROW_X + RULE_ROW_W) {
+                    for (i = 0; i < RULE_PER_PAGE; i++) {
+                        int row = page * RULE_PER_PAGE + i;
+                        int y = RULE_ROW_Y0 + i * RULE_ROW_PITCH;
+                        if (row < RULE_COUNT && ty >= y &&
+                            ty < y + RULE_ROW_H) {
+                            int k;
+                            float seg_w = (float)RULE_SEG_W /
+                                          g_rule_defs[row].opt_count;
+                            g_rules_sel = row;
+                            for (k = 0; k < g_rule_defs[row].opt_count; k++)
+                                if (tx >= RULE_SEG_X + k * seg_w &&
+                                    tx < RULE_SEG_X + (k + 1) * seg_w)
+                                    rule_set_value(row, k);
                         }
                     }
                 }
             }
         } else if (g_ui == UI_SETTINGS) {
             if (down & KEY_B) {
-                g_ui = UI_TITLE;
+                g_ui = UI_PLAYERS;
             } else {
                 if (down & KEY_DUP)
                     g_settings_sel = (g_settings_sel + 5) % 6;
@@ -1957,13 +2596,13 @@ int main(int argc, char *argv[])
                         }
                     }
                 } else if (down & KEY_A) {
-                    g_ui = UI_TITLE;
+                    g_ui = UI_PLAYERS;
                 }
                 if (touch_down) {
                     int i;
                     if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
                         ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
-                        g_ui = UI_TITLE;
+                        g_ui = UI_PLAYERS;
                     } else for (i = 0; i < 5; i++) {
                         int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
                         if (ty >= y && ty < y + SET_ROW_H &&
@@ -2001,7 +2640,7 @@ int main(int argc, char *argv[])
                 if (updaterIsBusy()) updaterRequestCancel();
                 else {
                     updaterReset();
-                    g_ui = UI_TITLE;
+                    g_ui = UI_PLAYERS;
                 }
             }
             if (touch_down) {
@@ -2010,12 +2649,12 @@ int main(int argc, char *argv[])
                         updaterStartApply();
                     else if (tx >= 170 && tx < 290 && ty >= 90 && ty < 134) {
                         updaterReset();
-                        g_ui = UI_TITLE;
+                        g_ui = UI_PLAYERS;
                     }
                 } else if (!updaterIsBusy() && updaterGetState() != UPDATER_DONE) {
                     if (tx >= 100 && tx < 220 && ty >= 90 && ty < 134) {
                         updaterReset();
-                        g_ui = UI_TITLE;
+                        g_ui = UI_PLAYERS;
                     }
                 } else if (updaterIsBusy()) {
                     if (tx >= 100 && tx < 220 && ty >= 90 && ty < 134)
@@ -2024,17 +2663,17 @@ int main(int argc, char *argv[])
             }
         } else if (g_ui == UI_GAME) {
             if (down & KEY_START) {
-                g_ui = UI_TITLE;
+                g_ui = UI_PLAYERS;
             } else {
                 update_game(down, touch_down, tx, ty);
             }
         } else if (g_ui == UI_RESULT) {
             if (down & KEY_A) rematch();
-            else if (down & KEY_B) g_ui = UI_TITLE;
+            else if (down & KEY_B) g_ui = UI_PLAYERS;
             else if (touch_down) {
                 if (tx >= 30 && tx < 150 && ty >= 90 && ty < 134) rematch();
                 else if (tx >= 170 && tx < 290 && ty >= 90 && ty < 134)
-                    g_ui = UI_TITLE;
+                    g_ui = UI_PLAYERS;
             }
         }
 
@@ -2043,7 +2682,12 @@ int main(int argc, char *argv[])
         C2D_TextBufClear(g_textbuf);
         C2D_TargetClear(g_top, COL_BG_TOP);
         C2D_SceneBegin(g_top);
-        if (g_ui == UI_TITLE) draw_title_top();
+        if (g_ui == UI_NOTICE)
+            draw_home_top("二人打ち・清一色・36枚の短期決戦");
+        else if (g_ui == UI_PLAYERS)
+            draw_home_top("二人打ち・清一色・36枚の短期決戦");
+        else if (g_ui == UI_MODES) draw_modes_top();
+        else if (g_ui == UI_RULES) draw_rules_top();
         else if (g_ui == UI_SETTINGS) draw_settings_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
@@ -2051,7 +2695,10 @@ int main(int argc, char *argv[])
 
         C2D_TargetClear(g_bottom, COL_BG_BOT);
         C2D_SceneBegin(g_bottom);
-        if (g_ui == UI_TITLE) draw_title_bottom();
+        if (g_ui == UI_NOTICE) draw_notice_bottom();
+        else if (g_ui == UI_PLAYERS) draw_players_bottom();
+        else if (g_ui == UI_MODES) draw_modes_bottom();
+        else if (g_ui == UI_RULES) draw_rules_bottom();
         else if (g_ui == UI_SETTINGS) draw_settings_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();

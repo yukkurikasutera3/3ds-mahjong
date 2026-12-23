@@ -83,9 +83,14 @@ int mjg_dora_indicator_is_red(const MjGame *g, int i)
     return 0;
 }
 
-/* 後乗りのカンドラをめくる (表示は最大5組: 初回+カン4回分) */
+/* 後乗りのカンドラをめくる (表示は最大5組: 初回+カン4回分)。
+ * ドラ表示なしのルールではカンドラもめくらない。 */
 static void reveal_pending_kan_dora(MjGame *g)
 {
+    if (g->dora_display <= 0) {
+        g->pending_kan_dora = 0;
+        return;
+    }
     while (g->pending_kan_dora > 0 &&
            g->dora_indicator_count < MJG_MAX_DORA_INDICATORS) {
         g->dora_indicator_count++;
@@ -155,7 +160,28 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     }
     ctx.rinshan = (is_tsumo && g->turn == player && g->drawn_rinshan);
     ctx.aotenjou = g->aotenjou;
-    return mj_evaluate(&h, &ctx, out) && out->yaku_mask != 0;
+    if (!mj_evaluate(&h, &ctx, out) || out->yaku_mask == 0) return 0;
+    /* 和了縛り。翻数縛りは役の翻数 (ドラ・裏ドラ・赤ドラを除く) で見る。
+     * 役満はどの縛りも満たす (役満縛りは役満のみ)。 */
+    switch (g->shibari) {
+    case MJG_SHIBARI_1HAN:
+    case MJG_SHIBARI_2HAN: {
+        int yaku_han;
+        if (out->is_yakuman) return 1;
+        yaku_han = out->han - out->dora_count - out->uradora_count
+                 - out->aka_count;
+        return yaku_han >= g->shibari;
+    }
+    case MJG_SHIBARI_MANGAN: {
+        long long mangan = ctx.is_dealer ? 12000 : 8000;
+        return mj_points_cmp(out->total_points,
+                             mj_points_from_ll(mangan)) >= 0;
+    }
+    case MJG_SHIBARI_YAKUMAN:
+        return out->is_yakuman;
+    default:
+        return 1;
+    }
 }
 
 /* 捨て牌フリテン: テンパイで、待ち牌が自分の河にある */
@@ -308,7 +334,10 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
             g->ura_indicators[i] = deck[2 * i + 1];
         }
     }
-    g->dora_indicator_count = 1;
+    /* 開始時のドラ表示枚数はルール設定 (なし/1枚/2枚) */
+    if (g->dora_display < 0) g->dora_display = 0;
+    if (g->dora_display > 2) g->dora_display = 2;
+    g->dora_indicator_count = g->dora_display;
     /* 赤5は山の中の5 (4枚) のうち aka_total 枚 (位置で同定する)。
        候補位置をシャッフルして先頭から設定枚数ぶんを赤にする。 */
     {
@@ -333,18 +362,41 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     begin_turn(g);
 }
 
-void mjg_setup_ex2(MjGame *g, MjSuit suit, int dealer, unsigned seed,
-                   int aotenjou, int aka_total)
+/* 対局全体の初期化 (点数・供託・ルール既定値)。局はまだ始めない */
+static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
 {
     memset(g, 0, sizeof(*g));
     g->suit = suit;
     g->aotenjou = !!aotenjou;
     g->aka_total = aka_total;   /* 範囲外は start_round で丸める */
+    g->naki_rule = MJG_NAKI_ARI;
+    g->dora_display = 1;
+    g->shibari = MJG_SHIBARI_NONE;
     g->scores[0] = g->scores[1] = mj_points_from_ll(
         aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE);
     g->kyoutaku = 0;
     g->call_enabled[0] = 1;
     g->call_enabled[1] = 1;
+}
+
+void mjg_setup_ex2(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                   int aotenjou, int aka_total)
+{
+    setup_common(g, suit, aotenjou, aka_total);
+    start_round(g, dealer, seed);
+}
+
+void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                     const MjgRules *rules)
+{
+    setup_common(g, suit, rules->aotenjou, rules->aka_total);
+    g->naki_rule = rules->naki < MJG_NAKI_ARI ? MJG_NAKI_ARI
+                 : rules->naki > MJG_NAKI_NASHI ? MJG_NAKI_NASHI
+                 : rules->naki;
+    g->dora_display = rules->dora_display;  /* 範囲外は start_round で丸める */
+    g->shibari = rules->shibari < MJG_SHIBARI_NONE ? MJG_SHIBARI_NONE
+               : rules->shibari > MJG_SHIBARI_YAKUMAN ? MJG_SHIBARI_YAKUMAN
+               : rules->shibari;
     start_round(g, dealer, seed);
 }
 
@@ -424,7 +476,10 @@ static void after_discard(MjGame *g, int discarder, int rank)
 
     g->chi_count = 0;
     if (ron_possible(g, opp, rank, NULL)) options |= MJG_CALL_RON;
-    if (!g->riichi[opp] && g->call_enabled[opp] &&
+    /* 鳴きルールが「あり」の時だけポン・チー・大明槓の選択肢を出す
+       (暗槓のみ/なしではロンだけ)。鳴きなしトグル (自分のみ) とは別軸 */
+    if (g->naki_rule == MJG_NAKI_ARI &&
+        !g->riichi[opp] && g->call_enabled[opp] &&
         g->meld_count[opp] < 4) {
         if (g->hands[opp][rank] >= 2) options |= MJG_CALL_PON;
         if (g->hands[opp][rank] >= 3) options |= MJG_CALL_KAN;
@@ -608,7 +663,8 @@ static void kan_rinshan(MjGame *g, int player, int reveal_now)
 {
     int tile;
     if (reveal_now) {
-        if (g->dora_indicator_count < MJG_MAX_DORA_INDICATORS)
+        if (g->dora_display > 0 &&
+            g->dora_indicator_count < MJG_MAX_DORA_INDICATORS)
             g->dora_indicator_count++;
     } else {
         g->pending_kan_dora++;
@@ -769,6 +825,7 @@ int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS])
     int me = g->turn, r, n = 0;
     if (g->phase != MJG_PHASE_DISCARD) return 0;
     if (g->drawn_tile < 0) return 0;
+    if (g->naki_rule == MJG_NAKI_NASHI) return 0;  /* カンも不可 */
     for (r = 0; r < MJ_RANKS; r++) {
         int added = 0, i;
         if (g->hands[me][r] == 4) {
@@ -792,6 +849,7 @@ int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS])
             continue;
         }
         if (g->riichi[me]) continue;
+        if (g->naki_rule != MJG_NAKI_ARI) continue;  /* 加槓は鳴きありのみ */
         for (i = 0; i < g->meld_count[me]; i++)
             if (g->melds[me][i].kind == MJ_MELD_PON &&
                 g->melds[me][i].rank == r && g->hands[me][r] >= 1)
@@ -818,6 +876,7 @@ int mjg_do_kan_closed(MjGame *g, int rank)
 int mjg_do_kan_added(MjGame *g, int rank)
 {
     int me = g->turn, opp, i;
+    if (g->naki_rule != MJG_NAKI_ARI) return 0;
     if (g->phase != MJG_PHASE_DISCARD || g->drawn_tile < 0) return 0;
     if (g->riichi[me]) return 0;
     if (g->hands[me][rank] < 1) return 0;

@@ -868,6 +868,96 @@ int main(void)
         }
     }
 
+    /* ---- ルール設定 (v1.14: 鳴き/ドラ表示/和了縛り) ---- */
+    {
+        MjgRules rules;
+        MjGame g;
+        memset(&rules, 0, sizeof(rules));
+        rules.naki = MJG_NAKI_ARI;
+        rules.dora_display = 2;
+        rules.aka_total = 1;
+        rules.aotenjou = 0;
+        rules.shibari = MJG_SHIBARI_1HAN;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 9100u, &rules);
+        CHECK(g.dora_indicator_count == 2);
+        CHECK(g.naki_rule == MJG_NAKI_ARI && g.shibari == MJG_SHIBARI_1HAN);
+        /* 次局でもルール保持 */
+        mjg_next_round(&g, 1, 9101u);
+        CHECK(g.dora_indicator_count == 2 && g.shibari == MJG_SHIBARI_1HAN);
+
+        /* ドラ表示なし: 開始時0枚、暗槓してもめくれない */
+        rules.dora_display = 0;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 9200u, &rules);
+        CHECK(g.dora_indicator_count == 0);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][3] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        CHECK(mjg_do_kan_closed(&g, 0));
+        CHECK(g.dora_indicator_count == 0);
+        CHECK(mjg_dora_count(&g, 0) == 0 && mjg_ura_count(&g, 0) == 0);
+
+        /* 鳴き暗槓のみ: ポン選択肢が出ない。暗槓はできる */
+        rules.dora_display = 1;
+        rules.naki = MJG_NAKI_ANKAN_ONLY;
+        mjg_setup_rules(&g, MJ_SUIT_PIN, 0, 9300u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.discard_count[0] = g.discard_count[1] = 0;
+        g.hands[0][4] = 2; g.hands[0][0] = 4; g.hands[0][1] = 4;
+        g.hands[0][2] = 4;
+        g.hands[1][4] = 2; g.hands[1][6] = 4; g.hands[1][7] = 4;
+        g.hands[1][8] = 3;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_discard(&g, 4));
+        CHECK(!(g.call_options & MJG_CALL_PON));
+        CHECK(!(g.call_options & MJG_CALL_CHI));
+        CHECK(!(g.call_options & MJG_CALL_KAN));
+        /* 鳴きなし: 暗槓もできない */
+        rules.naki = MJG_NAKI_NASHI;
+        mjg_setup_rules(&g, MJ_SUIT_PIN, 0, 9400u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        g.hands[0][0] = 4; g.hands[0][1] = 4; g.hands[0][2] = 4;
+        g.hands[0][3] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 3;
+        {
+            int opts[MJ_RANKS];
+            CHECK(mjg_kan_options(&g, opts) == 0);
+            CHECK(!mjg_do_kan_closed(&g, 0));
+        }
+        /* 暗槓のみでは暗槓できる */
+        g.naki_rule = MJG_NAKI_ANKAN_ONLY;
+        {
+            int opts[MJ_RANKS];
+            CHECK(mjg_kan_options(&g, opts) > 0);
+        }
+
+        /* 和了縛り: 清一色ツモは満貫縛りを通り、役満縛りで止まる。
+           九蓮宝燈は役満縛りも通る */
+        rules.naki = MJG_NAKI_ARI;
+        rules.shibari = MJG_SHIBARI_MANGAN;
+        mjg_setup_rules(&g, MJ_SUIT_MAN, 0, 9500u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 12345678912355 (清一色・平和系。刻子4組だと四暗刻になる) */
+        g.hands[0][0] = 2; g.hands[0][1] = 2; g.hands[0][2] = 2;
+        g.hands[0][3] = 1; g.hands[0][4] = 3; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 1;
+        g.dora_indicator_count = 0;   /* ドラで数え役満にならないよう固定 */
+        g.red_in_hand[0] = 0;
+        g.discard_count[0] = 1;       /* 天和にならないよう1打済みにする */
+        g.discards[0][0] = 8;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        CHECK(mjg_can_tsumo(&g, NULL));
+        g.shibari = MJG_SHIBARI_YAKUMAN;
+        CHECK(!mjg_can_tsumo(&g, NULL));
+        memset(g.hands[0], 0, sizeof(g.hands[0]));
+        g.hands[0][0] = 3; g.hands[0][1] = 1; g.hands[0][2] = 1;
+        g.hands[0][3] = 1; g.hands[0][4] = 2; g.hands[0][5] = 1;
+        g.hands[0][6] = 1; g.hands[0][7] = 1; g.hands[0][8] = 3;
+        CHECK(mjg_can_tsumo(&g, NULL));
+    }
+
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

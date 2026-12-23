@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>選択画面UI モック (320x240実寸)</title>
+<style>
+  body { background:#222; margin:0; padding:16px; font-family:"M PLUS Rounded 1c","Hiragino Maru Gothic ProN",sans-serif; }
+  h2 { color:#ddd; font-size:14px; margin:8px 0; }
+  .screen { position:relative; width:320px; height:240px; background:#143D2A; overflow:hidden; flex:none; }
+  .row { display:flex; gap:16px; align-items:flex-start; }
+  .zoom { transform:scale(2); transform-origin:top left; }
+  .zoomwrap { width:640px; height:480px; flex:none; }
+  .plate { position:absolute; box-sizing:border-box;
+    background:linear-gradient(180deg,#1C3442 0%,#10222E 50%,#08141C 100%);
+    border:1px solid #8A6D2F; box-shadow:2px 3px 0 rgba(0,0,0,.47),
+      inset 0 1px 0 rgba(255,240,200,.35);
+    outline:1px solid #6B5524; outline-offset:-4px; color:#fff; }
+  .plate.sel { border-color:#E8C85A; outline-color:#1E6B62;
+    box-shadow:2px 3px 0 rgba(0,0,0,.47), inset 3px 0 0 #3ED8C8,
+      inset 0 1px 0 rgba(255,240,200,.7); }
+  .plate.dim { filter:grayscale(.6) brightness(.62); }
+  .tile { position:absolute; }
+</style></head><body>
+<h2>初回だけの注意書き (実寸320x240 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="first"></div>
+<div class="zoomwrap"><div class="screen zoom" id="first2"></div></div></div>
+<h2>人数選択 (実寸320x240 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="players"></div>
+<div class="zoomwrap"><div class="screen zoom" id="players2"></div></div></div>
+<h2>2人モード選択 1ページ目 ◀▶タップでページ送り (実寸 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="modes"></div>
+<div class="zoomwrap"><div class="screen zoom" id="modes2"></div></div></div>
+<h2>2人モード選択 2ページ目 (実寸 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="modesB"></div>
+<div class="zoomwrap"><div class="screen zoom" id="modesB2"></div></div></div>
+<h2>設定画面・歯車から (実寸 / 拡大2倍)</h2>
+<div class="row"><div class="screen" id="settings"></div>
+<div class="zoomwrap"><div class="screen zoom" id="settings2"></div></div></div>
+<script>
+function gearSVG(cx,cy,r){
+  let teeth="";
+  for(let i=0;i<8;i++){
+    const a=i*Math.PI/4, ux=Math.cos(a), uy=Math.sin(a), vx=-uy, vy=ux;
+    const r0=r*0.58, r1=r*1.02, hw=r*0.21;
+    const pt=(rr,hh)=>`${cx+ux*rr+vx*hh},${cy+uy*rr+vy*hh}`;
+    teeth+=`<polygon points="${pt(r0,-hw)} ${pt(r0,hw)} ${pt(r1,hw)} ${pt(r1,-hw)}" fill="#E8C85A"/>`;
+  }
+  return `<svg style="position:absolute;left:0;top:0" width="320" height="240">${teeth}
+    <circle cx="${cx}" cy="${cy}" r="${r*0.72}" fill="#E8C85A"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.58}" fill="#C8A444"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.33}" fill="#10222E"/>
+    <circle cx="${cx}" cy="${cy}" r="${r*0.13}" fill="#3ED8C8"/></svg>`;
+}
+function header(title, hint){
+  return `<div style="position:absolute;left:24px;top:14px;color:#FFD540;font-size:15px;font-weight:700">${title}</div>
+  <div style="position:absolute;right:24px;top:16px;color:#fff;font-size:11px">${hint}</div>`;
+}
+function playersHTML(){
+  const rows=[
+    ["1人","何切るなどの一人用",1],
+    ["2人","清一色36枚・17歩",2],
+    ["3人","通常ルール",3],
+    ["4人","通常ルール",4]];
+  let h=header("遊ぶ人数は？","A で決定");
+  rows.forEach((r,i)=>{
+    const y=38+i*48, sel=i===1;
+    h+=`<div class="plate${sel?" sel":""}" style="left:24px;top:${y}px;width:240px;height:40px">
+      <div style="position:absolute;left:16px;top:5px;font-size:21px;font-weight:700;color:${sel?"#FFD540":"#fff"}">${r[0]}</div>
+      <div style="position:absolute;left:70px;top:14px;width:132px;font-size:11px;white-space:nowrap;color:#B8C8C0">${r[1]}</div>
+    </div>`;
+    // 人数ぶんの牌アイコン
+    for(let k=0;k<r[2];k++){
+      h+=`<img class="tile" src="../app-3ds/gfx/s5.png" style="left:${208+k*13}px;top:${y+11}px;width:11px;height:15px">`;
+    }
+  });
+  h+=`<div class="plate" style="left:272px;top:38px;width:40px;height:40px"></div>
+  ${gearSVG(292,58,13)}
+  <div style="position:absolute;left:272px;top:82px;width:40px;text-align:center;color:#fff;font-size:13px">設定</div>
+  <div style="position:absolute;left:272px;top:104px;width:40px;text-align:center;color:#FFD540;font-size:10px">高打点</div>`;
+  return h;
+}
+const MODE_PAGES=[
+  [["清一色 36枚","1色だけ・短期決戦",0,1],
+   ["17歩","2人打ち・17歩麻雀",0,0],
+   ["準備中","",1,0]],
+  [["準備中","",1,0],
+   ["準備中","",1,0],
+   ["準備中","",1,0]],
+  [["準備中","",1,0],
+   ["準備中","",1,0],
+   ["準備中","",1,0]]];
+function modesHTML(page,targetId){
+  const rows=MODE_PAGES[page], total=MODE_PAGES.length;
+  let h=header("2人モード","B で戻る");
+  rows.forEach((r,i)=>{
+    const y=40+i*50, sel=r[3]===1;
+    h+=`<div class="plate${sel?" sel":""}${r[2]?" dim":""}" style="left:24px;top:${y}px;width:272px;height:42px">
+      <div style="position:absolute;left:16px;top:3px;font-size:18px;font-weight:700;color:${sel?"#FFD540":"#fff"}">${r[0]}</div>
+      <div style="position:absolute;left:16px;top:25px;font-size:11px;color:#B8C8C0">${r[1]}</div>
+      ${sel?'<div style="position:absolute;left:240px;top:10px;color:#3ED8C8;font-size:16px">＞</div>':""}
+    </div>`;
+  });
+  if(page===0){
+    [1,2,3,5,9].forEach((r,i)=>{
+      h+=`<img class="tile" src="../app-3ds/gfx/s${r}.png" style="left:${150+i*24}px;top:47px;width:21px;height:28px">`;
+    });
+  }
+  // ◀▶ ページ送り (モードが増えても収まるようタブ移動)
+  const prev=(page+total-1)%total, next=(page+1)%total;
+  const arrow=(x,label,p)=>`<div class="plate" onclick="document.getElementById('${targetId}').innerHTML=modesHTML(${p},'${targetId}')"
+    style="left:${x}px;top:196px;width:52px;height:32px;cursor:pointer">
+    <div style="text-align:center;font-size:17px;line-height:32px;color:#FFD540">${label}</div></div>`;
+  h+=arrow(24,"◀",prev)+arrow(244,"▶",next);
+  let dots="";
+  for(let i=0;i<total;i++)
+    dots+=`<span style="color:${i===page?"#3ED8C8":"#5A6E66"};font-size:13px;margin:0 3px">●</span>`;
+  h+=`<div style="position:absolute;left:84px;top:198px;width:152px;text-align:center">
+    <div>${dots}</div>
+    <div style="color:#B8C8C0;font-size:10px;margin-top:1px">${page+1} / ${total}</div></div>`;
+  return h;
+}
+function segHTML(x,y,label,sel){
+  return `<div style="position:absolute;left:${x}px;top:${y}px;width:64px;height:24px;text-align:center;font-size:14px;line-height:24px;${sel?"background:#1E6B62;border-top:1px solid #3ED8C8;border-bottom:1px solid #3ED8C8;color:#FFD540;font-weight:700":"color:#fff"}">${label}</div>`;
+}
+function settingsHTML(){
+  const rows=[
+    ["アシスト","おすすめ切りの基準","標準","高打点",1],
+    ["鳴きなし","鳴きボタンを出さない","OFF","ON",0],
+    ["自動和了","和了できたら自動で和了","OFF","ON",0]];
+  let h=header("設定","B で戻る");
+  rows.forEach((r,i)=>{
+    const y=44+i*52;
+    h+=`<div class="plate${i===0?" sel":""}" style="left:24px;top:${y}px;width:272px;height:44px">
+      <div style="position:absolute;left:14px;top:4px;font-size:15px;font-weight:700">${r[0]}</div>
+      <div style="position:absolute;left:14px;top:25px;font-size:10px;color:#B8C8C0">${r[1]}</div>
+      ${segHTML(132,10,r[2],r[4]===0)}${segHTML(200,10,r[3],r[4]===1)}
+    </div>`;
+  });
+  h+=`<div class="plate" style="left:24px;top:204px;width:272px;height:28px">
+    <div style="text-align:center;font-size:15px;line-height:28px">戻る</div>
+  </div>`;
+  return h;
+}
+function firstHTML(){
+  let h=header("はじめに","");
+  h+=`<div class="plate" style="left:24px;top:44px;width:272px;height:116px">
+    <div style="position:absolute;left:18px;top:16px;width:236px;font-size:15px;line-height:1.65;color:#fff">
+      相手はCPUのみです。<br>
+      通信対戦はありません（コストの都合）。<br>
+      <span style="color:#B8C8C0;font-size:12px">（この画面は初回だけ出ます）</span>
+    </div>
+  </div>
+  <div class="plate sel" style="left:86px;top:168px;width:148px;height:40px;cursor:pointer">
+    <div style="text-align:center;font-size:17px;font-weight:700;line-height:40px;color:#FFD540">OK</div>
+  </div>`;
+  return h;
+}
+for(const [id,fn] of [["first",firstHTML],["first2",firstHTML],
+  ["players",playersHTML],["players2",playersHTML],
+  ["settings",settingsHTML],["settings2",settingsHTML]]){
+  document.getElementById(id).innerHTML=fn();
+}
+for(const [id,page] of [["modes",0],["modes2",0],["modesB",1],["modesB2",1]]){
+  document.getElementById(id).innerHTML=modesHTML(page,id);
+}
+</script></body></html>

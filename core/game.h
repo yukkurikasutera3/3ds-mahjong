@@ -37,6 +37,33 @@ extern "C" {
 #define MJG_MAX_AKA 4              /* 赤ドラ最大枚数 (5は4枚まで) */
 #define MJG_DEFAULT_AKA 1          /* 赤ドラ既定枚数 */
 
+/* 対局ルール (ルール設定画面で切り替え、全員対象)。
+ * 鳴き: あり / 暗槓のみ (ポン・チー・大明槓・加槓不可) / なし (カンも不可)。
+ * ドラ表示: 対局開始時にめくる表示牌の枚数。なし (0) はカンドラ・裏ドラも
+ *   なし。1枚/2枚はカンのたびに1組ずつ増えて最大5組まで。
+ * 和了縛り: なし / 1翻 / 2翻 (役の翻数、ドラを除く) / 満貫 (点数が満貫以上) /
+ *   役満 (役満のみ)。役なし和了は縛りに関係なく不可。 */
+enum {
+    MJG_NAKI_ARI = 0,
+    MJG_NAKI_ANKAN_ONLY = 1,
+    MJG_NAKI_NASHI = 2
+};
+enum {
+    MJG_SHIBARI_NONE = 0,
+    MJG_SHIBARI_1HAN = 1,
+    MJG_SHIBARI_2HAN = 2,
+    MJG_SHIBARI_MANGAN = 3,
+    MJG_SHIBARI_YAKUMAN = 4
+};
+
+typedef struct {
+    int naki;           /* MJG_NAKI_* */
+    int dora_display;   /* 0=なし 1=1枚 2=2枚 */
+    int aka_total;      /* 赤ドラ枚数 0〜4 */
+    int aotenjou;       /* 青天井なら 1 */
+    int shibari;        /* MJG_SHIBARI_* */
+} MjgRules;
+
 typedef enum {
     MJG_PHASE_DISCARD = 0,  /* turn の人が捨て牌待ち (ツモ/リーチ/暗槓可) */
     MJG_PHASE_RON_CHECK,    /* 捨て牌が出て、call_candidate がロン/鳴き判断中 */
@@ -106,6 +133,9 @@ typedef struct {
     int chi_count;
     int call_enabled[MJG_PLAYERS];  /* 0 ならポン/チー/カン不可 (鳴きなし) */
     int aotenjou;                   /* 青天井ルールなら 1 (設定画面トグル) */
+    int naki_rule;                  /* MJG_NAKI_* (対局ルール、全員対象) */
+    int dora_display;               /* 開始時のドラ表示枚数 0/1/2 (0=ドラなし) */
+    int shibari;                    /* MJG_SHIBARI_* (和了縛り) */
     int furiten_same_turn[MJG_PLAYERS];
     int furiten_riichi[MJG_PLAYERS];
     int forbidden_discard;      /* 鳴き直後の食い替え禁止牌。無ければ -1 */
@@ -152,6 +182,11 @@ void mjg_setup_ex(MjGame *g, MjSuit suit, int dealer, unsigned seed,
 /* 青天井+赤ドラ枚数 (0〜4、範囲外は丸める) 付き初期化 */
 void mjg_setup_ex2(MjGame *g, MjSuit suit, int dealer, unsigned seed,
                    int aotenjou, int aka_total);
+/* ルール設定一式付き初期化。範囲外の値は丸める。
+ * 次局 (mjg_next_round) でもルールは保持される (aka_total/aotenjou と同じく
+ * 呼び出し側で書き換えてから次局を始めることもできる)。 */
+void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
+                     const MjgRules *rules);
 void mjg_next_round(MjGame *g, int dealer, unsigned seed);
 
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
