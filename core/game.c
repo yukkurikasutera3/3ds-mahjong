@@ -765,6 +765,7 @@ static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
     g->tobi_nashi = 0;
     g->dora_growth = 0;
     g->shugi = 0;
+    g->cpu_level = MJG_CPU_NORMAL;
     g->copies = MJ_MAX_COPIES;
     g->round_index = 0;
     g->shugi_chips[0] = g->shugi_chips[1] = 0;
@@ -791,7 +792,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     static const MjgRules defaults = {
         MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE,
         MJG_LENGTH_TONPU, 0, 0, 0, 0, MJ_MAX_COPIES,
-        0, NULL, 0
+        MJG_CPU_NORMAL, 0, NULL, 0
     };
     if (!g) return;
     if (!rules) rules = &defaults;
@@ -811,6 +812,9 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->dora_growth = !!rules->dora_growth;
     g->shugi = !!rules->shugi;
     g->honors = !!rules->honors;
+    g->cpu_level = rules->cpu_level < 0 ? MJG_CPU_NORMAL
+                 : rules->cpu_level > MJG_CPU_ONI ? MJG_CPU_ONI
+                 : rules->cpu_level;
     g->copies = clamp_copies(g->honors, rules->copies);
     g->round_index = 0;
     g->shugi_chips[0] = g->shugi_chips[1] = 0;
@@ -1619,6 +1623,75 @@ static int cpu_tile_danger(const MjGame *g, int me, int rank)
     return 4;
 }
 
+
+/* CPU強さ用の受け入れ残枚数 (切った後の手でシャンテンが下がる牌) */
+static int cpu_ukeire_tiles(const MjGame *g, int me,
+                            const int counts_after[MJ_RANKS], int sh_after)
+{
+    int visible[MJ_RANKS];
+    int p, i, m, r, total = 0;
+    for (i = 0; i < MJ_RANKS; i++) visible[i] = g->hands[me][i];
+    for (p = 0; p < MJG_PLAYERS; p++) {
+        int nd = clamp_count(g->discard_count[p], MJG_MAX_DISCARDS);
+        for (i = 0; i < nd; i++)
+            if (valid_rank(g->discards[p][i])) visible[g->discards[p][i]]++;
+        for (m = 0; m < clamp_count(g->meld_count[p], 4); m++) {
+            const MjMeld *meld = &g->melds[p][m];
+            if (meld->kind == MJ_MELD_CHI) {
+                for (i = 0; i < 3; i++)
+                    if (valid_rank(meld->rank + i))
+                        visible[meld->rank + i]++;
+            } else if (valid_rank(meld->rank)) {
+                visible[meld->rank] += meld->kind == MJ_MELD_PON ? 3 : 4;
+            }
+        }
+    }
+    for (i = 0; i < clamp_count(g->dora_indicator_count,
+                                 MJG_MAX_DORA_INDICATORS); i++)
+        if (valid_rank(g->dora_indicators[i]))
+            visible[g->dora_indicators[i]]++;
+    for (r = 0; r < MJ_RANKS; r++) {
+        int counts[MJ_RANKS], rem;
+        if (counts_after[r] >= mjg_max_copies(g)) continue;
+        memcpy(counts, counts_after, sizeof(counts));
+        counts[r]++;
+        if (mj_shanten(counts, g->meld_count[me]) >= sh_after) continue;
+        rem = mjg_max_copies(g) - visible[r];
+        if (rem > 0) total += rem;
+    }
+    return total;
+}
+
+static int cpu_is_dora_rank(const MjGame *g, int rank)
+{
+    int i;
+    for (i = 0; i < clamp_count(g->dora_indicator_count,
+                                 MJG_MAX_DORA_INDICATORS); i++)
+        if (mjg_dora_rank(g->dora_indicators[i]) == rank) return 1;
+    return 0;
+}
+
+/* CPUがリーチすべきか。入門は待ちが1種だけならダマにしがち、
+ * 普通以上は常にリーチする。 */
+int mjg_cpu_should_riichi(const MjGame *g)
+{
+    int ok[MJ_RANKS], r;
+    if (!g || !mjg_can_riichi(g)) return 0;
+    if (g->cpu_level != MJG_CPU_BEGINNER) return 1;
+    mjg_riichi_discards(g, ok);
+    for (r = 0; r < MJ_RANKS; r++) {
+        int counts[MJ_RANKS], waits[MJ_RANKS], kinds = 0, i;
+        if (!ok[r]) continue;
+        memcpy(counts, g->hands[g->turn], sizeof(counts));
+        counts[r]--;
+        mj_waits_ex(counts, g->meld_count[g->turn],
+                    mjg_max_copies(g), waits);
+        for (i = 0; i < MJ_RANKS; i++) if (waits[i]) kinds++;
+        if (kinds >= 2) return 1;
+    }
+    return 0;
+}
+
 int mjg_cpu_discard_decision(const MjGame *g)
 {
     int me, opp, best_rank = -1, best_sh = 99, best_uk = -1;
@@ -1637,6 +1710,60 @@ int mjg_cpu_discard_decision(const MjGame *g)
                 break;
             }
     }
+    /* 入門: シャンテンだけ見て孤立牌から切る。受け入れも降りも見ない */
+    if (g->cpu_level == MJG_CPU_BEGINNER) {
+        int chosen = best_rank, chosen_iso = -1;
+        for (r = 0; r < MJ_RANKS; r++) {
+            int counts[MJ_RANKS], iso;
+            if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            memcpy(counts, g->hands[me], sizeof(counts));
+            counts[r]--;
+            if (mj_shanten(counts, g->meld_count[me]) != best_sh)
+                continue;
+            iso = 0;
+            if (r < MJ_SUIT_RANKS) {
+                if (r > 0 && counts[r - 1] > 0) iso++;
+                if (r < MJ_SUIT_RANKS - 1 && counts[r + 1] > 0) iso++;
+                if (r > 1 && counts[r - 2] > 0) iso++;
+                if (r < MJ_SUIT_RANKS - 2 && counts[r + 2] > 0) iso++;
+            }
+            if (counts[r] > 0) iso += 2;
+            if (chosen_iso < 0 || iso < chosen_iso) {
+                chosen = r;
+                chosen_iso = iso;
+            }
+        }
+        return chosen;
+    }
+    /* 上級・鬼: 最小シャンテンの中で受け入れ最大、ドラ・赤5は
+       切ると減点。鬼は相手の副露・捨て牌が多い時 (聴牌気配) に
+       危険牌へも減点する (待ち読み・危険度推定)。 */
+    if (g->cpu_level >= MJG_CPU_ADVANCED && !g->riichi[me]) {
+        int chosen = best_rank, chosen_score = -1000000;
+        int opp_threat = g->riichi[opp] || g->meld_count[opp] >= 2 ||
+                         g->discard_count[opp] >= 8;
+        for (r = 0; r < MJ_RANKS; r++) {
+            int counts[MJ_RANKS], score;
+            if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            memcpy(counts, g->hands[me], sizeof(counts));
+            counts[r]--;
+            if (mj_shanten(counts, g->meld_count[me]) != best_sh)
+                continue;
+            score = cpu_ukeire_tiles(g, me, counts, best_sh) * 10;
+            if (cpu_is_dora_rank(g, r)) score -= 35;
+            if (r == 4 && g->red_in_hand[me] > 0) score -= 30;
+            if (g->cpu_level == MJG_CPU_ONI && opp_threat &&
+                !g->riichi[opp])
+                score -= cpu_tile_danger(g, me, r) * 12;
+            if (score > chosen_score) {
+                chosen = r;
+                chosen_score = score;
+            }
+        }
+        best_rank = chosen;
+    }
     /* 相手がリーチしていない、または自分もリーチ中なら通常どおり攻める */
     if (!g->riichi[opp] || g->riichi[me]) return best_rank;
     /* 降り判断: オープンリーチ (役満払い) は強く降りる。
@@ -1644,7 +1771,13 @@ int mjg_cpu_discard_decision(const MjGame *g)
        1シャンテンはドラ/赤があれば押す寄り、無ければ降りる。 */
     if (g->open_riichi[opp]) fold = 1;
     else if (best_sh >= 2) fold = 1;
-    else if (best_sh == 0) fold = 0;
+    else if (best_sh == 0)
+        /* 鬼は待ちが狭くドラも無いテンパイでは安全牌優先に回る */
+        fold = g->cpu_level == MJG_CPU_ONI &&
+               mjg_dora_count(g, me) == 0 && mjg_aka_count(g, me) == 0 &&
+               best_uk <= 2;
+    else if (g->cpu_level == MJG_CPU_ONI)
+        fold = !(mjg_dora_count(g, me) >= 2 || mjg_aka_count(g, me) > 0);
     else fold = !(mjg_dora_count(g, me) > 0 || mjg_aka_count(g, me) > 0);
     if (!fold) {
         /* 押す場合も、同じシャンテンで安全な牌があればそちらを選ぶ */
@@ -1722,8 +1855,8 @@ MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
     cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);
     /* 相手リーチ中は、テンパイでない限り鳴いて手を開かない。
        オープンリーチ相手はテンパイでも鳴かない (役満払い回避)。 */
-    if (g->riichi[1 - me] && !g->riichi[me] &&
-        (g->open_riichi[1 - me] || cur_sh > 0))
+    if (g->cpu_level != MJG_CPU_BEGINNER && g->riichi[1 - me] &&
+        !g->riichi[me] && (g->open_riichi[1 - me] || cur_sh > 0))
         return MJG_ACT_PASS;
     best_sh = cur_sh;
     if (g->call_options & MJG_CALL_KAN) {
@@ -1753,7 +1886,8 @@ MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
         }
     }
     /* テンパイ維持の鳴きもする (門前テンパイを崩さない場合) */
-    if (best_act == MJG_ACT_PASS && cur_sh == 0) {
+    if (best_act == MJG_ACT_PASS && cur_sh == 0 &&
+        g->cpu_level != MJG_CPU_BEGINNER) {
         if (g->call_options & MJG_CALL_PON) {
             if (shanten_after_call(g, me, g->last_discard, g->last_discard) == 0)
                 best_act = MJG_ACT_PON;
@@ -1782,11 +1916,14 @@ int mjg_cpu_kan_decision(const MjGame *g)
     if (!g || !valid_player(g->turn)) return -1;
     me = g->turn;
     /* 相手リーチ中はテンパイでない限りカンしない (ドラを増やさない) */
-    if (g->riichi[1 - me] && !g->riichi[me] &&
-        mj_shanten(g->hands[me], g->meld_count[me]) > 0)
+    if (g->cpu_level != MJG_CPU_BEGINNER && g->riichi[1 - me] &&
+        !g->riichi[me] &&
+        (g->cpu_level == MJG_CPU_ONI ||
+         mj_shanten(g->hands[me], g->meld_count[me]) > 0))
         return -1;
     n = mjg_kan_options(g, opts);
     if (n == 0) return -1;
+    if (g->cpu_level == MJG_CPU_BEGINNER) return opts[0];
     cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);
     for (i = 0; i < n; i++) {
         int counts[MJ_RANKS];

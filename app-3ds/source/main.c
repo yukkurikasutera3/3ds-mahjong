@@ -39,11 +39,13 @@
 #include <3ds.h>
 #include <citro2d.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #include "mahjong.h"
 #include "assist.h"
@@ -54,6 +56,7 @@
 #include "machiate.h"
 #include "solo.h"
 #include "ho17.h"
+#include "replay.h"
 #include "updater.h"
 #include "bgm.h"
 #include "se.h"
@@ -799,6 +802,8 @@ typedef enum {
     UI_HO17,    /* 17歩 (2人モード) */
     UI_SOLO,    /* 点数申告・危険牌あて・役あて (1人モード) */
     UI_HIDDEN,  /* 隠しメニュー */
+    UI_REPLAY_LIST, /* リプレイ一覧 (2人モード) */
+    UI_REPLAY_VIEW, /* 牌譜検討 (1手送り) */
     UI_MATCH_END /* 終局 (順位・最終点・通算成績) */
 } UiState;
 
@@ -822,6 +827,29 @@ static int g_rule_shugi = 0;            /* 祝儀 */
 static int g_honors_mode = 0;           /* 1色の試練で使用色=字牌 */
 static int g_copies_suit = 4;    /* 数牌の各種最大枚数 3..16 (既定4) */
 static int g_copies_honors = 8;  /* 字牌の各種最大枚数 4..16 (既定8) */
+static int g_cpu_level = MJG_CPU_NORMAL; /* CPUの強さ (MJG_CPU_*) */
+static int g_replay_autosave = 1; /* リプレイ自動保存 */
+static int g_assist_reason = 1;   /* アシスト理由 0=なし 1=簡易 2=詳しく */
+/* ルール設定の表示順 (入門/普通/上級/鬼) と MJG_CPU_* の対応 */
+static const int g_cpu_level_by_sel[4] = {
+    MJG_CPU_BEGINNER, MJG_CPU_NORMAL, MJG_CPU_ADVANCED, MJG_CPU_ONI
+};
+static int cpu_level_sel(void)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (g_cpu_level_by_sel[i] == g_cpu_level) return i;
+    return 1;
+}
+static const char *cpu_level_name(int level)
+{
+    switch (level) {
+    case MJG_CPU_BEGINNER: return "入門";
+    case MJG_CPU_ADVANCED: return "上級";
+    case MJG_CPU_ONI: return "鬼";
+    default: return "普通";
+    }
+}
 static MjLocalMask g_local_yaku_mask = 0; /* 使用するローカル役56種 (役ごとにON/OFF) */
 static int g_local_sel = 0;             /* ローカル役一覧の選択 (0..55=既存、
                                          * 56..=自作、末尾=「作る」行) */
@@ -1031,6 +1059,9 @@ static void settings_save(void)
     fprintf(f, "honors_mode=%d\n", g_honors_mode);
     fprintf(f, "copies_suit=%d\n", g_copies_suit);
     fprintf(f, "copies_honors=%d\n", g_copies_honors);
+    fprintf(f, "cpu_level=%d\n", g_cpu_level);
+    fprintf(f, "replay_autosave=%d\n", g_replay_autosave);
+    fprintf(f, "assist_reason=%d\n", g_assist_reason);
     fprintf(f, "local_yaku_mask=%llu\n",
             (unsigned long long)g_local_yaku_mask);
     fprintf(f, "nanikiru_diff=%d\n", g_nani_diff_sel);
@@ -1203,6 +1234,13 @@ static void settings_load(void)
             g_copies_suit = v < 3 ? 3 : (v > 16 ? 16 : v);
         else if (settings_parse_int(line, "copies_honors", &v))
             g_copies_honors = v < 4 ? 4 : (v > 16 ? 16 : v);
+        else if (settings_parse_int(line, "cpu_level", &v))
+            g_cpu_level = (v >= 0 && v <= MJG_CPU_ONI) ? v
+                                                       : MJG_CPU_NORMAL;
+        else if (settings_parse_int(line, "replay_autosave", &v))
+            g_replay_autosave = !!v;
+        else if (settings_parse_int(line, "assist_reason", &v))
+            g_assist_reason = v < 0 ? 0 : (v > 2 ? 2 : v);
         else if (settings_parse_int(line, "nanikiru_diff", &v))
             g_nani_diff_sel = (v >= 0 && v <= 2) ? v : MJ_NANIKIRU_NORMAL;
         else if (settings_parse_int(line, "nanikiru_best_score0", &v))
@@ -1361,8 +1399,162 @@ static unsigned next_seed(void)
     return (unsigned)time(NULL) ^ g_seed_counter;
 }
 
+
+/* ---------- リプレイ記録 (2人モード) ---------- */
+/* 1手ごとの盤面スナップショットを記録し、終局時に SD へ保存する。
+ * 保存先は sdmc:/3ds/mahjong-3ds/replays/、上限は
+ * MJ_REPLAY_MAX_FILES (1024) 件で、超えたら古いものから消す。
+ * 1件は数KB〜数十KBなので 128GB の SD でも余裕がある。 */
+#define REPLAY_DIR "sdmc:/3ds/mahjong-3ds/replays"
+static MjReplay g_replay;        /* 記録中 */
+static MjReplay g_replay_view;   /* 牌譜検討で開いているもの */
+static int g_replay_active = 0;
+static int g_replay_saved = 0;
+static int g_replay_ron_dealt = 0;
+static char g_replay_save_msg[80] = "";
+
+static int replay_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/* 上限を超える分だけ古いリプレイを消す (これから1件書く前提) */
+static void replay_prune(void)
+{
+    static char names[MJ_REPLAY_MAX_FILES + 64][64];
+    DIR *d;
+    struct dirent *e;
+    int n = 0, i;
+    d = opendir(REPLAY_DIR);
+    if (!d) return;
+    while ((e = readdir(d)) != NULL) {
+        if (strncmp(e->d_name, "replay-", 7) != 0) continue;
+        if (n < (int)(sizeof(names) / sizeof(names[0]))) {
+            strncpy(names[n], e->d_name, sizeof(names[0]) - 1);
+            names[n][sizeof(names[0]) - 1] = '\0';
+            n++;
+        }
+    }
+    closedir(d);
+    if (n < MJ_REPLAY_MAX_FILES) return;
+    qsort(names, n, sizeof(names[0]), replay_name_cmp);
+    for (i = 0; i <= n - MJ_REPLAY_MAX_FILES; i++) {
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", REPLAY_DIR, names[i]);
+        remove(path);
+    }
+}
+
+/* 記録中のリプレイを保存する。force=手動保存 (自動保存OFFでも書く) */
+static int replay_save_current(int force)
+{
+    char path[160];
+    int seq;
+    if (!g_replay_active || g_replay_saved) return g_replay_saved;
+    if (!force && !g_replay_autosave) return 0;
+    if (g_replay.step_count <= 1) return 0;
+    mj_replay_finish(&g_replay, &g_game, g_match_rounds,
+                     g_match_wins[0], g_match_wins[1],
+                     g_replay_ron_dealt);
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(SETTINGS_DIR, 0777);
+    mkdir(REPLAY_DIR, 0777);
+    replay_prune();
+    for (seq = 0; seq < 10000; seq++) {
+        FILE *probe;
+        snprintf(path, sizeof(path), "%s/replay-%010lld-%04d.txt",
+                 REPLAY_DIR, g_replay.timestamp, seq);
+        probe = fopen(path, "r");
+        if (!probe) break;
+        fclose(probe);
+    }
+    if (mj_replay_save(&g_replay, path)) {
+        g_replay_saved = 1;
+        snprintf(g_replay_save_msg, sizeof(g_replay_save_msg),
+                 "リプレイを保存しました (%d手)", g_replay.step_count);
+        return 1;
+    }
+    snprintf(g_replay_save_msg, sizeof(g_replay_save_msg),
+             "リプレイの保存に失敗しました");
+    return 0;
+}
+
+static void replay_begin_match(void)
+{
+    mj_replay_begin(&g_replay, &g_game, (long long)time(NULL));
+    g_replay_active = 1;
+    g_replay_saved = 0;
+    g_replay_ron_dealt = 0;
+    g_replay_save_msg[0] = '\0';
+    mj_replay_snapshot(&g_replay, &g_game, "対局開始");
+}
+
+/* 盤面が変わっていたら1手として記録する (毎フレーム呼ぶ)。
+ * 自分の捨て牌は推奨切りと比べて一致率の材料にする。 */
+static void replay_record(void)
+{
+    const MjReplayStep *prev;
+    int player_discard = 0, recommended = -1;
+    if (!g_replay_active || g_replay.step_count == 0) return;
+    prev = &g_replay.steps[g_replay.step_count - 1];
+    if (g_game.discard_count[0] > prev->discard_count[0] &&
+        g_game.round_index == prev->round_index &&
+        prev->phase == MJG_PHASE_DISCARD && prev->turn == 0) {
+        int counts[MJ_RANKS], visible[MJ_RANKS];
+        int dora_ranks[MJG_MAX_DORA_INDICATORS], dora_n = 0;
+        MjMeld melds[4];
+        int i, pl, total = 0;
+        player_discard = 1;
+        for (i = 0; i < MJ_RANKS; i++) {
+            counts[i] = prev->hands[0][i];
+            visible[i] = prev->hands[0][i];
+            total += counts[i];
+        }
+        for (pl = 0; pl < 2; pl++)
+            for (i = 0; i < prev->discard_count[pl]; i++)
+                if (prev->discards[pl][i] >= 0 &&
+                    prev->discards[pl][i] < MJ_RANKS)
+                    visible[prev->discards[pl][i]]++;
+        for (i = 0; i < prev->dora_indicator_count; i++) {
+            int ind = prev->dora_indicators[i];
+            if (ind < 0 || ind >= MJ_RANKS) continue;
+            visible[ind]++;
+            dora_ranks[dora_n++] = mjg_dora_rank(ind);
+        }
+        memset(melds, 0, sizeof(melds));
+        for (i = 0; i < prev->meld_count[0] && i < 4; i++) {
+            melds[i].kind = (MjMeldKind)prev->meld_kind[0][i];
+            melds[i].rank = prev->meld_rank[0][i];
+        }
+        if (total == 14 - 3 * prev->meld_count[0])
+            mj_assist_best_discard_ex(counts, melds,
+                                      prev->meld_count[0],
+                                      g_game.suit, dora_ranks, dora_n,
+                                      0, 0, -1, NULL, g_assist_mode,
+                                      visible, mjg_max_copies(&g_game),
+                                      &recommended, NULL);
+    }
+    {
+        int prev_phase = prev->phase;
+        if (!mj_replay_snapshot(&g_replay, &g_game, g_msg)) return;
+        if (player_discard && recommended >= 0) {
+            MjReplayStep *st =
+                &g_replay.steps[g_replay.step_count - 1];
+            st->eval_actual = (signed char)g_game.last_discard;
+            st->eval_recommended = (signed char)recommended;
+            st->eval_match = recommended == g_game.last_discard;
+        }
+        if (g_game.phase == MJG_PHASE_OVER &&
+            prev_phase != MJG_PHASE_OVER && g_game.winner == 1 &&
+            !g_game.win_by_tsumo && g_game.last_discarder == 0)
+            g_replay_ron_dealt++;
+    }
+}
+
 static void start_game(void)
 {
+    /* 前の対局が未保存なら、新しい盤面で上書きする前に保存する */
+    replay_save_current(0);
     /* ルール設定の値をそのまま対局へ渡す (青天井ONなら初期点100万点) */
     MjgRules rules;
     rules.naki = g_rule_naki;
@@ -1376,6 +1568,7 @@ static void start_game(void)
     rules.shugi = g_rule_shugi;
     rules.honors = g_honors_mode;
     rules.copies = g_honors_mode ? g_copies_honors : g_copies_suit;
+    rules.cpu_level = g_cpu_level;
     rules.local_yaku_mask = g_local_yaku_mask;
     rules.custom = g_custom_yaku;
     rules.custom_count = g_custom_count;
@@ -1387,6 +1580,7 @@ static void start_game(void)
     mjg_setup_rules(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
                     &rules);
     g_game.call_enabled[0] = !g_naki_nashi;
+    replay_begin_match();
     g_last_players = 2;   /* 前回再開用 */
     settings_save();
     g_ui = UI_GAME;
@@ -1419,6 +1613,7 @@ static void rematch(void)
     g_game.dora_growth = g_rule_dora_growth;
     g_game.shugi = g_rule_shugi;
     g_game.copies = g_honors_mode ? g_copies_honors : g_copies_suit;
+    g_game.cpu_level = g_cpu_level;
     g_game.local_yaku_mask = g_local_yaku_mask;
     g_game.custom = g_custom_yaku;
     g_game.custom_count = g_custom_count;
@@ -1469,7 +1664,7 @@ static void cpu_act(void)
         set_msg("CPU のツモ！");
         return;
     }
-    if (mjg_can_riichi(g)) {
+    if (mjg_can_riichi(g) && mjg_cpu_should_riichi(g)) {
         int d = -1;
         if (mjg_declare_riichi(g, &d)) {
             play_se(SE_DAHAI);
@@ -1990,7 +2185,7 @@ typedef struct {
     const char *long1;      /* 上画面の説明 (2行) */
     const char *long2;
     int ready;              /* 1=遊べる 0=準備中 */
-    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて 5=17歩 */
+    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて 5=17歩 6..8=1人練習 9=リプレイ */
 } ModeDef;
 
 static const ModeDef g_modes[] = {
@@ -2020,6 +2215,9 @@ static const ModeDef g_modes[] = {
     { 2, "17歩", "満貫テンパイを作って捨て合い",
       "34枚から満貫以上のテンパイを作り、",
       "残りから17巡捨て合う二人打ちです。", 1, 5 },
+    { 2, "リプレイ・牌譜検討", "保存した対局を1手ずつ見る",
+      "保存した対局を1手ずつ振り返ります。",
+      "推奨切りとの一致率も見られます。", 1, 9 },
     { 2, "索發", "索子と發だけの小型麻雀",
       "索子と發だけを使う小型の二人打ちです。", "", 0, 0 },
     { 2, "すずめ雀", "5枚手の小型麻雀",
@@ -2567,7 +2765,7 @@ static void local_set_filtered(int on)
  * は使用色以外の6項目に効く。値を個別に変えると自動でカスタム表示。
  * 青天井・赤ドラは歯車設定と同じ変数を共有する。
  */
-#define RULE_COUNT 12
+#define RULE_COUNT 15
 #define RULE_PER_PAGE 3
 #define RULE_ROW_X 16
 #define RULE_ROW_W 288
@@ -2638,6 +2836,18 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "同じ牌が何枚まであるかです。",
       "左右で1枚ずつ変えられます。",
       "数牌は3〜16枚、字牌は4〜16枚です。" },
+    { "CPUの強さ", 4, { "入門", "普通", "上級", "鬼" },
+      "入門はシャンテンだけで降りません。",
+      "上級はドラ保持と打点、鬼は待ち読みと",
+      "危険度推定まで行います。" },
+    { "リプレイ保存", 2, { "手動", "自動" },
+      "対局を牌譜としてSDへ保存します。",
+      "自動は終局時に保存し、手動は終局画面で",
+      "選んだ時だけ保存します。最大1024件です。" },
+    { "アシスト理由", 3, { "なし", "簡易", "詳しく" },
+      "おすすめ切りの理由の表示量です。",
+      "受け入れ・危険度・ドラ保持などを",
+      "アシストパネルに出します。" },
 };
 
 /* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り/長さ/飛びなし/
@@ -2672,6 +2882,9 @@ static int rule_value(int row)
     case 9: return g_rule_dora_growth;
     case 10: return g_rule_shugi;
     case 11: return g_honors_mode ? g_copies_honors : g_copies_suit;
+    case 12: return cpu_level_sel();
+    case 13: return g_replay_autosave;
+    case 14: return g_assist_reason;
     default: return 0;   /* ローカル役は個別設定画面で変更する */
     }
 }
@@ -2707,6 +2920,9 @@ static void rule_set_value(int row, int val)
     case 8: g_rule_tobi_nashi = val; break;
     case 9: g_rule_dora_growth = val; break;
     case 10: g_rule_shugi = val; break;
+    case 12: g_cpu_level = g_cpu_level_by_sel[val]; break;
+    case 13: g_replay_autosave = val; break;
+    case 14: g_assist_reason = val; break;
     default: return;     /* ローカル役は個別設定画面で変更する */
     }
     settings_save();
@@ -2797,9 +3013,16 @@ static void draw_rules_top(void)
                  g_aotenjou ? " / 青天井" : "",
                  g_rule_shugi ? " / 祝儀" : "",
                  local_buf);
+        {
+            char cpu_buf[64];
+            snprintf(cpu_buf, sizeof(cpu_buf), "CPU %s / リプレイ%s保存",
+                     cpu_level_name(g_cpu_level),
+                     g_replay_autosave ? "自動" : "手動");
+            draw_text_fit(24, 206, 352, 0.42f, COL_DIM_TEXT, cpu_buf);
+        }
         draw_text_fit(24, 190, 352, 0.5f, COL_WHITE, buf);
     }
-    draw_text(24, 216, 0.42f, COL_FAINT, "上画面は説明、下画面は操作です");
+    draw_text(24, 224, 0.42f, COL_FAINT, "上画面は説明、下画面は操作です");
 }
 
 static void draw_rules_bottom(void)
@@ -5023,26 +5246,105 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
         if (y->confirmed) strcat(yaku_line, "★");
         strcat(yaku_line, assist_yaku_name(y->yaku_bit, y->han));
     }
-    draw_text_fit(102, 134, 200, 0.45f,
+    draw_text_fit(102, g_assist_reason >= 2 ? 130 : 134, 200, 0.45f,
                   C2D_Color32(0xBF, 0xE8, 0xC8, 0xFF), yaku_line);
 
-    if (!selected) {
-        if (sh_after == 0)
+    if (g_assist_reason == 0) {
+        if (!selected) {
+            if (sh_after == 0)
+                draw_text(102, 150, 0.48f, COL_WHITE,
+                          "テンパイ・牌を選んでください");
+            else
+                draw_text(102, 150, 0.48f, COL_WHITE,
+                          "%dシャンテン・牌を選んでください", sh_after);
+        }
+        else if (best_rank == rank)
+            draw_text(102, 150, 0.48f, COL_ACCENT, "おすすめの切りです");
+        else if (best_rank >= 0 && best_eval.shanten == 0)
             draw_text(102, 150, 0.48f, COL_WHITE,
-                      "テンパイ・牌を選んでください");
-        else
+                      "おすすめ: %s切り (テンパイ)",
+                      tile_name(best_rank, g->suit));
+        else if (best_rank >= 0)
             draw_text(102, 150, 0.48f, COL_WHITE,
-                      "%dシャンテン・牌を選んでください", sh_after);
+                      "おすすめ: %s切り (%dシャンテン)",
+                      tile_name(best_rank, g->suit), best_eval.shanten);
+        return;
     }
-    else if (best_rank == rank)
-        draw_text(102, 150, 0.48f, COL_ACCENT, "おすすめの切りです");
-    else if (best_rank >= 0 && best_eval.shanten == 0)
-        draw_text(102, 150, 0.48f, COL_WHITE, "おすすめ: %s切り (テンパイ)",
-                  tile_name(best_rank, g->suit));
-    else if (best_rank >= 0)
-        draw_text(102, 150, 0.48f, COL_WHITE,
-                  "おすすめ: %s切り (%dシャンテン)",
-                  tile_name(best_rank, g->suit), best_eval.shanten);
+
+    /* 理由表示 (簡易=1行、詳しく=2行)。受け入れ・危険度・
+     * ドラ保持・点数状況から理由を作る。 */
+    {
+        char line1[192], line2[192];
+        const char *danger_sel = "", *danger_best = "";
+        int is_dora_sel = 0, is_dora_best = 0, i3;
+        for (i3 = 0; i3 < dora_n; i3++) {
+            if (dora_ranks[i3] == rank) is_dora_sel = 1;
+            if (dora_ranks[i3] == best_rank) is_dora_best = 1;
+        }
+        if (g->riichi[1]) {
+            /* 現物・筋・無筋の簡易危険度 */
+            int genbutsu_sel = !!(g->discarded_mask[1] & (1 << rank));
+            int genbutsu_best = best_rank >= 0 &&
+                !!(g->discarded_mask[1] & (1 << best_rank));
+            int suji_sel = rank < 9 &&
+                ((rank >= 3 &&
+                  (g->discarded_mask[1] & (1 << (rank - 3)))) ||
+                 (rank <= 5 &&
+                  (g->discarded_mask[1] & (1 << (rank + 3)))));
+            int suji_best = best_rank >= 0 && best_rank < 9 &&
+                ((best_rank >= 3 &&
+                  (g->discarded_mask[1] & (1 << (best_rank - 3)))) ||
+                 (best_rank <= 5 &&
+                  (g->discarded_mask[1] & (1 << (best_rank + 3)))));
+            danger_sel = genbutsu_sel ? "現物で安全"
+                         : suji_sel ? "筋で比較的安全" : "無筋で危険";
+            danger_best = genbutsu_best ? "現物で安全"
+                          : suji_best ? "筋で比較的安全" : "無筋で危険";
+        }
+        if (!selected || best_rank == rank) {
+            if (sh_after == 0)
+                snprintf(line1, sizeof(line1),
+                         "理由: テンパイ・待ち残り%d枚%s%s",
+                         tile_total,
+                         danger_sel[0] ? "・" : "", danger_sel);
+            else
+                snprintf(line1, sizeof(line1),
+                         "理由: %dシャンテン・受け入れ%d枚%s%s",
+                         sh_after, tile_total,
+                         danger_sel[0] ? "・" : "", danger_sel);
+            snprintf(line2, sizeof(line2),
+                     "ドラ保持%d枚・赤%d枚・残り山%d枚%s",
+                     sel_eval.dora_held, sel_eval.aka_held,
+                     mjg_wall_remaining(g),
+                     is_dora_sel ? "・この牌はドラ" : "");
+        } else if (best_rank >= 0) {
+            char best_name[16];
+            tile_label(best_name, sizeof(best_name), best_rank, g->suit);
+            snprintf(line1, sizeof(line1),
+                     "推奨 %s切り: %dシャンテン・受け入れ%d枚%s%s",
+                     best_name, best_eval.shanten,
+                     best_eval.ukeire_tiles,
+                     danger_best[0] ? "・" : "", danger_best);
+            snprintf(line2, sizeof(line2),
+                     "この切り: %dシャンテン・受け入れ%d枚%s%s%s",
+                     sh_after, tile_total,
+                     danger_sel[0] ? "・" : "", danger_sel,
+                     is_dora_sel && !is_dora_best
+                         ? "・ドラを切る" : "");
+        } else {
+            snprintf(line1, sizeof(line1), "理由: 候補がありません");
+            line2[0] = '\0';
+        }
+        if (g_assist_reason >= 2) {
+            draw_text_fit(102, 144, 200, 0.42f, COL_WHITE, line1);
+            if (line2[0])
+                draw_text_fit(102, 157, 200, 0.42f, COL_DIM_TEXT, line2);
+        } else {
+            draw_text_fit(102, 150, 200, 0.44f,
+                          best_rank == rank ? COL_ACCENT : COL_WHITE,
+                          line1);
+        }
+    }
 }
 
 static void draw_game_bottom(void)
@@ -6421,6 +6723,11 @@ static void draw_match_end_bottom(void)
                  g->shugi_chips[0], g->shugi_chips[1]);
         draw_text_center_fit(160, 118, 252, 0.5f, COL_ACCENT, buf);
     }
+    draw_plate(24, 156, 272, 20, g_replay_saved);
+    draw_text_center_fit(160, 159, 252, 0.44f,
+                         g_replay_saved ? COL_ACCENT : COL_WHITE,
+                         g_replay_saved ? g_replay_save_msg
+                                        : "リプレイを保存する (X)");
     draw_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 1);
     draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                      RESULT_BTN_Y + 9, 0.62f, COL_WHITE, "もう一度 (A)");
@@ -10832,6 +11139,431 @@ static void update_ho17(u32 down, int touch_down, int tx, int ty)
 }
 
 
+
+/* ---------- リプレイ一覧・牌譜検討 (2人モード) ---------- */
+typedef struct {
+    char name[64];
+    long long timestamp;
+    int suit, honors, cpu_level, match_length, rounds;
+    int wins[2], ron_dealt, steps;
+    MjPoints final_scores[2];
+} ReplayEntry;
+static ReplayEntry g_replay_entries[MJ_REPLAY_MAX_FILES];
+static int g_replay_entry_count = 0;
+static int g_replay_sel = 0;
+static int g_replay_scroll = 0;
+static int g_replay_step = 0;
+static int g_replay_show_cpu = 0;
+#define REPLAY_ROWS 6
+#define REPLAY_ROW_Y0 36
+#define REPLAY_ROW_PITCH 30
+#define REPLAY_ROW_H 28
+
+static int replay_entry_cmp(const void *a, const void *b)
+{
+    /* 新しい順 (ファイル名に日時が入っている) */
+    return strcmp(((const ReplayEntry *)b)->name,
+                  ((const ReplayEntry *)a)->name);
+}
+
+static void replay_scan(void)
+{
+    DIR *d;
+    struct dirent *e;
+    g_replay_entry_count = 0;
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(SETTINGS_DIR, 0777);
+    mkdir(REPLAY_DIR, 0777);
+    d = opendir(REPLAY_DIR);
+    if (!d) return;
+    while ((e = readdir(d)) != NULL &&
+           g_replay_entry_count < MJ_REPLAY_MAX_FILES) {
+        char path[160];
+        ReplayEntry *en;
+        if (strncmp(e->d_name, "replay-", 7) != 0) continue;
+        snprintf(path, sizeof(path), "%s/%s", REPLAY_DIR, e->d_name);
+        if (!mj_replay_load_summary(&g_replay_view, path)) continue;
+        en = &g_replay_entries[g_replay_entry_count++];
+        memset(en, 0, sizeof(*en));
+        strncpy(en->name, e->d_name, sizeof(en->name) - 1);
+        en->timestamp = g_replay_view.timestamp;
+        en->suit = g_replay_view.suit;
+        en->honors = g_replay_view.honors;
+        en->cpu_level = g_replay_view.cpu_level;
+        en->match_length = g_replay_view.match_length;
+        en->rounds = g_replay_view.rounds;
+        en->wins[0] = g_replay_view.wins[0];
+        en->wins[1] = g_replay_view.wins[1];
+        en->ron_dealt = g_replay_view.ron_dealt;
+        en->steps = g_replay_view.step_count;
+        en->final_scores[0] = g_replay_view.final_scores[0];
+        en->final_scores[1] = g_replay_view.final_scores[1];
+    }
+    closedir(d);
+    qsort(g_replay_entries, g_replay_entry_count,
+          sizeof(ReplayEntry), replay_entry_cmp);
+    if (g_replay_sel >= g_replay_entry_count)
+        g_replay_sel = g_replay_entry_count > 0
+                     ? g_replay_entry_count - 1 : 0;
+    if (g_replay_sel < 0) g_replay_sel = 0;
+    g_replay_scroll = 0;
+}
+
+static void enter_replay_list(void)
+{
+    replay_scan();
+    g_ui = UI_REPLAY_LIST;
+}
+
+static void replay_date_label(char *buf, size_t size, long long ts)
+{
+    time_t t = (time_t)ts;
+    struct tm *tmv = localtime(&t);
+    if (tmv)
+        snprintf(buf, size, "%04d/%02d/%02d %02d:%02d",
+                 tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday,
+                 tmv->tm_hour, tmv->tm_min);
+    else
+        snprintf(buf, size, "日時不明");
+}
+
+static void draw_replay_list_top(void)
+{
+    draw_background(400);
+    draw_head_center(200, 18, 0.9f, COL_ACCENT, "リプレイ・牌譜検討");
+    draw_text_center(200, 56, 0.5f, COL_DIM_TEXT,
+                     "保存 %d件 (最大%d件)", g_replay_entry_count,
+                     MJ_REPLAY_MAX_FILES);
+    if (g_replay_entry_count == 0) {
+        draw_text_center(200, 110, 0.6f, COL_WHITE,
+                         "保存された対局はまだありません");
+        draw_text_center(200, 140, 0.5f, COL_DIM_TEXT,
+                         "2人対局を終えると自動で保存されます");
+        return;
+    }
+    {
+        const ReplayEntry *en = &g_replay_entries[g_replay_sel];
+        char date[32], buf[256];
+        int win = mj_points_cmp(en->final_scores[0],
+                                en->final_scores[1]);
+        replay_date_label(date, sizeof(date), en->timestamp);
+        draw_plate(40, 84, 320, 108, 0);
+        draw_text_center(200, 94, 0.58f, COL_WHITE, "%s", date);
+        snprintf(buf, sizeof(buf), "%s / %s / CPU %s / %d局",
+                 en->honors ? "字牌だけ"
+                            : suit_name_jp((MjSuit)en->suit),
+                 match_length_name(en->match_length),
+                 cpu_level_name(en->cpu_level), en->rounds);
+        draw_text_center_fit(200, 122, 300, 0.5f, COL_DIM_TEXT, buf);
+        snprintf(buf, sizeof(buf), "%s %s点 対 CPU %s点",
+                 win > 0 ? "勝ち" : win < 0 ? "負け" : "同点",
+                 fmt_points(en->final_scores[0]),
+                 fmt_points(en->final_scores[1]));
+        draw_text_center_fit(200, 148, 300, 0.55f, COL_ACCENT, buf);
+        snprintf(buf, sizeof(buf), "和了 %d回 / 放銃 %d回 / %d手",
+                 en->wins[0], en->ron_dealt, en->steps);
+        draw_text_center_fit(200, 172, 300, 0.5f, COL_WHITE, buf);
+    }
+    draw_text_center(200, 212, 0.45f, COL_DIM_TEXT,
+                     "A で開く / B で戻る / X で削除");
+}
+
+static void draw_replay_list_bottom(void)
+{
+    int i;
+    draw_background(320);
+    draw_back_button();
+    draw_head_center(160, 6, 0.65f, COL_ACCENT, "リプレイ一覧");
+    if (g_replay_entry_count == 0) {
+        draw_text_center(160, 110, 0.55f, COL_WHITE, "まだありません");
+        return;
+    }
+    if (g_replay_sel < g_replay_scroll)
+        g_replay_scroll = g_replay_sel;
+    if (g_replay_sel >= g_replay_scroll + REPLAY_ROWS)
+        g_replay_scroll = g_replay_sel - REPLAY_ROWS + 1;
+    for (i = 0; i < REPLAY_ROWS; i++) {
+        int idx = g_replay_scroll + i;
+        float y = REPLAY_ROW_Y0 + i * REPLAY_ROW_PITCH;
+        const ReplayEntry *en;
+        char date[32], buf[160];
+        int win;
+        if (idx >= g_replay_entry_count) break;
+        en = &g_replay_entries[idx];
+        win = mj_points_cmp(en->final_scores[0], en->final_scores[1]);
+        replay_date_label(date, sizeof(date), en->timestamp);
+        draw_plate(16, y, 288, REPLAY_ROW_H, idx == g_replay_sel);
+        snprintf(buf, sizeof(buf), "%s %s CPU%s %s",
+                 date, match_length_name(en->match_length),
+                 cpu_level_name(en->cpu_level),
+                 win > 0 ? "勝ち" : win < 0 ? "負け" : "同点");
+        draw_text_fit(28, y + 6, 264, 0.46f,
+                      idx == g_replay_sel ? COL_ACCENT : COL_WHITE, buf);
+    }
+    draw_text_center(160, 222, 0.4f, COL_DIM_TEXT, "%d / %d",
+                     g_replay_sel + 1, g_replay_entry_count);
+}
+
+static void replay_open_selected(void)
+{
+    char path[160];
+    if (g_replay_entry_count == 0) return;
+    snprintf(path, sizeof(path), "%s/%s", REPLAY_DIR,
+             g_replay_entries[g_replay_sel].name);
+    if (mj_replay_load(&g_replay_view, path) &&
+        g_replay_view.step_count > 0) {
+        g_replay_step = 0;
+        g_replay_show_cpu = 0;
+        g_ui = UI_REPLAY_VIEW;
+    }
+}
+
+static void update_replay_list(u32 down, int touch_down, int tx, int ty)
+{
+    if (down & KEY_B) { g_ui = UI_MODES; return; }
+    if (g_replay_entry_count == 0) {
+        if (touch_down && tx >= BACK_X && tx < BACK_X + BACK_W &&
+            ty >= BACK_Y && ty < BACK_Y + BACK_H)
+            g_ui = UI_MODES;
+        return;
+    }
+    if (down & KEY_DUP)
+        g_replay_sel = (g_replay_sel + g_replay_entry_count - 1) %
+                       g_replay_entry_count;
+    if (down & KEY_DDOWN)
+        g_replay_sel = (g_replay_sel + 1) % g_replay_entry_count;
+    if (down & KEY_L) {
+        g_replay_sel -= REPLAY_ROWS;
+        if (g_replay_sel < 0) g_replay_sel = 0;
+    }
+    if (down & KEY_R) {
+        g_replay_sel += REPLAY_ROWS;
+        if (g_replay_sel >= g_replay_entry_count)
+            g_replay_sel = g_replay_entry_count - 1;
+    }
+    if (down & KEY_X) {
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", REPLAY_DIR,
+                 g_replay_entries[g_replay_sel].name);
+        remove(path);
+        replay_scan();
+        return;
+    }
+    if (down & KEY_A) { replay_open_selected(); return; }
+    if (touch_down) {
+        int i;
+        if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+            ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+            g_ui = UI_MODES;
+            return;
+        }
+        for (i = 0; i < REPLAY_ROWS; i++) {
+            int idx = g_replay_scroll + i;
+            int y = REPLAY_ROW_Y0 + i * REPLAY_ROW_PITCH;
+            if (idx < g_replay_entry_count && tx >= 16 && tx < 304 &&
+                ty >= y && ty < y + REPLAY_ROW_H) {
+                if (idx == g_replay_sel) replay_open_selected();
+                else g_replay_sel = idx;
+            }
+        }
+    }
+}
+
+/* 牌譜検討: 手牌 (counts) を横一列に描く */
+static void replay_draw_hand(const unsigned char counts[MJ_RANKS],
+                             float x, float y, float w, MjSuit suit,
+                             int face_up)
+{
+    int r, k;
+    float cx = x;
+    for (r = 0; r < MJ_RANKS; r++)
+        for (k = 0; k < counts[r]; k++) {
+            draw_tile_tex(cx, y, w, r, suit, face_up, 0.0f,
+                          COL_WHITE, 0.0f);
+            cx += w + 1;
+        }
+}
+
+static void replay_draw_river(const MjReplayStep *st, int player,
+                              float x, float y, MjSuit suit)
+{
+    int i;
+    for (i = 0; i < st->discard_count[player]; i++) {
+        float tx = x + (i % 12) * 15.0f;
+        float ty = y + (i / 12) * 20.0f;
+        int last = st->last_discarder == player &&
+                   i == st->discard_count[player] - 1;
+        draw_tile_tex(tx, ty, 14, st->discards[player][i], suit, 1,
+                      0.0f, last ? C2D_Color32(0xFF, 0xF0, 0x90, 0xFF)
+                                 : COL_WHITE,
+                      last ? 0.35f : 0.0f);
+    }
+}
+
+static const char *replay_meld_name(int kind)
+{
+    switch (kind) {
+    case MJ_MELD_PON: return "ポン";
+    case MJ_MELD_CHI: return "チー";
+    case MJ_MELD_KAN_CLOSED: return "暗槓";
+    case MJ_MELD_KAN_OPEN: return "カン";
+    default: return "副露";
+    }
+}
+
+static void replay_meld_label(char *buf, size_t size,
+                              const MjReplayStep *st, int player,
+                              MjSuit suit)
+{
+    int i;
+    buf[0] = '\0';
+    for (i = 0; i < st->meld_count[player]; i++) {
+        char tile[16];
+        tile_label(tile, sizeof(tile), st->meld_rank[player][i], suit);
+        snprintf(buf + strlen(buf), size - strlen(buf), "%s%s ",
+                 replay_meld_name(st->meld_kind[player][i]), tile);
+    }
+    if (buf[0] == '\0') snprintf(buf, size, "副露なし");
+}
+
+static void draw_replay_view_top(void)
+{
+    const MjReplay *r = &g_replay_view;
+    const MjReplayStep *st;
+    char buf[256], round[32], melds[128];
+    MjSuit suit;
+    int i;
+    draw_background(400);
+    if (r->step_count == 0) {
+        draw_text_center(200, 110, 0.6f, COL_WHITE, "牌譜がありません");
+        return;
+    }
+    if (g_replay_step < 0) g_replay_step = 0;
+    if (g_replay_step >= r->step_count)
+        g_replay_step = r->step_count - 1;
+    st = &r->steps[g_replay_step];
+    suit = (MjSuit)r->suit;
+    round_label(round, sizeof(round), st->round_index);
+    draw_head(20, 10, 0.65f, COL_ACCENT, "牌譜検討 %s%s", round,
+              st->honba > 0 ? "・本場あり" : "");
+    snprintf(buf, sizeof(buf), "あなた %s点 / CPU %s点 / 山%d枚",
+             fmt_points(st->scores[0]), fmt_points(st->scores[1]),
+             st->wall_remaining);
+    draw_text_fit(20, 36, 360, 0.48f, COL_WHITE, buf);
+    /* ドラ表示 */
+    draw_text(20, 56, 0.45f, COL_DIM_TEXT, "ドラ表示");
+    for (i = 0; i < st->dora_indicator_count; i++)
+        draw_tile_tex(84 + i * 17, 52, 15, st->dora_indicators[i],
+                      suit, 1, 0.0f, COL_WHITE, 0.0f);
+    if (st->riichi[1])
+        draw_text(300, 56, 0.5f, COL_ACCENT, "%s",
+                  st->open_riichi[1] ? "CPUオープンリーチ"
+                                     : "CPUリーチ");
+    /* CPU手牌 (Yで公開切替) */
+    draw_text(20, 82, 0.45f, COL_DIM_TEXT, "CPU %s",
+              g_replay_show_cpu ? "" : "(Yで公開)");
+    replay_draw_hand(st->hands[1], 20, 100, 17, suit,
+                     g_replay_show_cpu);
+    replay_meld_label(melds, sizeof(melds), st, 1, suit);
+    draw_text_fit(20, 126, 360, 0.42f, COL_DIM_TEXT, melds);
+    draw_text(20, 144, 0.45f, COL_DIM_TEXT, "CPUの河");
+    replay_draw_river(st, 1, 20, 162, suit);
+    draw_text(212, 144, 0.45f, COL_DIM_TEXT, "あなたの河");
+    replay_draw_river(st, 0, 212, 162, suit);
+}
+
+static void draw_replay_view_bottom(void)
+{
+    const MjReplay *r = &g_replay_view;
+    const MjReplayStep *st;
+    char buf[256], melds[128];
+    MjSuit suit;
+    int matched, total, rate;
+    draw_background(320);
+    draw_back_button();
+    if (r->step_count == 0) return;
+    if (g_replay_step < 0) g_replay_step = 0;
+    if (g_replay_step >= r->step_count)
+        g_replay_step = r->step_count - 1;
+    st = &r->steps[g_replay_step];
+    suit = (MjSuit)r->suit;
+    draw_head_center(160, 6, 0.6f, COL_ACCENT, "%d / %d手",
+                     g_replay_step + 1, r->step_count);
+    draw_plate(16, 32, 288, 44, 0);
+    draw_text_fit(28, 40, 264, 0.5f, COL_WHITE,
+                  st->label[0] ? st->label : "盤面");
+    if (st->eval_match >= 0) {
+        char actual[16], rec[16];
+        tile_label(actual, sizeof(actual), st->eval_actual, suit);
+        tile_label(rec, sizeof(rec), st->eval_recommended, suit);
+        snprintf(buf, sizeof(buf), "あなたの切り %s / 推奨 %s %s",
+                 actual, rec,
+                 st->eval_match ? "一致" : "不一致");
+        draw_text_fit(28, 60, 264, 0.46f,
+                      st->eval_match ? COL_ACCENT
+                                     : C2D_Color32(0xFF, 0xB0, 0x70,
+                                                   0xFF),
+                      buf);
+    } else if (st->winner >= 0) {
+        snprintf(buf, sizeof(buf), "%sの和了",
+                 st->winner == 0 ? "あなた" : "CPU");
+        draw_text_fit(28, 60, 264, 0.46f, COL_ACCENT, buf);
+    }
+    /* 一致率バー */
+    rate = mj_replay_match_rate(r, &matched, &total);
+    if (rate >= 0) {
+        snprintf(buf, sizeof(buf), "推奨一致率 %d%% (%d/%d)",
+                 rate, matched, total);
+        draw_text(16, 84, 0.46f, COL_WHITE, "%s", buf);
+        C2D_DrawRectSolid(16, 104, 0.5f, 288, 8,
+                          C2D_Color32(0x00, 0x00, 0x00, 0x8C));
+        if (rate > 0)
+            C2D_DrawRectSolid(16, 104, 0.5f, 288.0f * rate / 100.0f,
+                              8, COL_ACCENT);
+    }
+    replay_meld_label(melds, sizeof(melds), st, 0, suit);
+    draw_text_fit(16, 118, 288, 0.42f, COL_DIM_TEXT, melds);
+    if (st->riichi[0])
+        draw_text(240, 118, 0.46f, COL_ACCENT, "リーチ中");
+    replay_draw_hand(st->hands[0], 16, 140, 19, suit, 1);
+    /* 操作ボタン */
+    draw_plate(16, 196, 64, 34, 0);
+    draw_text_center(48, 205, 0.55f, COL_WHITE, "前へ");
+    draw_plate(240, 196, 64, 34, 1);
+    draw_text_center(272, 205, 0.55f, COL_ACCENT, "次へ");
+    draw_text_center(160, 200, 0.42f, COL_DIM_TEXT,
+                     "左右で1手 / L・Rで10手");
+    draw_text_center(160, 216, 0.42f, COL_DIM_TEXT,
+                     "Y CPU手牌 / B 戻る");
+}
+
+static void update_replay_view(u32 down, int touch_down, int tx, int ty)
+{
+    int n = g_replay_view.step_count;
+    if (down & KEY_B) { g_ui = UI_REPLAY_LIST; return; }
+    if (down & KEY_Y) g_replay_show_cpu = !g_replay_show_cpu;
+    if (down & KEY_DLEFT) g_replay_step--;
+    if (down & KEY_DRIGHT) g_replay_step++;
+    if (down & KEY_L) g_replay_step -= 10;
+    if (down & KEY_R) g_replay_step += 10;
+    if (down & KEY_DUP) g_replay_step = 0;
+    if (down & KEY_DDOWN) g_replay_step = n - 1;
+    if (touch_down) {
+        if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+            ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+            g_ui = UI_REPLAY_LIST;
+            return;
+        }
+        if (tx >= 16 && tx < 80 && ty >= 196 && ty < 230)
+            g_replay_step--;
+        if (tx >= 240 && tx < 304 && ty >= 196 && ty < 230)
+            g_replay_step++;
+    }
+    if (g_replay_step < 0) g_replay_step = 0;
+    if (n > 0 && g_replay_step >= n) g_replay_step = n - 1;
+}
+
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -11038,6 +11770,8 @@ int main(int argc, char *argv[])
                     enter_machiate();
                 } else if (g_modes[idx[g_mode_sel]].action == 5) {
                     enter_ho17();
+                } else if (g_modes[idx[g_mode_sel]].action == 9) {
+                    enter_replay_list();
                 } else if (g_modes[idx[g_mode_sel]].action >= 6) {
                     enter_solo(g_modes[idx[g_mode_sel]].action - 6);
                 } else {
@@ -11079,6 +11813,8 @@ int main(int argc, char *argv[])
                                     enter_machiate();
                                 } else if (g_modes[idx[pos]].action == 5) {
                                     enter_ho17();
+                                } else if (g_modes[idx[pos]].action == 9) {
+                                    enter_replay_list();
                                 } else if (g_modes[idx[pos]].action >= 6) {
                                     enter_solo(g_modes[idx[pos]].action - 6);
                                 } else {
@@ -11535,6 +12271,10 @@ int main(int argc, char *argv[])
             update_hidden(down, touch_down, tx, ty);
         } else if (g_ui == UI_HO17) {
             update_ho17(down, touch_down, tx, ty);
+        } else if (g_ui == UI_REPLAY_LIST) {
+            update_replay_list(down, touch_down, tx, ty);
+        } else if (g_ui == UI_REPLAY_VIEW) {
+            update_replay_view(down, touch_down, tx, ty);
         } else if (g_ui == UI_GAME) {
             if (down & KEY_START) {
                 g_watch = 0;
@@ -11543,10 +12283,13 @@ int main(int argc, char *argv[])
                 update_game(down, touch_down, tx, ty);
             }
         } else if (g_ui == UI_MATCH_END) {
-            if (down & KEY_A) start_game();
+            if (down & KEY_X) replay_save_current(1);
+            else if (down & KEY_A) start_game();
             else if (down & KEY_B) g_ui = UI_PLAYERS;
             else if (touch_down) {
-                if (tx >= RESULT_BTN_X0 &&
+                if (tx >= 24 && tx < 296 && ty >= 156 && ty < 176)
+                    replay_save_current(1);
+                else if (tx >= RESULT_BTN_X0 &&
                     tx < RESULT_BTN_X0 + RESULT_BTN_W &&
                     ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H)
                     start_game();
@@ -11605,6 +12348,24 @@ int main(int argc, char *argv[])
             }
         }
 
+        /* リプレイ記録: 盤面が変わった手だけを積む。
+         * 終局に入ったら自動保存 (設定ON時)、対局系画面を離れたら
+         * 未保存分を保存する (途中終了でも牌譜が残る)。 */
+        {
+            static UiState prev_ui = UI_PLAYERS;
+            if (g_ui == UI_GAME || g_ui == UI_RESULT ||
+                g_ui == UI_MATCH_END)
+                replay_record();
+            if (g_ui == UI_MATCH_END)
+                replay_save_current(0);
+            if ((prev_ui == UI_GAME || prev_ui == UI_RESULT ||
+                 prev_ui == UI_MATCH_END) &&
+                g_ui != UI_GAME && g_ui != UI_RESULT &&
+                g_ui != UI_MATCH_END)
+                replay_save_current(0);
+            prev_ui = g_ui;
+        }
+
         /* 描画 */
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         C2D_TextBufClear(g_textbuf);
@@ -11625,6 +12386,8 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SOLO) draw_solo_top();
         else if (g_ui == UI_HIDDEN) draw_hidden_top();
         else if (g_ui == UI_HO17) draw_ho17_top();
+        else if (g_ui == UI_REPLAY_LIST) draw_replay_list_top();
+        else if (g_ui == UI_REPLAY_VIEW) draw_replay_view_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
         else if (g_ui == UI_MATCH_END) draw_match_end_top();
@@ -11663,6 +12426,8 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SOLO) draw_solo_bottom();
         else if (g_ui == UI_HIDDEN) draw_hidden_bottom();
         else if (g_ui == UI_HO17) draw_ho17_bottom();
+        else if (g_ui == UI_REPLAY_LIST) draw_replay_list_bottom();
+        else if (g_ui == UI_REPLAY_VIEW) draw_replay_view_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();
         else if (g_ui == UI_MATCH_END) draw_match_end_bottom();

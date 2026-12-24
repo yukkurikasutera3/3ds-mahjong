@@ -59,6 +59,12 @@ enum {
     MJG_LENGTH_ENDLESS = 3   /* エンドレス (飛びなし) */
 };
 enum {
+    MJG_CPU_NORMAL = 0,   /* 普通: 受け入れ+降り判断 (従来・既定) */
+    MJG_CPU_BEGINNER = 1, /* 入門: シャンテンのみ、降りない */
+    MJG_CPU_ADVANCED = 2, /* 上級: ドラ保持・打点も見る */
+    MJG_CPU_ONI = 3       /* 鬼: 待ち読み・危険度推定まで */
+};
+enum {
     MJG_SHIBARI_NONE = 0,
     MJG_SHIBARI_1HAN = 1,
     MJG_SHIBARI_2HAN = 2,
@@ -77,6 +83,7 @@ typedef struct {
     int dora_growth;    /* 1なら局が進むごとに開始時ドラ表示+1 (最大4枚) */
     int shugi;          /* 1なら祝儀 (1枚2000点) を精算に合算 */
     int honors;         /* 1なら使用色=字牌 (字牌7種だけ) */
+    int cpu_level;      /* MJG_CPU_* (0=普通が既定) */
     int copies;  /* 各種の最大枚数 3..16 (0=4枚。字牌は4..16) */
     MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は UI 側が
@@ -167,6 +174,7 @@ typedef struct {
     int tobi_nashi;                 /* 飛びなしなら 1 */
     int dora_growth;                /* ドラ増殖なら 1 */
     int shugi;                      /* 祝儀なら 1 */
+    int cpu_level;                  /* MJG_CPU_* */
     int round_index;                /* 対局開始からの局数 (0=東1、連荘では増えない) */
     int shugi_chips[MJG_PLAYERS];   /* 祝儀チップ所持数 (通算) */
     MjLocalMask local_yaku_mask;       /* 有効なローカル役 (MJ_LOCAL_*) */
@@ -287,6 +295,8 @@ void mjg_match_next(const MjGame *g, int *out_round_index, int *out_dealer);
 /* CPU の捨て牌判断。相手リーチ時は手の遠さ・打点・オープンリーチで
  * 降り判断し、現物→筋→壁の順に安全牌を選ぶ。切る牌 rank を返す。 */
 int mjg_cpu_discard_decision(const MjGame *g);
+/* CPUがリーチすべきか (入門は待ち1種ならダマ) */
+int mjg_cpu_should_riichi(const MjGame *g);
 
 /* CPU の鳴き判断。CHI の時は *out_chi_start に順子の先頭を返す */
 MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start);
