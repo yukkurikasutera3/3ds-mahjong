@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.24.1",
+      "version_code": 12401,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.1/mahjong-3ds.cia",
+      "cia_size": 7406528,
+      "cia_sha256": "b04f02e70ff2caf31e4b0555e0644f9a593cbfb731944332e2c978991163142f",
+      "blocked": false,
+      "reason": "",
+      "note": "BGM圧縮: PCM直置きをMP3 160kbps・32kHz化しCIA約21MBから約7.4MBへ。ループ継ぎ目は周期抽出で維持、帯域は拡大"
+    },
+    {
       "version": "1.24.0",
       "version_code": 12400,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.0/mahjong-3ds.cia",

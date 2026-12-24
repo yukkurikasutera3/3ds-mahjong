@@ -1,16 +1,17 @@
 #pragma once
 #include <stdbool.h>
 
-/* BGM (v1.24.0): 本人提供の音源3曲を継ぎ目なしループ化した
- * romfs:/bgm_menu.pcm (メニュー画面)、romfs:/bgm_game.pcm
- * (対局中・リーチされていないとき、音量控えめ)、
- * romfs:/bgm_riichi.pcm (リーチ時) を ndsp で
- * ストリーミング再生する。どちらも PCM16 LE ステレオ 22050Hz。
- * ループ境界はクロスフェード済みで、ファイル末尾から先頭へ
- * 戻る継ぎ目が分からないようにしてある。
+/* BGM (v1.24.0、圧縮はv1.24.1): 本人提供の音源3曲を継ぎ目なし
+ * ループ化した romfs:/bgm_menu.mp3 (メニュー画面)、
+ * romfs:/bgm_game.mp3 (対局中・リーチされていないとき、音量
+ * 控えめ)、romfs:/bgm_riichi.mp3 (リーチ時) を minimp3 で
+ * デコードしながら ndsp でストリーミング再生する。
+ * MP3 CBR 160kbps、ステレオ32000Hz。ループ境界はクロスフェード
+ * 済みで、MP3化も周期抽出 (bgm/make_bgm_mp3.py) によりファイル
+ * 末尾から先頭へ戻る継ぎ目が分からないようにしてある。
  * 場面が変わるとクロスフェードで切り替わり、結果画面では
- * フェードアウトする。設定でOFFにできる
- * (settings.txt の bgm_on)。 */
+ * フェードアウトする。無音の曲はデコードを止める。
+ * 設定でOFFにできる (settings.txt の bgm_on)。 */
 typedef enum {
     BGM_OFF = 0,    /* 無音 (結果・設定OFF) */
     BGM_MENU,       /* メニュー系画面 */
