@@ -311,6 +311,55 @@ int main(void)
         CHECK(wins > 0);
         mjg_next_round(&g, 1, 12798u);
         CHECK(g.honors && g.wall_total == 56);
+        /* 回帰 (2026-12-25 本人報告「リーチした後じゃないと
+           カンができねえ」): 同種5枚以上でもリーチ前に暗槓できる。
+           UI 側の ==4 振り分けが原因で、core は >=4 で受ける */
+        rules.copies = 8;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12795u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.hands[0][9] = 6; g.hands[0][10] = 6; g.hands[0][11] = 2;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 11;
+        CHECK(!g.riichi[0]);
+        {
+            int opts[MJ_RANKS], n = mjg_kan_options(&g, opts), i, found = 0;
+            for (i = 0; i < n; i++) if (opts[i] == 9) found = 1;
+            CHECK(found);
+        }
+        CHECK(mjg_do_kan_closed(&g, 9));
+        CHECK(g.hands[0][9] == 2 && g.meld_count[0] == 1);
+        /* 回帰 (2026-12-25 本人報告「フリテン状況で嶺上ツモして
+           きたのに上がれなかった」): ツモ和了はフリテンでも可能。
+           ドラ表示は別デッキなので、手牌+副露+表示で同種上限を
+           超えても和了判定を落とさない */
+        rules.copies = 8;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12794u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.discard_count[0] = 3;
+        g.hands[0][9] = 4; g.hands[0][10] = 3; g.hands[0][11] = 3;
+        g.hands[0][12] = 3; g.hands[0][13] = 1;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 13;
+        g.furiten_same_turn[0] = 1;
+        g.dora_indicator_count = 5;
+        {
+            int i;
+            for (i = 0; i < 5; i++) {
+                g.dora_indicators[i] = 9;
+                g.ura_indicators[i] = 9;
+            }
+        }
+        g.wall[g.live_end - 1] = 13;
+        g.red_wall[g.live_end - 1] = 0;
+        CHECK(mjg_is_furiten(&g, 0));
+        CHECK(mjg_do_kan_closed(&g, 9));
+        CHECK(g.drawn_rinshan && g.drawn_tile == 13);
+        CHECK(mjg_is_furiten(&g, 0));
+        CHECK(mjg_can_tsumo(&g, NULL));
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.winner == 0 && g.win_by_tsumo);
         /* core の既定 (copies 未指定) は4枚。字牌の既定8枚は
            UI 側が copies=8 を渡す */
         rules.copies = 0;

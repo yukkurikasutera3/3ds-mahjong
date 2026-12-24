@@ -721,7 +721,9 @@ static int expand_hand(const int counts[MJ_RANKS], int *out, int cap)
     int n = 0, r, k;
     if (!counts || !out || cap <= 0) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
-        int c = clamp_count(counts[r], MJ_MAX_COPIES);
+        /* 同種5枚以上 (最大枚数指定) もそのまま展開する。
+         * 4枚で丸めると手牌表示が欠けて選択もずれる */
+        int c = clamp_count(counts[r], MJ_COPIES_MAX);
         for (k = 0; k < c && n < cap; k++)
             out[n++] = r;
     }
@@ -1480,7 +1482,7 @@ static void cpu_act(void)
     }
     if (g->riichi[g->turn]) {
         int kan_rank = mjg_cpu_kan_decision(g);
-        if (kan_rank >= 0 && g->hands[g->turn][kan_rank] == 4 &&
+        if (kan_rank >= 0 && g->hands[g->turn][kan_rank] >= 4 &&
             mjg_do_kan_closed(g, kan_rank)) {
             play_se(SE_DAHAI_STRONG);
             set_msg("CPU がカン！");
@@ -1499,7 +1501,7 @@ static void cpu_act(void)
         int kan_rank = mjg_cpu_kan_decision(g);
         int d;
         if (kan_rank >= 0) {
-            int ok = (g->hands[g->turn][kan_rank] == 4)
+            int ok = (g->hands[g->turn][kan_rank] >= 4)
                 ? mjg_do_kan_closed(g, kan_rank)
                 : mjg_do_kan_added(g, kan_rank);
             if (ok) {
@@ -1588,6 +1590,29 @@ static void toggle_riichi_select(void)
         else
             set_msg("リーチ！ 切る牌を選んでください (もう一度で取消)");
     }
+}
+
+/* カンボタン/Lキー: 選択中の牌がカン候補ならそれを、なければ
+ * 先頭の候補をカンする。同種5枚以上 (最大枚数指定) でも暗槓に
+ * 振り分ける (==4 判定だと加槓扱いになって無反応だった)。 */
+static int player_do_kan(void)
+{
+    MjGame *g = &g_game;
+    int kan_opts[MJ_RANKS];
+    int n = mjg_kan_options(g, kan_opts), i, r, ok;
+    if (n == 0) return 0;
+    r = kan_opts[0];
+    {
+        int list[14], hn = expand_player_hand(g, list, 14);
+        if (g_selected >= 0 && g_selected < hn) {
+            for (i = 0; i < n; i++)
+                if (kan_opts[i] == list[g_selected]) r = list[g_selected];
+        }
+    }
+    ok = (g->hands[0][r] >= 4) ? mjg_do_kan_closed(g, r)
+                               : mjg_do_kan_added(g, r);
+    if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+    return 1;
 }
 
 static void update_game(u32 down, int touch_down, int tx, int ty)
@@ -1704,16 +1729,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             set_msg("ツモ！");
             return;
         }
-        if (down & KEY_L) {
-            int kan_opts[MJ_RANKS];
-            if (mjg_kan_options(g, kan_opts) > 0) {
-                int r = kan_opts[0];
-                int ok = (g->hands[0][r] == 4) ? mjg_do_kan_closed(g, r)
-                                               : mjg_do_kan_added(g, r);
-                if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
-                return;
-            }
-        }
+        if ((down & KEY_L) && player_do_kan()) return;
         if (down & KEY_Y) { toggle_riichi_select(); return; }
         if ((down & KEY_R) && g_riichi_select && open_riichi_enabled()) {
             g_open_riichi_select = !g_open_riichi_select;
@@ -1743,17 +1759,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     toggle_riichi_select();
                     return;
                 }
-                if (tx >= 224 && tx < 308) {
-                    int kan_opts[MJ_RANKS];
-                    if (mjg_kan_options(g, kan_opts) > 0) {
-                        int r = kan_opts[0];
-                        int ok = (g->hands[0][r] == 4)
-                            ? mjg_do_kan_closed(g, r)
-                            : mjg_do_kan_added(g, r);
-                        if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
-                        return;
-                    }
-                }
+                if (tx >= 224 && tx < 308 && player_do_kan()) return;
             }
             /* トグル: 鳴きなし / 自動和了 (画像矩形 76x32) */
             if (tx >= 8 && tx < 84 && ty >= 84 && ty < 116) {

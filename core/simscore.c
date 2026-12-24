@@ -1569,10 +1569,14 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
             }
             ind_count[in->ura_ind[i]]++;
         }
-        for (i = 0; i < SIM_TILE_TYPES; i++)
-            if (g_all[i] + ind_count[i] > max_copies) {
-                out->status = SIM_INVALID; return out->status;
-            }
+        /* 対局ではドラ表示は別デッキから抽選するので、手牌と
+           通算して上限を超えても不正ではない (超えると和了判定が
+           落ちて、フリテン嶺上ツモ等で上がれなくなる) */
+        if (!in->indicators_separate_deck)
+            for (i = 0; i < SIM_TILE_TYPES; i++)
+                if (g_all[i] + ind_count[i] > max_copies) {
+                    out->status = SIM_INVALID; return out->status;
+                }
     }
 
     out->is_menzen = g_menzen;

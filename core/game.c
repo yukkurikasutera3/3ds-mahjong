@@ -1612,8 +1612,8 @@ static int cpu_tile_danger(const MjGame *g, int me, int rank)
     if ((rank >= 3 && (g->discarded_mask[opp] & (1 << (rank - 3)))) ||
         (rank <= 5 && (g->discarded_mask[opp] & (1 << (rank + 3)))))
         return 1;   /* 筋 */
-    if ((rank > 0 && visible[rank - 1] >= MJ_MAX_COPIES) ||
-        (rank < MJ_SUIT_RANKS - 1 && visible[rank + 1] >= MJ_MAX_COPIES))
+    if ((rank > 0 && visible[rank - 1] >= mjg_max_copies(g)) ||
+        (rank < MJ_SUIT_RANKS - 1 && visible[rank + 1] >= mjg_max_copies(g)))
         return 2;   /* 壁 */
     if (rank == 0 || rank == MJ_SUIT_RANKS - 1) return 3;
     return 4;

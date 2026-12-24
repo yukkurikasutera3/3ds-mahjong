@@ -1395,6 +1395,7 @@ static int evaluate_with_honors(const MjHand *hand,
     in.custom = ctx->custom;
     in.custom_count = ctx->custom_count;
     in.max_copies = ctx->max_copies;
+    in.indicators_separate_deck = 1;   /* 対局のドラ表示は別デッキ */
 
     st = sim_evaluate(&in, &out);
     memset(result, 0, sizeof(*result));
