@@ -1493,7 +1493,9 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         if ((down & KEY_R) && g_riichi_select && open_riichi_enabled()) {
             g_open_riichi_select = !g_open_riichi_select;
             set_msg(g_open_riichi_select
-                        ? "オープンリーチで宣言します"
+                        ? ((g->discard_count[0] == 0 && !g->any_call_made)
+                               ? "オープンダブルリーチで宣言します"
+                               : "オープンリーチで宣言します")
                         : "通常のリーチで宣言します");
             return;
         }
@@ -1554,7 +1556,10 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 ty >= OPEN_TOGGLE_Y && ty < OPEN_TOGGLE_Y + OPEN_TOGGLE_H) {
                 g_open_riichi_select = !g_open_riichi_select;
                 set_msg(g_open_riichi_select
-                            ? "オープンリーチで宣言します"
+                            ? ((g->discard_count[0] == 0 &&
+                                !g->any_call_made)
+                                   ? "オープンダブルリーチで宣言します"
+                                   : "オープンリーチで宣言します")
                             : "通常のリーチで宣言します");
                 return;
             }
@@ -4718,8 +4723,12 @@ static void draw_game_bottom(void)
          * アシストパネルに覆われて読めなかった。 */
         if (g->riichi[0])
             draw_text_fit(8, 188, 80, 0.5f, COL_ACCENT,
-                          g->open_riichi[0] ? "オープンリーチ中"
-                                            : "リーチ中");
+                          g->open_riichi[0]
+                              ? (g->double_riichi[0]
+                                     ? "オープンダブルリーチ中"
+                                     : "オープンリーチ中")
+                              : (g->double_riichi[0] ? "ダブルリーチ中"
+                                                      : "リーチ中"));
         if (mjg_is_furiten(g, 0) && sh == 0)
             draw_text(84, 188, 0.5f,
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
@@ -4888,8 +4897,13 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                 if (pass == 1 && is_yakuman) continue;
                 if (!show_general && !is_yakuman) continue;
                 if (n >= max_rows) return n;
+                /* オープンダブルは名前もその表記にする (翻数だけ3に
+                 * しても「オープンリーチ 3翻」と出てしまうため) */
                 snprintf(rows[n].name, sizeof(rows[n].name), "%s",
-                         local_yaku_name(lbit));
+                         (lbit == MJ_LOCAL_OPEN_RIICHI &&
+                          g->double_riichi[g->winner])
+                             ? "オープンダブルリーチ"
+                             : local_yaku_name(lbit));
                 rows[n].yakuman = is_yakuman;
                 if (is_yakuman && !r->aotenjou) {
                     int han = mj_local_yaku_han(lbit, menzen);
@@ -9486,7 +9500,15 @@ int main(int argc, char *argv[])
                 /* 演出中: 任意ボタン/タッチでスキップ (その入力では
                    次局へ進まない) */
                 if (down || touch_down) g_fx_frame = g_fx_total;
-                else g_fx_frame++;
+                else {
+                    int i;
+                    g_fx_frame++;
+                    /* 役が1つ出てくるたびに短い打牌音を鳴らす */
+                    for (i = 0; i < g_fx_yaku_n; i++)
+                        if (g_fx_frame == fx_yaku_start() +
+                                              i * fx_yaku_interval())
+                            play_se(SE_DAHAI);
+                }
             } else if (down & KEY_A) rematch();
             else if (down & KEY_B) g_ui = UI_PLAYERS;
             else if (touch_down) {

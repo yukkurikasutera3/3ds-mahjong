@@ -1,7 +1,7 @@
 {
-  "version": "1.25.0",
-  "version_code": 12500,
-  "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.25.0/mahjong-3ds.cia",
+  "version": "1.25.1",
+  "version_code": 12501,
+  "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.25.1/mahjong-3ds.cia",
   "cia_size": 7312320,
-  "cia_sha256": "ce02daa612876e3f9a451073622e11b965b46632b1b0c00360a9d1bc91e507b4"
+  "cia_sha256": "f8b8da5b32b9a3fe1e02be9501e568d9e2331a73e67563a80f2a04702bea480d"
 }
