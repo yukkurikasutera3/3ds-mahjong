@@ -30,16 +30,18 @@ import sys
 
 RATE = 22050
 XOR_KEY = 0xA5
-# (素材ファイル, 出力名, 最大秒数, 目標ピーク)
+# (素材ファイル, 出力名, 最大秒数, 目標ピーク, 末尾フェード秒)
 ITEMS = [
-    ("dahai1.mp3", "se_dahai.bin", 1.0, 0.89),
-    ("dahai2.mp3", "se_dahai_strong.bin", 1.0, 0.95),
-    ("dahai3_open.mp3", "se_open.bin", 1.5, 0.89),
-    ("tenbo1_riichi.mp3", "se_riichi.bin", 1.0, 0.80),
-    ("tenbo3_pay.mp3", "se_pay.bin", 1.5, 0.85),
-    ("senpai1.mp3", "se_wash.bin", 2.5, 0.80),
-    ("taiko1.mp3", "se_taiko.bin", 2.5, 0.95),
-    ("hyoshigi.mp3", "se_hyoshigi.bin", 1.5, 0.85),
+    ("dahai1.mp3", "se_dahai.bin", 1.0, 0.89, 0.03),
+    ("dahai2.mp3", "se_dahai_strong.bin", 1.0, 0.95, 0.03),
+    ("dahai3_open.mp3", "se_open.bin", 1.5, 0.89, 0.03),
+    ("tenbo1_riichi.mp3", "se_riichi.bin", 1.0, 0.80, 0.03),
+    ("tenbo3_pay.mp3", "se_pay.bin", 1.5, 0.85, 0.03),
+    # 洗牌は局開始のたびに鳴るので短く切る (本人指摘 2026-12-25)。
+    # 途中で切る分、末尾フェードを長めにして唐突に止めない
+    ("senpai1.mp3", "se_wash.bin", 1.4, 0.80, 0.18),
+    ("taiko1.mp3", "se_taiko.bin", 2.5, 0.95, 0.03),
+    ("hyoshigi.mp3", "se_hyoshigi.bin", 1.5, 0.85, 0.03),
 ]
 
 
@@ -71,7 +73,7 @@ def trim(a, max_sec):
     return a[2 * start:2 * end]
 
 
-def normalize_and_fade(a, target_peak):
+def normalize_and_fade(a, target_peak, fade_sec=0.03):
     peak = max((abs(x) for x in a), default=0) / 32768.0
     if peak <= 0:
         return a
@@ -79,7 +81,7 @@ def normalize_and_fade(a, target_peak):
     # 持ち上げ過ぎない (ノイズ床対策)。下げる分は制限しない
     gain = min(gain, 2.5)
     frames = len(a) // 2
-    fade = min(frames, RATE * 3 // 100)  # 末尾30msフェード
+    fade = min(frames, int(RATE * fade_sec))
     out = array.array("h", bytes(len(a) * 2))
     for i in range(frames):
         g = gain
@@ -100,13 +102,13 @@ def main():
     romfs = os.path.join(root, "app-3ds", "romfs")
     os.makedirs(romfs, exist_ok=True)
     missing = []
-    for src, dst, max_sec, peak in ITEMS:
+    for src, dst, max_sec, peak, fade_sec in ITEMS:
         path = os.path.join(src_dir, src)
         if not os.path.exists(path):
             missing.append(src)
             print(f"missing: {src}")
             continue
-        a = normalize_and_fade(trim(decode(path), max_sec), peak)
+        a = normalize_and_fade(trim(decode(path), max_sec), peak, fade_sec)
         data = bytes(b ^ XOR_KEY for b in a.tobytes())
         with open(os.path.join(romfs, dst), "wb") as f:
             f.write(data)

@@ -1,0 +1,182 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<title>3DS麻雀 デザイン改善モック v2</title>
+<style>
+@font-face{font-family:Yuji;src:url(fonts/YujiSyuku.ttf)}
+@font-face{font-family:Shippori;src:url(fonts/ShipporiMincho.ttf)}
+*{box-sizing:border-box}
+body{margin:0;background:#0a0a09;font-family:Shippori,serif;color:#f2ead8}
+.wrap{width:900px;margin:0 auto;padding:26px 50px 40px}
+.label{font-size:19px;color:#cfc6ae;margin:26px 0 10px;letter-spacing:.08em}
+.label b{color:#e8c87a;font-weight:normal}
+.screen{position:relative;overflow:hidden;margin:0 auto;
+ background:
+  radial-gradient(120% 90% at 50% 0%,rgba(232,200,122,.14),transparent 55%),
+  radial-gradient(140% 120% at 50% 115%,rgba(0,0,0,.55),transparent 60%),
+  repeating-linear-gradient(45deg,rgba(255,255,255,.016) 0 2px,transparent 2px 7px),
+  repeating-linear-gradient(-45deg,rgba(0,0,0,.05) 0 2px,transparent 2px 7px),
+  linear-gradient(180deg,#17402e,#0d2b1f 55%,#081f16);
+ box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 0 0 1px rgba(201,164,92,.35)}
+.screen::after{content:"";position:absolute;inset:12px;border:1px solid rgba(201,164,92,.28);pointer-events:none}
+.top{width:800px;height:480px}
+.bottom{width:640px;height:480px}
+.head{font-family:Yuji,serif;color:#f0d896;text-shadow:0 2px 10px rgba(0,0,0,.6)}
+.sub{color:#b9c4b2}
+.plate{position:absolute;border-radius:14px;
+ background:linear-gradient(180deg,rgba(38,52,44,.92),rgba(16,26,21,.94) 55%,rgba(10,18,14,.96));
+ border:1px solid rgba(201,164,92,.45);
+ box-shadow:0 10px 24px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,240,200,.22)}
+.plate.sel{border-color:#e8c87a;background:linear-gradient(180deg,rgba(74,62,34,.95),rgba(34,36,24,.96));
+ box-shadow:0 10px 26px rgba(0,0,0,.5),0 0 0 1px rgba(232,200,122,.35),0 0 28px rgba(232,200,122,.18),inset 0 1px 0 rgba(255,240,200,.4)}
+.plate.sel::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:5px;border-radius:3px;background:#c73e2e}
+.pill{display:inline-block;border-radius:999px;padding:3px 14px;border:1px solid rgba(201,164,92,.5);color:#d8cba4}
+.pill.on{background:#e8c87a;color:#241a08;border-color:#e8c87a}
+.tileimg{border-radius:4px;box-shadow:0 2px 5px rgba(0,0,0,.45)}
+.tile{position:absolute;filter:drop-shadow(0 6px 8px rgba(0,0,0,.5))}
+.rule{height:1px;background:linear-gradient(90deg,transparent,#c9a45c,transparent)}
+/* slider */
+.slider{position:absolute;height:10px;border-radius:5px;background:rgba(0,0,0,.55);box-shadow:inset 0 1px 3px rgba(0,0,0,.8),0 1px 0 rgba(255,240,200,.15)}
+.slider .fill{height:100%;border-radius:5px;background:linear-gradient(90deg,#8a6d2f,#e8c87a)}
+.slider .knob{position:absolute;top:50%;width:30px;height:30px;border-radius:50%;transform:translate(-50%,-50%);
+ background:radial-gradient(circle at 35% 30%,#fff3d0,#e8c87a 55%,#9a7a38);border:1px solid #6b5524;box-shadow:0 4px 10px rgba(0,0,0,.55)}
+.notes{width:800px;margin:34px auto 0;line-height:1.9;font-size:18px;color:#d8d0ba}
+.notes b{color:#e8c87a;font-weight:normal}
+.sw{display:inline-block;width:22px;height:22px;border-radius:5px;vertical-align:-4px;margin-right:6px;border:1px solid rgba(255,255,255,.25)}
+</style></head><body><div class="wrap">
+
+<p class="label"><b>場面1</b>　タイトル（上画面 400×240を2倍）</p>
+<section class="top screen">
+  <div class="sub" style="position:absolute;left:56px;top:52px;font-size:21px;letter-spacing:.55em">3 D S</div>
+  <div class="head" style="position:absolute;left:48px;top:82px;font-size:132px;line-height:1">麻雀</div>
+  <div class="rule" style="position:absolute;left:56px;top:244px;width:330px"></div>
+  <div style="position:absolute;left:56px;top:266px;font-size:24px;letter-spacing:.18em;color:#e6dcc0">清一色三十六枚・短期決戦</div>
+  <div class="sub" style="position:absolute;left:56px;top:312px;font-size:19px;line-height:1.7">何切る／待ち牌あて／点数シミュレーション<br>ローカル役・自作役・青天井</div>
+  <img class="tile" src="../app-3ds/gfx/m1.png" style="right:196px;top:96px;width:104px;transform:rotate(-9deg)">
+  <img class="tile" src="../app-3ds/gfx/s1.png" style="right:118px;top:78px;width:112px;transform:rotate(2deg)">
+  <img class="tile" src="../app-3ds/gfx/z7.png" style="right:44px;top:104px;width:104px;transform:rotate(10deg)">
+  <div style="position:absolute;left:56px;bottom:40px;font-size:18px;color:#93a58f">v1.24.2</div>
+  <div style="position:absolute;right:56px;bottom:40px;font-size:18px;color:#93a58f">SELECT　アップデート</div>
+</section>
+
+<p class="label"><b>場面2</b>　人数選択（下画面 320×240を2倍）</p>
+<section class="bottom screen">
+  <div class="head" style="position:absolute;left:44px;top:30px;font-size:38px">遊ぶ人数は？</div>
+  <div class="plate" style="right:40px;top:28px;width:58px;height:58px;border-radius:50%;text-align:center;line-height:56px;font-size:30px;color:#e8c87a">⚙</div>
+  <div class="sub" style="position:absolute;right:34px;top:94px;width:72px;text-align:center;font-size:16px">設定</div>
+
+  <div class="plate" style="left:40px;top:104px;width:462px;height:76px"></div>
+  <div style="position:absolute;left:68px;top:120px;font-size:34px">1人</div>
+  <div class="sub" style="position:absolute;left:160px;top:130px;font-size:20px">何切る・待ち牌あて</div>
+
+  <div class="plate sel" style="left:40px;top:194px;width:462px;height:76px"></div>
+  <div style="position:absolute;left:68px;top:210px;font-size:34px;color:#f0d896">2人</div>
+  <div style="position:absolute;left:160px;top:220px;font-size:20px;color:#e6dcc0">清一色36枚・17歩</div>
+  <img class="tile" src="../app-3ds/gfx/s5.png" style="left:414px;top:204px;width:42px">
+  <img class="tile" src="../app-3ds/gfx/s6.png" style="left:448px;top:204px;width:42px">
+
+  <div class="plate" style="left:40px;top:284px;width:462px;height:76px"></div>
+  <div style="position:absolute;left:68px;top:300px;font-size:34px">3人</div>
+  <div class="sub" style="position:absolute;left:160px;top:310px;font-size:20px">通常ルール</div>
+
+  <div class="plate" style="left:40px;top:374px;width:462px;height:76px"></div>
+  <div style="position:absolute;left:68px;top:390px;font-size:34px">4人</div>
+  <div class="sub" style="position:absolute;left:160px;top:400px;font-size:20px">通常ルール</div>
+
+  <div class="plate" style="right:40px;top:194px;width:92px;height:166px;text-align:center">
+    <div style="margin-top:22px;font-size:21px;line-height:1.5;color:#f0d896">前回<br>再開</div>
+    <div class="sub" style="margin-top:14px;font-size:16px;line-height:1.6">Y<br>2人<br>清一色</div>
+  </div>
+</section>
+
+<p class="label"><b>場面3</b>　対局（上画面）</p>
+<section class="top screen">
+  <div class="plate" style="left:36px;top:32px;width:170px;height:64px;padding:10px 18px">
+    <div class="sub" style="font-size:16px">ドラ表示</div>
+    <img class="tileimg" src="../app-3ds/gfx/p5.png" style="width:34px;vertical-align:middle;margin-top:2px">
+    <span style="font-size:20px;margin-left:8px">→ 6筒</span>
+  </div>
+  <div style="position:absolute;right:48px;top:38px;text-align:right">
+    <div style="font-size:22px">西　CPU</div>
+    <div class="sub" style="font-size:19px;margin-top:4px">24,000点</div>
+  </div>
+  <!-- 相手の河 -->
+  <div style="position:absolute;left:252px;top:118px;transform:rotate(180deg)">
+    <img class="tileimg" src="../app-3ds/gfx/s2.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s9.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s1.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s8.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s3.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s7.png" style="width:40px">
+  </div>
+  <!-- 中央 -->
+  <div class="plate" style="left:316px;top:196px;width:168px;height:168px;border-radius:24px;text-align:center">
+    <div class="head" style="font-size:40px;margin-top:24px">東一局</div>
+    <div class="sub" style="font-size:18px;margin-top:8px;line-height:1.6">山 残り 12枚<br>0本場　供託 1,000</div>
+  </div>
+  <!-- 自分の河 -->
+  <div style="position:absolute;left:252px;top:382px">
+    <img class="tileimg" src="../app-3ds/gfx/s9.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s1.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s4.png" style="width:40px;transform:rotate(90deg)"><img class="tileimg" src="../app-3ds/gfx/s8.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s2.png" style="width:40px">
+  </div>
+  <div style="position:absolute;left:48px;bottom:38px">
+    <div style="font-size:22px">東　あなた</div>
+    <div class="sub" style="font-size:19px;margin-top:4px">26,000点</div>
+  </div>
+  <div class="pill on" style="position:absolute;right:48px;bottom:42px;font-size:18px">リーチ</div>
+</section>
+
+<p class="label"><b>場面4</b>　対局（下画面）</p>
+<section class="bottom screen">
+  <div class="plate" style="left:32px;top:28px;width:400px;height:150px;padding:16px 22px">
+    <div style="font-size:20px;color:#f0d896">聴牌　待ち 2・5・8索</div>
+    <div class="sub" style="font-size:18px;margin-top:10px;line-height:1.7">残り 3・2・4枚（計9枚）<br>狙い　★清一色 ＞ 平和</div>
+  </div>
+  <div class="plate" style="right:32px;top:28px;width:132px;height:66px;text-align:center;line-height:64px;font-size:24px">鳴きなし</div>
+  <div class="plate sel" style="right:32px;top:108px;width:132px;height:66px;text-align:center;line-height:64px;font-size:24px;color:#f0d896">自動和了</div>
+  <div style="position:absolute;left:32px;top:206px;font-size:19px" class="sub">おすすめ切り　4索</div>
+  <!-- 手牌 -->
+  <div style="position:absolute;left:24px;bottom:34px">
+    <img class="tileimg" src="../app-3ds/gfx/s2.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s3.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s4.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s5.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s5.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s6.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s7.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s7.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s8.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s8.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s9.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s9.png" style="width:40px"><img class="tileimg" src="../app-3ds/gfx/s9.png" style="width:40px">
+    <span style="display:inline-block;width:40px"></span>
+    <img class="tileimg" src="../app-3ds/gfx/s5.png" style="width:40px;transform:translateY(-14px);filter:drop-shadow(0 0 10px rgba(232,200,122,.85))">
+  </div>
+</section>
+
+<p class="label"><b>場面5</b>　設定・音量スライダー（下画面）</p>
+<section class="bottom screen">
+  <div class="head" style="position:absolute;left:0;top:26px;width:640px;text-align:center;font-size:36px">設定</div>
+  <div class="plate" style="left:36px;top:24px;width:92px;height:48px;text-align:center;line-height:46px;font-size:20px">◀ 戻る</div>
+
+  <div class="plate sel" style="left:36px;top:92px;width:568px;height:92px"></div>
+  <div style="position:absolute;left:64px;top:108px;font-size:25px;color:#f0d896">BGM音量</div>
+  <div style="position:absolute;right:64px;top:104px;font-size:30px;color:#f0d896">70</div>
+  <div class="slider" style="left:64px;top:152px;width:440px">
+    <div class="fill" style="width:70%"></div><div class="knob" style="left:70%"></div>
+  </div>
+  <div class="sub" style="position:absolute;right:64px;top:140px;font-size:17px">◀ ▶</div>
+
+  <div class="plate" style="left:36px;top:198px;width:568px;height:92px"></div>
+  <div style="position:absolute;left:64px;top:214px;font-size:25px">効果音音量</div>
+  <div style="position:absolute;right:64px;top:210px;font-size:30px">85</div>
+  <div class="slider" style="left:64px;top:258px;width:440px">
+    <div class="fill" style="width:85%"></div><div class="knob" style="left:85%"></div>
+  </div>
+  <div class="sub" style="position:absolute;right:64px;top:246px;font-size:17px">◀ ▶</div>
+
+  <div class="plate" style="left:36px;top:306px;width:568px;height:62px"></div>
+  <div style="position:absolute;left:64px;top:322px;font-size:23px">アシスト</div>
+  <div style="position:absolute;right:64px;top:320px;font-size:20px"><span class="pill">標準</span> <span class="pill on">高打点</span></div>
+
+  <div class="plate" style="left:36px;top:380px;width:568px;height:62px"></div>
+  <div style="position:absolute;left:64px;top:396px;font-size:23px">青天井</div>
+  <div style="position:absolute;right:64px;top:394px;font-size:20px"><span class="pill on">OFF</span> <span class="pill">ON</span></div>
+</section>
+
+<div class="notes">
+<b>変える点</b><br>
+<span class="sw" style="background:#0d2b1f"></span>背景：平坦な緑 → 深いフェルト＋ビネット＋細かい織り目＋真鍮の細枠<br>
+<span class="sw" style="background:#101a15"></span>プレート：紺の角ばった箱 → 漆黒の角丸＋柔らかい影。選択中は真鍮色に光り、左に朱の印<br>
+<span class="sw" style="background:#e8c87a"></span>文字：黄色 → 生成り＋真鍮色。見出しは筆文字を大きく、説明は小さく落として階層を作る<br>
+・余白を増やし、1画面の情報量を減らす（設定はページ送り）<br>
+・牌そのものを主役にする（タイトルの扇状配置、選択行の牌）<br><br>
+<b>音量調整</b><br>
+・BGM／効果音を別々に 0〜100、5刻み。スライダーをタップ／ドラッグ、◀▶でも変更<br>
+・0でOFF表示。BGMはその場で反映、効果音は変更時に打牌音で試聴<br>
+・settings.txtに bgm_volume／se_volume で保存（既存のON/OFFは移行）<br>
+・対局・リーチの曲ごとの音量比（控えめ等）はそのまま、全体に倍率を掛ける
+</div>
+
+</div></body></html>

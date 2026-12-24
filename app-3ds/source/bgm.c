@@ -46,6 +46,7 @@ typedef struct {
 
 static BgmTrack g_tracks[BGM_TRACKS];
 static bool g_bgm_ready = false;
+static float g_bgm_master = 1.0f;
 static bool g_ndsp_inited = false;
 static aptHookCookie g_bgm_hook;
 
@@ -189,7 +190,7 @@ void bgm_update(BgmMode mode)
         bool want_active;
         if (!t->ready) continue;
         /* mode: 1=メニュー / 2=対局 / 3=リーチ (track0..2) / 0=無音 */
-        target = (mode == i + 1) ? g_bgm_target_volume[i] : 0.0f;
+        target = (mode == i + 1) ? g_bgm_target_volume[i] * g_bgm_master : 0.0f;
         want_active = target > 0.0f || t->volume > 0.0f;
         if (want_active && !t->active) {
             t->active = true;
@@ -204,11 +205,13 @@ void bgm_update(BgmMode mode)
             }
         }
         if (t->volume < target) {
-            t->volume += BGM_FADE_IN_STEP;
+            float step = (target - t->volume) * 0.25f;
+            t->volume += step > BGM_FADE_IN_STEP ? step : BGM_FADE_IN_STEP;
             if (t->volume > target) t->volume = target;
             bgm_set_volume(i, t->volume);
         } else if (t->volume > target) {
-            t->volume -= BGM_FADE_OUT_STEP;
+            float step = (t->volume - target) * 0.25f;
+            t->volume -= step > BGM_FADE_OUT_STEP ? step : BGM_FADE_OUT_STEP;
             if (t->volume < target) t->volume = target;
             bgm_set_volume(i, t->volume);
         }
@@ -248,6 +251,13 @@ void bgm_exit(void)
         ndspExit();
         g_ndsp_inited = false;
     }
+}
+
+void bgm_set_master_volume(float v)
+{
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    g_bgm_master = v;
 }
 
 bool bgm_is_ready(void)

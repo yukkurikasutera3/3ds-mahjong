@@ -11,7 +11,7 @@
  * 末尾から先頭へ戻る継ぎ目が分からないようにしてある。
  * 場面が変わるとクロスフェードで切り替わり、結果画面では
  * フェードアウトする。無音の曲はデコードを止める。
- * 設定でOFFにできる (settings.txt の bgm_on)。 */
+ * 設定で音量調整できる (settings.txt の bgm_volume、0でOFF)。 */
 typedef enum {
     BGM_OFF = 0,    /* 無音 (結果・設定OFF) */
     BGM_MENU,       /* メニュー系画面 */
@@ -21,5 +21,7 @@ typedef enum {
 
 void bgm_init(void);
 void bgm_update(BgmMode mode);
+/* 全体音量倍率 0..1 (曲ごとの音量比に掛ける。設定の音量調整用) */
+void bgm_set_master_volume(float v);
 void bgm_exit(void);
 bool bgm_is_ready(void);

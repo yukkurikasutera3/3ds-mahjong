@@ -38,6 +38,7 @@ static int g_next_ch = 0;
 #define SE_DELAY_MAX 4
 static struct { SeId id; int frames; } g_delayed[SE_DELAY_MAX];
 static bool g_se_ready = false;
+static float g_se_master = 1.0f;
 static aptHookCookie g_se_hook;
 
 static void se_apt_hook(APT_HookType hook, void *param)
@@ -120,8 +121,8 @@ void se_play(SeId id)
     ch = SE_CH_FIRST + slot;
     ndspChnWaveBufClear(ch);
     memset(mix, 0, sizeof(mix));
-    mix[0] = g_se_volume[id];
-    mix[1] = g_se_volume[id];
+    mix[0] = g_se_volume[id] * g_se_master;
+    mix[1] = g_se_volume[id] * g_se_master;
     ndspChnSetMix(ch, mix);
     memset(&g_wave[slot], 0, sizeof(g_wave[slot]));
     g_wave[slot].data_pcm16 = g_clips[id].data;
@@ -146,6 +147,13 @@ void se_exit(void)
         }
     }
     /* ndspExit は bgm_exit 側に任せる (二重終了を避ける) */
+}
+
+void se_set_master_volume(float v)
+{
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    g_se_master = v;
 }
 
 bool se_is_ready(void)

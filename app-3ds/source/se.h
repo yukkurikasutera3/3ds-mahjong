@@ -24,5 +24,7 @@ void se_init(void);
 void se_play(SeId id);
 void se_play_delayed(SeId id, int frames);
 void se_update(void);
+/* 全体音量倍率 0..1 (音ごとの音量に掛ける。設定の音量調整用) */
+void se_set_master_volume(float v);
 void se_exit(void);
 bool se_is_ready(void);

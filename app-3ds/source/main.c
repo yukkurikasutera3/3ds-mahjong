@@ -64,19 +64,19 @@ static int clamp_count(int v, int cap)
 }
 
 /* ---------- 色 ---------- */
-#define COL_BG_TOP     C2D_Color32(0x1E, 0x5C, 0x40, 0xFF)  /* 卓の緑 */
-#define COL_BG_BOT     C2D_Color32(0x14, 0x3D, 0x2A, 0xFF)
-#define COL_PANEL      C2D_Color32(0x0E, 0x2E, 0x20, 0xFF)
-#define COL_WHITE      C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
+#define COL_BG_TOP     C2D_Color32(0x17, 0x40, 0x2E, 0xFF)  /* 深いフェルト (v1.25 デザインv2) */
+#define COL_BG_BOT     C2D_Color32(0x0D, 0x2B, 0x1F, 0xFF)
+#define COL_PANEL      C2D_Color32(0x10, 0x1A, 0x15, 0xFF)
+#define COL_WHITE      C2D_Color32(0xF2, 0xEA, 0xD8, 0xFF)  /* 生成り */
 #define COL_BLACK      C2D_Color32(0x18, 0x18, 0x18, 0xFF)
 #define COL_TILE_FACE  C2D_Color32(0xF8, 0xF4, 0xE8, 0xFF)
 #define COL_TILE_EDGE  C2D_Color32(0x60, 0x58, 0x48, 0xFF)
 #define COL_TILE_BACK  C2D_Color32(0xD8, 0x6A, 0x20, 0xFF)
-#define COL_TILE_SEL   C2D_Color32(0xFF, 0xD5, 0x40, 0xFF)
+#define COL_TILE_SEL   C2D_Color32(0xE8, 0xC8, 0x7A, 0xFF)
 #define COL_BTN        C2D_Color32(0x2E, 0x7C, 0xB0, 0xFF)
 #define COL_BTN_OFF    C2D_Color32(0x55, 0x5F, 0x5A, 0xFF)
 #define COL_BTN_RON    C2D_Color32(0xC0, 0x30, 0x28, 0xFF)
-#define COL_ACCENT     C2D_Color32(0xFF, 0xD5, 0x40, 0xFF)
+#define COL_ACCENT     C2D_Color32(0xE8, 0xC8, 0x7A, 0xFF)  /* 真鍮色 */
 #define COL_MAN        C2D_Color32(0x8B, 0x1A, 0x1A, 0xFF)
 #define COL_PIN        C2D_Color32(0x1A, 0x3F, 0x8B, 0xFF)
 #define COL_SOU        C2D_Color32(0x1E, 0x6B, 0x30, 0xFF)
@@ -218,50 +218,100 @@ static void draw_head_center(float cx, float y, float scale, u32 color, const ch
  * 四隅の金L字。selected 時は金縁を明るくし左に青緑のアクセント帯。
  * 設定画面・アシストパネル・補助ボタンで共通に使う。
  */
-#define COL_PLATE_BORDER     C2D_Color32(0x8A, 0x6D, 0x2F, 0xFF)
-#define COL_PLATE_BORDER_SEL C2D_Color32(0xE8, 0xC8, 0x5A, 0xFF)
-#define COL_PLATE_TOP        C2D_Color32(0x1C, 0x34, 0x42, 0xFF)
-#define COL_PLATE_MID        C2D_Color32(0x10, 0x22, 0x2E, 0xFF)
-#define COL_PLATE_BOT        C2D_Color32(0x08, 0x14, 0x1C, 0xFF)
-#define COL_PLATE_TEAL       C2D_Color32(0x3E, 0xD8, 0xC8, 0xFF)
-#define COL_PLATE_TEAL_DIM   C2D_Color32(0x1E, 0x6B, 0x62, 0xFF)
+#define COL_PLATE_BORDER     C2D_Color32(0xC9, 0xA4, 0x5C, 0xFF)
+#define COL_PLATE_BORDER_SEL C2D_Color32(0xE8, 0xC8, 0x7A, 0xFF)
+#define COL_PLATE_TOP        C2D_Color32(0x26, 0x34, 0x2C, 0xFF)
+#define COL_PLATE_MID        C2D_Color32(0x10, 0x1A, 0x15, 0xFF)
+#define COL_PLATE_BOT        C2D_Color32(0x0A, 0x12, 0x0E, 0xFF)
+#define COL_PLATE_TEAL       C2D_Color32(0xE8, 0xC8, 0x7A, 0xFF)  /* 旧青緑アクセントは真鍮へ統一 */
+#define COL_PLATE_TEAL_DIM   C2D_Color32(0x4A, 0x3E, 0x22, 0xFF)
 #define COL_PLATE_GOLD_DIM   C2D_Color32(0x6B, 0x55, 0x24, 0xFF)
+
+/* 角丸矩形 (矩形+四隅の円)。プレートとスライダーで使う */
+static void draw_rounded(float x, float y, float w, float h, float r, u32 col)
+{
+    if (r > w / 2.0f) r = w / 2.0f;
+    if (r > h / 2.0f) r = h / 2.0f;
+    if (r < 0) r = 0;
+    C2D_DrawRectSolid(x + r, y, 0.5f, w - 2 * r, h, col);
+    C2D_DrawRectSolid(x, y + r, 0.5f, w, h - 2 * r, col);
+    C2D_DrawCircleSolid(x + r, y + r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + w - r, y + r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + r, y + h - r, 0.5f, r, col);
+    C2D_DrawCircleSolid(x + w - r, y + h - r, 0.5f, r, col);
+}
+
+/*
+ * 背景 (デザインv2): 深いフェルトの縦グラデーション + 上部の
+ * 温かい光 + 下部のビネット + 真鍮の細枠。全画面共通。
+ * w は 400 (上) か 320 (下)。
+ */
+static void draw_background(float w)
+{
+    int i;
+    const u32 bands[6] = {
+        C2D_Color32(0x17, 0x40, 0x2E, 0xFF),
+        C2D_Color32(0x15, 0x3A, 0x2A, 0xFF),
+        C2D_Color32(0x13, 0x34, 0x25, 0xFF),
+        C2D_Color32(0x10, 0x2E, 0x21, 0xFF),
+        C2D_Color32(0x0D, 0x27, 0x1C, 0xFF),
+        C2D_Color32(0x08, 0x1F, 0x16, 0xFF)
+    };
+    for (i = 0; i < 6; i++)
+        C2D_DrawRectSolid(0, i * 40.0f, 0.5f, w, 40.0f, bands[i]);
+    /* 上部の光 (真鍮色を薄く重ねた同心円) */
+    C2D_DrawCircleSolid(w / 2.0f, -70.0f, 0.5f, 190.0f,
+                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x12));
+    C2D_DrawCircleSolid(w / 2.0f, -70.0f, 0.5f, 130.0f,
+                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x12));
+    /* 織り目: 疎な点描 (重くならない密度) */
+    {
+        float x, y;
+        for (y = 10.0f; y < 240.0f; y += 18.0f)
+            for (x = ((int)(y / 18.0f) % 2) ? 9.0f : 18.0f; x < w; x += 18.0f)
+                C2D_DrawRectSolid(x, y, 0.5f, 2.0f, 1.0f,
+                                  C2D_Color32(0xFF, 0xFF, 0xFF, 0x0A));
+    }
+    /* 真鍮の細枠 */
+    {
+        u32 frame = C2D_Color32(0xC9, 0xA4, 0x5C, 0x66);
+        C2D_DrawRectSolid(6, 6, 0.5f, w - 12, 1, frame);
+        C2D_DrawRectSolid(6, 233, 0.5f, w - 12, 1, frame);
+        C2D_DrawRectSolid(6, 6, 0.5f, 1, 228, frame);
+        C2D_DrawRectSolid(w - 7, 6, 0.5f, 1, 228, frame);
+    }
+}
 
 static void draw_plate(float x, float y, float w, float h, int selected)
 {
     u32 border = selected ? COL_PLATE_BORDER_SEL : COL_PLATE_BORDER;
-    u32 inner = selected ? COL_PLATE_TEAL_DIM : COL_PLATE_GOLD_DIM;
+    float r = h < 28.0f ? 6.0f : 9.0f;
     float band = (h - 2) / 3.0f;
-    /* 影 */
-    C2D_DrawRectSolid(x + 2, y + 3, 0.5f, w, h,
-                      C2D_Color32(0x00, 0x00, 0x00, 0x78));
-    /* 金縁 */
-    C2D_DrawRectSolid(x, y, 0.5f, w, h, border);
-    /* 縦グラデーション (3帯) */
-    C2D_DrawRectSolid(x + 1, y + 1, 0.5f, w - 2, band, COL_PLATE_TOP);
-    C2D_DrawRectSolid(x + 1, y + 1 + band, 0.5f, w - 2, band, COL_PLATE_MID);
-    C2D_DrawRectSolid(x + 1, y + 1 + band * 2, 0.5f, w - 2,
-                      h - 2 - band * 2, COL_PLATE_BOT);
+    /* 柔らかい影 */
+    draw_rounded(x + 2, y + 3, w, h, r,
+                 C2D_Color32(0x00, 0x00, 0x00, 0x78));
+    /* 真鍮の縁 */
+    draw_rounded(x, y, w, h, r, border);
+    /* 漆黒の地 (縦グラデーション3帯、角丸の内側) */
+    if (selected) {
+        draw_rounded(x + 1, y + 1, w - 2, h - 2, r - 1,
+                     C2D_Color32(0x4A, 0x3E, 0x22, 0xFF));
+        draw_rounded(x + 1, y + 1 + band, w - 2, h - 2 - band, r - 1,
+                     C2D_Color32(0x22, 0x24, 0x18, 0xFF));
+    } else {
+        draw_rounded(x + 1, y + 1, w - 2, h - 2, r - 1, COL_PLATE_TOP);
+        draw_rounded(x + 1, y + 1 + band, w - 2, h - 2 - band, r - 1,
+                     COL_PLATE_MID);
+        draw_rounded(x + 1, y + 1 + band * 2, w - 2, h - 2 - band * 2,
+                     r - 1, COL_PLATE_BOT);
+    }
     /* 上端ハイライト */
-    C2D_DrawRectSolid(x + 2, y + 2, 0.5f, w - 4, 1,
+    C2D_DrawRectSolid(x + r, y + 2, 0.5f, w - 2 * r, 1,
                       C2D_Color32(0xFF, 0xF0, 0xC8, selected ? 0xB4 : 0x5A));
-    /* 内側細線 */
-    C2D_DrawRectSolid(x + 3, y + 3, 0.5f, w - 6, 1, inner);
-    C2D_DrawRectSolid(x + 3, y + h - 4, 0.5f, w - 6, 1, inner);
-    C2D_DrawRectSolid(x + 3, y + 3, 0.5f, 1, h - 6, inner);
-    C2D_DrawRectSolid(x + w - 4, y + 3, 0.5f, 1, h - 6, inner);
-    /* 四隅の金L字 */
-    C2D_DrawRectSolid(x, y, 0.5f, 9, 2, border);
-    C2D_DrawRectSolid(x, y, 0.5f, 2, 9, border);
-    C2D_DrawRectSolid(x + w - 9, y, 0.5f, 9, 2, border);
-    C2D_DrawRectSolid(x + w - 2, y, 0.5f, 2, 9, border);
-    C2D_DrawRectSolid(x, y + h - 2, 0.5f, 9, 2, border);
-    C2D_DrawRectSolid(x, y + h - 9, 0.5f, 2, 9, border);
-    C2D_DrawRectSolid(x + w - 9, y + h - 2, 0.5f, 9, 2, border);
-    C2D_DrawRectSolid(x + w - 2, y + h - 9, 0.5f, 2, 9, border);
-    /* 選択時の左アクセント帯 */
-    if (selected)
-        C2D_DrawRectSolid(x + 1, y + 4, 0.5f, 3, h - 8, COL_PLATE_TEAL);
+    /* 選択時は左に朱の印 */
+    if (selected && h >= 18.0f)
+        draw_rounded(x + 2, y + 6, 4, h - 12, 2,
+                     C2D_Color32(0xC7, 0x3E, 0x2E, 0xFF));
 }
 
 /*
@@ -738,15 +788,17 @@ static char g_msg[128] = "";
 static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
 static int g_aotenjou = 0;      /* 青天井トグル (満貫打ち切りなし) */
-static int g_bgm_on = 1;        /* メニューBGM (v1.24.0、既定ON) */
-static int g_se_on = 1;         /* 効果音 (既定ON) */
+static int g_bgm_on = 1;        /* 旧ON/OFF (音量0と等価、互換用) */
+static int g_se_on = 1;
+static int g_bgm_volume = 100;  /* BGM音量 0..100 (v1.25、既定は従来の聞こえ方) */
+static int g_se_volume = 100;   /* 効果音音量 0..100 */
 static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既定1枚) */
 static void set_msg(const char *fmt, ...);
 /* 効果音は設定OFFなら鳴らさない。素材が無いビルドでも無音で通る */
-static void play_se(SeId id) { if (g_se_on) se_play(id); }
+static void play_se(SeId id) { if (g_se_volume > 0) se_play(id); }
 static void play_se_delayed(SeId id, int frames)
 {
-    if (g_se_on) se_play_delayed(id, frames);
+    if (g_se_volume > 0) se_play_delayed(id, frames);
 }
 static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
 
@@ -840,8 +892,10 @@ static void settings_save(void)
     fprintf(f, "auto_win=%d\n", g_auto_win);
     fprintf(f, "aotenjou=%d\n", g_aotenjou);
     fprintf(f, "aka_count=%d\n", g_aka_count);
-    fprintf(f, "bgm_on=%d\n", g_bgm_on);
-    fprintf(f, "se_on=%d\n", g_se_on);
+    fprintf(f, "bgm_on=%d\n", g_bgm_volume > 0);
+    fprintf(f, "se_on=%d\n", g_se_volume > 0);
+    fprintf(f, "bgm_volume=%d\n", g_bgm_volume);
+    fprintf(f, "se_volume=%d\n", g_se_volume);
     fprintf(f, "notice_seen=%d\n", g_notice_seen);
     fprintf(f, "last_players=%d\n", g_last_players);
     fprintf(f, "suit=%d\n", g_suit_sel);
@@ -940,6 +994,7 @@ static void settings_load(void)
     FILE *f = fopen(SETTINGS_PATH, "r");
     char line[64];
     int local_mask_seen = 0;
+    int bgm_volume_seen = 0, se_volume_seen = 0;
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         int v;
@@ -955,10 +1010,22 @@ static void settings_load(void)
             g_aotenjou = !!v;
         else if (settings_parse_int(line, "aka_count", &v))
             g_aka_count = v < 0 ? 0 : (v > MJG_MAX_AKA ? MJG_MAX_AKA : v);
-        else if (settings_parse_int(line, "bgm_on", &v))
+        else if (settings_parse_int(line, "bgm_volume", &v)) {
+            g_bgm_volume = v < 0 ? 0 : (v > 100 ? 100 : v);
+            bgm_volume_seen = 1;
+        }
+        else if (settings_parse_int(line, "se_volume", &v)) {
+            g_se_volume = v < 0 ? 0 : (v > 100 ? 100 : v);
+            se_volume_seen = 1;
+        }
+        else if (settings_parse_int(line, "bgm_on", &v)) {
             g_bgm_on = !!v;
-        else if (settings_parse_int(line, "se_on", &v))
+            if (!bgm_volume_seen && !v) g_bgm_volume = 0;
+        }
+        else if (settings_parse_int(line, "se_on", &v)) {
             g_se_on = !!v;
+            if (!se_volume_seen && !v) g_se_volume = 0;
+        }
         else if (settings_parse_int(line, "notice_seen", &v))
             g_notice_seen = !!v;
         else if (settings_parse_int(line, "last_players", &v))
@@ -1517,7 +1584,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
  * 下画面=操作、上画面=説明・プレビュー。◀▶●はフォントに無いため
  * 三角形・円の図形で描く。判定矩形はプレート矩形そのもの。
  */
-#define COL_DIM_TEXT C2D_Color32(0xB8, 0xC8, 0xC0, 0xFF)
+#define COL_DIM_TEXT C2D_Color32(0xB9, 0xC4, 0xB2, 0xFF)
 #define COL_FAINT    C2D_Color32(0x5A, 0x6E, 0x66, 0xFF)
 
 /* 戻るボタン (x12 y6 w56 h22)。モード/ルール/設定で共通 */
@@ -1569,14 +1636,31 @@ static void draw_page_dots(float cx, float y, int page, int pages)
 
 static void draw_home_top(const char *sub)
 {
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
-    draw_head_center(200, 40, 1.4f, COL_WHITE, "3DS 麻雀");
-    draw_text_center(200, 92, 0.7f, COL_WHITE, "%s", sub);
-    draw_text_center(200, 130, 0.6f, COL_ACCENT, "アシスト: %s",
-                     assist_mode_name(g_assist_mode));
-    draw_text_center(200, 200, 0.5f, COL_WHITE,
-                     "v" APP_VERSION " / SELECT: 更新確認 / START: 終了");
-    draw_text_center(200, 220, 0.45f, COL_WHITE, "FONT: %s", g_font_source);
+    draw_background(400);
+    /* 牌を扇状に (右側)。牌画像そのまま、枠は足さない */
+    draw_tile_tex(252, 52, 52, 0, MJ_SUIT_MAN, 1, -0.16f, COL_WHITE, 0.0f);
+    draw_tile_tex(300, 42, 56, 0, MJ_SUIT_SOU, 1, 0.03f, COL_WHITE, 0.0f);
+    draw_tile_tex(348, 56, 52, 8, MJ_SUIT_PIN, 1, 0.18f, COL_WHITE, 0.0f);
+    draw_text(28, 26, 0.5f, COL_DIM_TEXT, "3 D S");
+    draw_head(24, 44, 2.2f, COL_ACCENT, "麻雀");
+    /* 真鍮の罫 */
+    {
+        int i;
+        for (i = 0; i < 16; i++)
+            C2D_DrawRectSolid(28 + i * 10, 122, 0.5f, 10, 1,
+                              C2D_Color32(0xC9, 0xA4, 0x5C,
+                                          (u8)(0xFF - i * 12)));
+    }
+    draw_text(28, 132, 0.62f, COL_WHITE, "%s", sub);
+    draw_text(28, 158, 0.5f, COL_DIM_TEXT,
+              "何切る / 待ち牌あて / 点数シミュレーション");
+    draw_text(28, 178, 0.5f, COL_DIM_TEXT,
+              "ローカル役・自作役・青天井");
+    draw_text(28, 212, 0.45f, COL_DIM_TEXT, "v%s", APP_VERSION);
+    draw_text(196, 212, 0.45f, COL_DIM_TEXT,
+              "SELECT 更新確認 / START 終了");
+    draw_text(28, 226, 0.38f, COL_FAINT, "FONT: %s / アシスト: %s",
+              g_font_source, assist_mode_name(g_assist_mode));
 }
 
 /* --- 初回注意書き --- */
@@ -1586,7 +1670,7 @@ static void draw_home_top(const char *sub)
 #define NOTICE_OK_H 40
 static void draw_notice_bottom(void)
 {
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_head(24, 12, 0.65f, COL_ACCENT, "はじめに");
     draw_plate(24, 44, 272, 116, 0);
     draw_text(42, 62, 0.58f, COL_WHITE, "相手はCPUのみです。");
@@ -1624,7 +1708,7 @@ static const char *const g_player_descs[4] = {
 static void draw_players_bottom(void)
 {
     int i, k;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_head(24, 12, 0.65f, COL_ACCENT, "遊ぶ人数は？");
     draw_text(252, 16, 0.42f, COL_WHITE, "A で決定");
     for (i = 0; i < 4; i++) {
@@ -1753,7 +1837,7 @@ static void draw_modes_top(void)
         if (sel >= n) sel = n - 1;
         m = &g_modes[idx[sel]];
     }
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head_center(200, 30, 1.0f, COL_ACCENT, "%s", m->name);
     draw_text_center(200, 76, 0.6f, COL_WHITE, "%s", m->long1);
     if (m->long2[0])
@@ -1779,7 +1863,7 @@ static void draw_modes_bottom(void)
     if (g_mode_page < 0) g_mode_page = 0;
     if (g_mode_page >= pages) g_mode_page = pages - 1;
     int i;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_back_button();
     draw_head_center(160, 6, 0.65f, COL_ACCENT, "%d人モード",
                      g_players_sel + 1);
@@ -2368,7 +2452,7 @@ static void preset_apply(int p)
 static void draw_rules_top(void)
 {
     const RuleDef *d = &g_rule_defs[g_rules_sel];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head(24, 16, 0.65f, COL_ACCENT, "清一色 36枚");
     draw_text(196, 18, 0.55f, COL_PLATE_TEAL, "%s",
               g_preset_names[preset_current()]);
@@ -2405,7 +2489,7 @@ static void draw_rules_bottom(void)
     int page = g_rules_page;
     int pages = (RULE_COUNT + RULE_PER_PAGE - 1) / RULE_PER_PAGE;
     int i, p;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_back_button();
     draw_head_center(160, 6, 0.65f, COL_ACCENT, "ルール設定");
     draw_plate(248, 6, 60, 22, 0);
@@ -2717,7 +2801,7 @@ static void draw_local_rules_top(void)
 {
     int count = local_filtered_count();
     char buf[160];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head(24, 16, 0.65f, COL_ACCENT, "ローカル役 個別設定");
     snprintf(buf, sizeof(buf), "使用中 %d/%d種",
              local_inuse_count(), local_total_count());
@@ -2809,7 +2893,7 @@ static void draw_local_rules_bottom(void)
     int pages = local_page_count();
     int any_on = 0, any_off = 0;
     char buf[32];
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_back_button();
     draw_head_center(160, 6, 0.65f, COL_ACCENT, "ローカル役");
     draw_plate(248, 6, 60, 22, 0);
@@ -3614,7 +3698,7 @@ static void update_custom_editor(u32 down, int touch_down, int tx, int ty)
 static void draw_custom_editor_top(void)
 {
     char buf[160], han[32], desc[384];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head(24, 16, 0.65f, COL_ACCENT,
               g_cedit_idx >= 0 ? "自作役の編集" : "自作役を作る");
     snprintf(buf, sizeof(buf), "%d/%d件",
@@ -3673,7 +3757,7 @@ static void draw_custom_editor_bottom(void)
 {
     int i;
     char buf[96];
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_back_button();
     draw_head_center(160, 6, 0.65f, COL_ACCENT, "編集");
     draw_plate(248, 6, 60, 22, 0);
@@ -3902,7 +3986,7 @@ static void draw_segment(float x, float y, const char *label, int sel)
 
 static void draw_settings_top(void)
 {
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_gear(200, 66, 26.0f);
     draw_head_center(200, 104, 1.1f, COL_WHITE, "設定");
     draw_text_center(200, 148, 0.55f, COL_WHITE,
@@ -3915,24 +3999,56 @@ static void draw_settings_top(void)
                      "青天井: %s (初期点100万) / 赤ドラ: %d枚 / ローカル役: %d/%d種",
                      g_aotenjou ? "ON" : "OFF", g_aka_count,
                      local_inuse_count(), local_total_count());
-    draw_text_center(200, 184, 0.5f, COL_WHITE,
-                     "BGM: %s / 効果音: %s", g_bgm_on ? "ON" : "OFF",
-                     g_se_on ? "ON" : "OFF");
+    {
+        char bgm_buf[16], se_buf[16];
+        if (g_bgm_volume > 0) snprintf(bgm_buf, sizeof(bgm_buf), "%d", g_bgm_volume);
+        else snprintf(bgm_buf, sizeof(bgm_buf), "OFF");
+        if (g_se_volume > 0) snprintf(se_buf, sizeof(se_buf), "%d", g_se_volume);
+        else snprintf(se_buf, sizeof(se_buf), "OFF");
+        draw_text_center(200, 184, 0.5f, COL_WHITE,
+                         "BGM音量: %s / 効果音音量: %s", bgm_buf, se_buf);
+    }
     draw_text_center(200, 202, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
     draw_text_center(200, 222, 0.45f, COL_WHITE, "B でもどる");
+}
+
+/* 音量スライダー (x152..256、値は右に数値/OFF)。判定矩形は
+ * 設定入力側と共有する SET_SLIDER_* 定数で決める */
+#define SET_SLIDER_X 152
+#define SET_SLIDER_W 104
+static void draw_volume_slider(float y, int volume)
+{
+    float cy = y + 11.0f;
+    float fill_w = SET_SLIDER_W * volume / 100.0f;
+    draw_rounded(SET_SLIDER_X, cy - 3, SET_SLIDER_W, 6, 3,
+                 C2D_Color32(0x00, 0x00, 0x00, 0x8C));
+    if (fill_w > 6.0f)
+        draw_rounded(SET_SLIDER_X, cy - 3, fill_w, 6, 3, COL_ACCENT);
+    else if (fill_w > 0.0f)
+        C2D_DrawRectSolid(SET_SLIDER_X, cy - 3, 0.5f, fill_w, 6, COL_ACCENT);
+    C2D_DrawCircleSolid(SET_SLIDER_X + fill_w, cy, 0.5f, 8.0f,
+                        C2D_Color32(0x6B, 0x55, 0x24, 0xFF));
+    C2D_DrawCircleSolid(SET_SLIDER_X + fill_w, cy, 0.5f, 7.0f, COL_ACCENT);
+    C2D_DrawCircleSolid(SET_SLIDER_X + fill_w - 2, cy - 2, 0.5f, 2.5f,
+                        C2D_Color32(0xFF, 0xF3, 0xD0, 0xFF));
+    if (volume > 0)
+        draw_text(264, y + 4, 0.52f, COL_ACCENT, "%d", volume);
+    else
+        draw_text(262, y + 4, 0.52f, COL_DIM_TEXT, "OFF");
 }
 
 static void draw_settings_bottom(void)
 {
     static const char *labels[7] = { "アシスト", "鳴きなし", "自動和了",
-                                     "青天井", "赤ドラ", "BGM", "効果音" };
+                                     "青天井", "赤ドラ", "BGM音量",
+                                     "効果音音量" };
     static const char *descs[7] = {
         "おすすめ切りの基準", "鳴きボタンを出さない",
         "和了できたら自動で和了", "初期100万点・倍々",
-        "赤5の枚数", "メニューと対局で流れる", "打牌やリーチの音"
+        "赤5の枚数", "左右・スライダーで調整", "変更時に打牌音で試聴"
     };
     int i;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
     for (i = 0; i < 7; i++) {
@@ -3942,7 +4058,7 @@ static void draw_settings_bottom(void)
                 : i == 2 ? g_auto_win
                 : i == 3 ? g_aotenjou
                 : i == 4 ? g_aka_count
-                : i == 5 ? g_bgm_on : g_se_on;
+                : i == 5 ? g_bgm_volume : g_se_volume;
         draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
                    g_settings_sel == i);
         draw_text(38, y + 1, 0.5f, COL_WHITE, "%s", labels[i]);
@@ -3968,6 +4084,8 @@ static void draw_settings_bottom(void)
         } else if (i == 0) {
             draw_segment(SET_SEG_L_X, y + 1, "標準", val == 0);
             draw_segment(SET_SEG_R_X, y + 1, "高打点", val == 1);
+        } else if (i >= 5) {
+            draw_volume_slider(y, val);
         } else {
             draw_segment(SET_SEG_L_X, y + 1, "OFF", val == 0);
             draw_segment(SET_SEG_R_X, y + 1, "ON", val == 1);
@@ -3978,7 +4096,8 @@ static void draw_settings_bottom(void)
     draw_text_center(160, SET_BACK_Y + 5, 0.55f, COL_WHITE, "もどる");
 }
 
-/* 設定行の値を設定して保存する (row 0..3 は val 0/1、row 4 赤ドラは枚数) */
+/* 設定行の値を設定して保存する (row 0..3 は val 0/1、row 4 赤ドラは枚数、
+ * row 5/6 は音量0..100) */
 static void settings_set_value(int row, int val)
 {
     if (row == 0)
@@ -4007,18 +4126,26 @@ static void settings_set_value(int row, int val)
             settings_save();
             set_msg("赤ドラ %d枚", g_aka_count);
         }
-    } else if (row == 5) {
-        if (g_bgm_on != !!val) {
-            g_bgm_on = !!val;
+    } else if (row == 5 || row == 6) {
+        /* 音量 0..100 (5刻み)。0でOFF。BGMはその場で反映 */
+        int *vol = row == 5 ? &g_bgm_volume : &g_se_volume;
+        if (val < 0) val = 0;
+        if (val > 100) val = 100;
+        val = ((val + 2) / 5) * 5;
+        if (*vol != val) {
+            *vol = val;
+            if (row == 5) {
+                g_bgm_on = val > 0;
+                bgm_set_master_volume(val / 100.0f);
+            } else {
+                g_se_on = val > 0;
+                se_set_master_volume(val / 100.0f);
+            }
             settings_save();
-            set_msg("BGM %s", g_bgm_on ? "ON" : "OFF");
-        }
-    } else if (row == 6) {
-        if (g_se_on != !!val) {
-            g_se_on = !!val;
-            settings_save();
-            set_msg("効果音 %s", g_se_on ? "ON" : "OFF");
-            play_se(SE_HYOSHIGI);   /* ONにした時だけ鳴る */
+            if (val > 0)
+                set_msg("%s音量 %d", row == 5 ? "BGM" : "効果音", val);
+            else
+                set_msg("%s OFF", row == 5 ? "BGM" : "効果音");
         }
     }
 }
@@ -4174,7 +4301,7 @@ static void draw_game_top(void)
     MjGame *g = &g_game;
     int i, n;
     int backs[14];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
 
     /* CPU の手牌 (裏向き、上端) */
     n = expand_hand(g->hands[1], backs, 14);
@@ -4502,7 +4629,7 @@ static void draw_game_bottom(void)
     MjGame *g = &g_game;
     int list[14], n = expand_player_hand(g, list, 14);
     int i;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
 
     if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
         /* ロン/ポン/チー/カン/見送り (タッチ判定と同じ配置) */
@@ -5761,7 +5888,7 @@ static int g_ver_confirm = 0; /* 1=入れるか確認中 */
 static void draw_update_top(void)
 {
     UpdaterState st = updaterGetState();
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head_center(200, 18, 1.0f, COL_WHITE, "アップデート");
     {
         char buf[64];
@@ -5832,7 +5959,7 @@ static void draw_update_top(void)
 static void draw_update_bottom(void)
 {
     UpdaterState st = updaterGetState();
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     if (st == UPDATER_DONE) {
         draw_text_center(160, 100, 0.6f, COL_ACCENT, "入れ終わりました");
         draw_text_center(160, 130, 0.55f, COL_WHITE, "何かボタンを押すと再起動します");
@@ -6614,7 +6741,7 @@ static void draw_sim_top(void)
     char buf[160];
     int i;
 
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     draw_head_center(200, 6, 0.72f, COL_ACCENT, "点数シミュレーション");
     draw_sim_display(16, 36, 368, 20);
     draw_sim_indicators(16, 68, NULL, NULL, 0);
@@ -6763,7 +6890,7 @@ static void draw_sim_build_bottom(void)
     static const char *row_labels[4] = { "萬", "筒", "索", "字" };
     int i, row, col;
 
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_sim_header();
     draw_sim_display(4, 28, 312, 21);
     draw_sim_indicators(4, 58, NULL, NULL, 0);
@@ -6859,7 +6986,7 @@ static void draw_sim_cond_bottom(void)
     int flags[7];
     int open_meld = 0;
 
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_sim_header();
     for (i = 0; i < clamp_count(g_sim.meld_n, 4); i++)
         if (g_sim.melds[i].kind != SIM_MELD_KAN_CLOSED) open_meld = 1;
@@ -7005,7 +7132,7 @@ static void draw_sim_local_bottom(void)
     SimStatus st = sim_evaluate_current(&r);
     char buf[128];
     int i;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     draw_sim_header();
     draw_text_fit(8, SIM_COND_Y0 + 5, 304, 0.46f, COL_WHITE,
                   "使用する役はルール設定で個別に変更できます");
@@ -7630,7 +7757,7 @@ static void nani_draw_progress(float cx, float y)
 static void draw_nanikiru_top(void)
 {
     char buf[128], name[16], sh[32];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     if (g_nani_phase == NANI_DIFF) {
         int d = g_nani_diff_sel;
         draw_head_center(200, 24, 1.1f, COL_ACCENT, "%s",
@@ -7821,7 +7948,7 @@ static void draw_nanikiru_bottom(void)
 {
     int i;
     char buf[128], name[16], sh[32];
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     if (g_nani_phase == NANI_DIFF) {
         draw_back_button();
         draw_head_center(160, 6, 0.65f, COL_ACCENT, "%s",
@@ -8318,7 +8445,7 @@ static int machi_palette_tile(int row, int col)
 static void draw_machiate_top(void)
 {
     char buf[128];
-    C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
+    draw_background(400);
     if (g_machi_phase == MACHI_SELECT) {
         int t = g_machi_type_sel, d = g_machi_diff_sel;
         draw_head_center(200, 24, 1.1f, COL_ACCENT, "待ち牌あて");
@@ -8482,7 +8609,7 @@ static void draw_machiate_top(void)
 static void draw_machiate_bottom(void)
 {
     int i, row, col;
-    C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
+    draw_background(320);
     if (g_machi_phase == MACHI_SELECT) {
         draw_back_button();
         draw_head_center(160, 6, 0.65f, COL_ACCENT, "待ち牌あて");
@@ -8729,6 +8856,8 @@ int main(int argc, char *argv[])
     settings_load();
     bgm_init();
     se_init();
+    bgm_set_master_volume(g_bgm_volume / 100.0f);
+    se_set_master_volume(g_se_volume / 100.0f);
     custom_yaku_load_file();
     if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
@@ -8756,13 +8885,14 @@ int main(int argc, char *argv[])
         touchPosition touch;
         u32 down;
         int touch_down = 0, tx = 0, ty = 0;
+        int touch_held = 0, hx = 0, hy = 0;
 
         hidScanInput();
         down = hidKeysDown();
         /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
          * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
         se_update();
-        bgm_update(!g_bgm_on ? BGM_OFF
+        bgm_update(g_bgm_volume <= 0 ? BGM_OFF
                    : g_ui == UI_GAME
                        ? ((g_game.riichi[0] || g_game.riichi[1])
                               ? BGM_RIICHI : BGM_GAME)
@@ -8773,6 +8903,12 @@ int main(int argc, char *argv[])
             tx = touch.px;
             ty = touch.py;
             touch_down = 1;
+        }
+        if (hidKeysHeld() & KEY_TOUCH) {
+            hidTouchRead(&touch);
+            hx = touch.px;
+            hy = touch.py;
+            touch_held = 1;
         }
 
         /* 状態ごとの入力 */
@@ -9165,6 +9301,19 @@ int main(int argc, char *argv[])
                         if (down & KEY_A)
                             settings_set_value(4, (g_aka_count + 1) %
                                                (MJG_MAX_AKA + 1));
+                    } else if (g_settings_sel >= 5) {
+                        /* 音量: 左右で5刻み、A で+5 (100の次は0=OFF) */
+                        int cur = g_settings_sel == 5 ? g_bgm_volume
+                                                      : g_se_volume;
+                        int nv = cur;
+                        if (down & KEY_DLEFT) nv = cur - 5;
+                        if (down & KEY_DRIGHT) nv = cur + 5;
+                        if (down & KEY_A) nv = cur >= 100 ? 0 : cur + 5;
+                        if (nv != cur) {
+                            settings_set_value(g_settings_sel, nv);
+                            if (g_settings_sel == 6)
+                                play_se(SE_DAHAI);  /* 試聴 */
+                        }
                     } else {
                         if (down & KEY_DLEFT)
                             settings_set_value(g_settings_sel, 0);
@@ -9175,9 +9324,7 @@ int main(int argc, char *argv[])
                                 ? (int)g_assist_mode
                                 : g_settings_sel == 1 ? g_naki_nashi
                                 : g_settings_sel == 2 ? g_auto_win
-                                : g_settings_sel == 3 ? g_aotenjou
-                                : g_settings_sel == 5 ? g_bgm_on
-                                                      : g_se_on;
+                                : g_aotenjou;
                             settings_set_value(g_settings_sel, !val);
                         }
                     }
@@ -9200,12 +9347,34 @@ int main(int argc, char *argv[])
                                     if (tx >= 152 + k * 27 &&
                                         tx < 152 + k * 27 + 26)
                                         settings_set_value(4, k);
+                            } else if (i >= 5) {
+                                if (tx >= SET_SLIDER_X - 8 &&
+                                    tx < SET_SLIDER_X + SET_SLIDER_W + 8) {
+                                    int v = (tx - SET_SLIDER_X) * 100 /
+                                            SET_SLIDER_W;
+                                    settings_set_value(i, v);
+                                    if (i == 6) play_se(SE_DAHAI);
+                                }
                             } else if (tx >= SET_SEG_L_X &&
                                        tx < SET_SEG_L_X + SET_SEG_W)
                                 settings_set_value(i, 0);
                             else if (tx >= SET_SEG_R_X &&
                                      tx < SET_SEG_R_X + SET_SEG_W)
                                 settings_set_value(i, 1);
+                        }
+                    }
+                }
+                /* スライダーのドラッグ (押し続けながら横移動) */
+                if (touch_held && !touch_down) {
+                    int i;
+                    for (i = 5; i < 7; i++) {
+                        int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
+                        if (hy >= y && hy < y + SET_ROW_H &&
+                            hx >= SET_SLIDER_X - 8 &&
+                            hx < SET_SLIDER_X + SET_SLIDER_W + 8) {
+                            g_settings_sel = i;
+                            settings_set_value(i, (hx - SET_SLIDER_X) *
+                                               100 / SET_SLIDER_W);
                         }
                     }
                 }

@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.25.0",
+      "version_code": 12500,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.25.0/mahjong-3ds.cia",
+      "cia_size": 7312320,
+      "cia_sha256": "ce02daa612876e3f9a451073622e11b965b46632b1b0c00360a9d1bc91e507b4",
+      "blocked": false,
+      "reason": "",
+      "note": "デザインv2・音量調整"
+    },
+    {
       "version": "1.24.2",
       "version_code": 12402,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.2/mahjong-3ds.cia",
