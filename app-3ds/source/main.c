@@ -65,8 +65,8 @@ static int clamp_count(int v, int cap)
 }
 
 /* ---------- 色 ---------- */
-#define COL_BG_TOP     C2D_Color32(0x17, 0x40, 0x2E, 0xFF)  /* 深いフェルト (v1.25 デザインv2) */
-#define COL_BG_BOT     C2D_Color32(0x0D, 0x2B, 0x1F, 0xFF)
+#define COL_BG_TOP     C2D_Color32(0x14, 0x37, 0x27, 0xFF)  /* 深いフェルト (v1.26.2: グラデーションを弱く) */
+#define COL_BG_BOT     C2D_Color32(0x0F, 0x2D, 0x20, 0xFF)
 #define COL_PANEL      C2D_Color32(0x10, 0x1A, 0x15, 0xFF)
 #define COL_WHITE      C2D_Color32(0xF2, 0xEA, 0xD8, 0xFF)  /* 生成り */
 #define COL_BLACK      C2D_Color32(0x18, 0x18, 0x18, 0xFF)
@@ -250,28 +250,28 @@ static void draw_rounded(float x, float y, float w, float h, float r, u32 col)
 static void draw_background(float w)
 {
     int i;
-    const u32 bands[6] = {
-        C2D_Color32(0x17, 0x40, 0x2E, 0xFF),
-        C2D_Color32(0x15, 0x3A, 0x2A, 0xFF),
-        C2D_Color32(0x13, 0x34, 0x25, 0xFF),
-        C2D_Color32(0x10, 0x2E, 0x21, 0xFF),
-        C2D_Color32(0x0D, 0x27, 0x1C, 0xFF),
-        C2D_Color32(0x08, 0x1F, 0x16, 0xFF)
-    };
-    for (i = 0; i < 6; i++)
-        C2D_DrawRectSolid(0, i * 40.0f, 0.5f, w, 40.0f, bands[i]);
+    /* グラデーションは色差を小さくし、4px刻みで補間して
+       帯の境目が目立たないようにする (v1.26.2 本人指示)。 */
+    for (i = 0; i < 60; i++) {
+        float t = i / 59.0f;
+        int r = (int)(0x14 + (0x0F - 0x14) * t + 0.5f);
+        int g = (int)(0x37 + (0x2D - 0x37) * t + 0.5f);
+        int b = (int)(0x27 + (0x20 - 0x27) * t + 0.5f);
+        C2D_DrawRectSolid(0, i * 4.0f, 0.5f, w, 4.0f,
+                          C2D_Color32(r, g, b, 0xFF));
+    }
     /* 上部の光 (真鍮色を薄く重ねた同心円) */
     C2D_DrawCircleSolid(w / 2.0f, -70.0f, 0.5f, 190.0f,
-                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x12));
+                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x08));
     C2D_DrawCircleSolid(w / 2.0f, -70.0f, 0.5f, 130.0f,
-                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x12));
+                        C2D_Color32(0xE8, 0xC8, 0x7A, 0x08));
     /* 織り目: 疎な点描 (重くならない密度) */
     {
         float x, y;
         for (y = 10.0f; y < 240.0f; y += 18.0f)
             for (x = ((int)(y / 18.0f) % 2) ? 9.0f : 18.0f; x < w; x += 18.0f)
                 C2D_DrawRectSolid(x, y, 0.5f, 2.0f, 1.0f,
-                                  C2D_Color32(0xFF, 0xFF, 0xFF, 0x0A));
+                                  C2D_Color32(0xFF, 0xFF, 0xFF, 0x06));
     }
     /* 真鍮の細枠 */
     {
@@ -5099,14 +5099,15 @@ static void draw_text_center_fit(float cx, float y, float max_w,
 static void draw_result_bg(float w)
 {
     int i;
-    static const int band_rgb[4][3] = {
-        { 0x1D, 0x2B, 0x26 }, { 0x14, 0x20, 0x1E },
-        { 0x0E, 0x16, 0x16 }, { 0x0A, 0x0D, 0x12 }
-    };
-    for (i = 0; i < 4; i++)
-        C2D_DrawRectSolid(0, i * 60.0f, 0.5f, w, 60,
-                          C2D_Color32(band_rgb[i][0], band_rgb[i][1],
-                                      band_rgb[i][2], 0xFF));
+    /* 結果画面も色差を抑え、4px刻みで補間する。 */
+    for (i = 0; i < 60; i++) {
+        float t = i / 59.0f;
+        int r = (int)(0x18 + (0x11 - 0x18) * t + 0.5f);
+        int g = (int)(0x25 + (0x1B - 0x25) * t + 0.5f);
+        int b = (int)(0x21 + (0x18 - 0x21) * t + 0.5f);
+        C2D_DrawRectSolid(0, i * 4.0f, 0.5f, w, 4.0f,
+                          C2D_Color32(r, g, b, 0xFF));
+    }
     /* 内側の細い金枠 */
     {
         u32 gold = C2D_Color32(0xC9, 0xA8, 0x4C, 0x88);
