@@ -213,6 +213,24 @@ static void draw_head_center(float cx, float y, float scale, u32 color, const ch
     draw_text_center_f(g_font_head, cx, y, scale, color, fmt, ap);
     va_end(ap);
 }
+/* 左寄せで、実測した文字高を使って cy に縦中央揃えする。
+ * 行の高さが通常と違う一覧でも文字が箱からはみ出さない。 */
+static void draw_text_vcenter(float x, float cy, float scale, u32 color,
+                              const char *fmt, ...)
+{
+    char buf[256];
+    C2D_Text t;
+    float w = 0, h = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (text_parse(&t, buf) == NULL) return;
+    C2D_TextOptimize(&t);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    C2D_DrawText(&t, C2D_WithColor, x, cy - h / 2.0f, 0.5f,
+                 scale, scale, color);
+}
 
 
 /*
@@ -9963,8 +9981,24 @@ static void draw_hidden_top(void)
 #define HIDDEN_ROW_X 36
 #define HIDDEN_ROW_W 248
 #define HIDDEN_ROW_H 24
-#define HIDDEN_ROW_Y0 16
+#define HIDDEN_ROW_Y0 8
 #define HIDDEN_ROW_PITCH 27
+/* 13行の一覧は行を詰める。文字も行高に合わせて小さくし、
+ * 実測高で縦中央に置く (通常行と同じ大きさ・位置だと
+ * 文字が箱の下へはみ出す。2026-12-25 本人指摘)。 */
+#define HIDDEN_DENSE_ROW_H 16.0f
+#define HIDDEN_DENSE_ROW_Y0 6.0f
+#define HIDDEN_DENSE_ROW_PITCH 17.5f
+
+static float hidden_row_y(int rows, int i)
+{
+    return rows > 8 ? HIDDEN_DENSE_ROW_Y0 + i * HIDDEN_DENSE_ROW_PITCH
+                    : HIDDEN_ROW_Y0 + i * HIDDEN_ROW_PITCH;
+}
+static float hidden_row_h(int rows)
+{
+    return rows > 8 ? HIDDEN_DENSE_ROW_H : HIDDEN_ROW_H;
+}
 
 static void draw_hidden_bottom(void)
 {
@@ -9977,9 +10011,10 @@ static void draw_hidden_bottom(void)
     }
     rows = hidden_row_count();
     for (i = 0; i < rows; i++) {
-        float pitch = rows > 8 ? 17.0f : HIDDEN_ROW_PITCH;
-        float rh = rows > 8 ? 15.0f : HIDDEN_ROW_H;
-        float y = 8 + i * pitch;
+        float rh = hidden_row_h(rows);
+        float y = hidden_row_y(rows, i);
+        float cy = y + rh / 2.0f;
+        float scale = rows > 8 ? 0.44f : 0.52f;
         int sel = i == g_hidden_sel;
         const char *label;
         if (g_hidden_page == 0) label = g_hidden_items[i];
@@ -9988,14 +10023,15 @@ static void draw_hidden_bottom(void)
                     i == 5 ? "全部普通に戻す" : "戻る";
         else label = g_sound_items[i];
         draw_plate(HIDDEN_ROW_X, y, HIDDEN_ROW_W, rh, sel);
-        draw_text(HIDDEN_ROW_X + 14, y + 4, 0.52f,
-                  sel ? COL_ACCENT : COL_WHITE, "%s", label);
+        draw_text_vcenter(HIDDEN_ROW_X + 14, cy, scale,
+                          sel ? COL_ACCENT : COL_WHITE, "%s", label);
         if (g_hidden_page == 0 && i == 5)
-            draw_text(HIDDEN_ROW_X + 180, y + 4, 0.52f, COL_DIM_TEXT,
-                      "%s", g_debug_overlay ? "ON" : "OFF");
+            draw_text_vcenter(HIDDEN_ROW_X + 180, cy, scale,
+                              COL_DIM_TEXT, "%s",
+                              g_debug_overlay ? "ON" : "OFF");
         if (g_hidden_page == 1 && i < 5)
-            draw_text(HIDDEN_ROW_X + 150, y + 4, 0.52f, COL_ACCENT,
-                      "%s", g_bias_values[g_bias[i] + 2]);
+            draw_text_vcenter(HIDDEN_ROW_X + 150, cy, scale, COL_ACCENT,
+                              "%s", g_bias_values[g_bias[i] + 2]);
     }
 }
 
@@ -10048,9 +10084,8 @@ static void update_hidden(u32 down, int touch_down, int tx, int ty)
         tx < HIDDEN_ROW_X + HIDDEN_ROW_W) {
         int i;
         for (i = 0; i < rows; i++) {
-            int pitch = rows > 8 ? 17 : HIDDEN_ROW_PITCH;
-            int rh = rows > 8 ? 15 : HIDDEN_ROW_H;
-            int y = 8 + i * pitch;
+            float rh = hidden_row_h(rows);
+            float y = hidden_row_y(rows, i);
             if (ty >= y && ty < y + rh) {
                 if (g_hidden_sel == i) hidden_activate();
                 else g_hidden_sel = i;
