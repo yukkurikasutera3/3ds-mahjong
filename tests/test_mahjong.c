@@ -557,12 +557,17 @@ int main(void)
                   (kr.yaku_mask & MJ_YAKU_CHINITSU) &&
                   (kr.yaku_mask & MJ_YAKU_RIICHI) &&
                   kr.dora_count == 8 &&
-                  mj_result_show_general_yaku(&kr) == 1);
+                  mj_result_show_general_yaku(&kr) == 1 &&
+                  mj_result_show_kazoe_row(&kr) == 1);
             ctx.aotenjou = 1;
             mj_evaluate(&hand, &ctx, &kr);
+            /* 回帰 (2026-12-25 本人指摘): 青天井の数え役満で
+               「数え役満 役満」の行が1マス占領していた。構成役と
+               合計・ラベルで足りるため行は出さない。 */
             check("result rows: aotenjou kazoe shows constituents",
                   kr.is_yakuman && (kr.yaku_mask & MJ_YAKU_KAZOE) &&
-                  mj_result_show_general_yaku(&kr) == 1);
+                  mj_result_show_general_yaku(&kr) == 1 &&
+                  mj_result_show_kazoe_row(&kr) == 0);
             /* 真の役満 (四暗刻単騎): 通常時は一般役を出さない */
             memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
             parse("11122233344455", hand.counts);
@@ -586,7 +591,8 @@ int main(void)
             check("result rows: kazoe+true yakuman hides general",
                   mj_result_show_general_yaku(&kr) == 0);
             check("result rows: NULL hides general",
-                  mj_result_show_general_yaku(NULL) == 0);
+                  mj_result_show_general_yaku(NULL) == 0 &&
+                  mj_result_show_kazoe_row(NULL) == 0);
         }
 
         /* 青天井・四暗刻単騎ツモ+ドラ3: 役一覧の合計+ドラ = han */

@@ -1554,6 +1554,13 @@ int mj_result_show_general_yaku(const MjEvalResult *r)
     return 1;
 }
 
+int mj_result_show_kazoe_row(const MjEvalResult *r)
+{
+    if (!r) return 0;
+    if (!(r->yaku_mask & MJ_YAKU_KAZOE)) return 0;
+    return !r->aotenjou;
+}
+
 int mj_yaku_han(unsigned bit, int menzen)
 {
     switch (bit) {

@@ -4867,6 +4867,10 @@ static int build_result_rows(ResultRow *rows, int max_rows)
         for (bit = 1; bit <= MJ_YAKU_JUNSEI_CHUUREN; bit <<= 1) {
             int is_yakuman = mj_yaku_is_yakuman(bit);
             if (!(r->yaku_mask & bit)) continue;
+            /* 青天井の数え役満は構成役+合計+ラベルで足りるため
+               「数え役満 役満」の行で1マス占領させない */
+            if (bit == MJ_YAKU_KAZOE &&
+                !mj_result_show_kazoe_row(r)) continue;
             if (pass == 0 && !is_yakuman) continue;
             if (pass == 1 && is_yakuman) continue;
             if (!show_general && !is_yakuman) continue;

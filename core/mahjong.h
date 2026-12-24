@@ -371,6 +371,12 @@ int mj_yaku_is_yakuman(unsigned bit);
  * (2026-12-24 本人指示「数え役満の場合も何の役があったか言うように」)。 */
 int mj_result_show_general_yaku(const MjEvalResult *r);
 
+/* 結果画面の役一覧に「数え役満」の行を出すか。青天井では構成役と
+ * 合計翻数、右下ラベル「数え役満」で足りるため行は出さない
+ * (2026-12-25 本人指摘「数え役満 役満と出て1マス占領する」)。
+ * 通常計算では従来どおり行を出す。 */
+int mj_result_show_kazoe_row(const MjEvalResult *r);
+
 /* ローカル役1つの翻数 (結果画面の役一覧用)。一色三順は食い下がり
  * (3->2)。役満役は13、大七星は26。 */
 int mj_local_yaku_han(MjLocalMask bit, int menzen);
