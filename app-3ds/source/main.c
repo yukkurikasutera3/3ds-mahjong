@@ -11,6 +11,7 @@
  *
  * 操作:
  *   人数選択: 上下で選択, A で決定, X で設定, Y で前回再開,
+ *             L で点数計算, R でリプレイ・牌譜検討,
  *             SELECT で更新確認, START で終了
  *   モード選択: 上下で選択, L/R・左右でページ送り, A で決定, B で戻る
  *   ルール設定: 上下で項目, 左右/A で値変更, START で対局開始, B で戻る
@@ -802,7 +803,7 @@ typedef enum {
     UI_HO17,    /* 17歩 (2人モード) */
     UI_SOLO,    /* 点数申告・危険牌あて・役あて (1人モード) */
     UI_HIDDEN,  /* 隠しメニュー */
-    UI_REPLAY_LIST, /* リプレイ一覧 (2人モード) */
+    UI_REPLAY_LIST, /* リプレイ一覧 (ホーム右側ボタン/R) */
     UI_REPLAY_VIEW, /* 牌譜検討 (1手送り) */
     UI_MATCH_END /* 終局 (順位・最終点・通算成績) */
 } UiState;
@@ -2118,18 +2119,24 @@ static void draw_notice_bottom(void)
 #define PL_ROW_H 40
 #define PL_ROW_Y0 38
 #define PL_ROW_PITCH 48
+/* 右側の独立ボタン列 (人数・モードとは別入口)。
+ * 設定 / 点数計算 / リプレイ / 前回再開 を縦に並べる */
 #define PL_GEAR_X 272
 #define PL_GEAR_Y 38
 #define PL_GEAR_W 40
 #define PL_GEAR_H 40
 #define PL_SIM_X 272
-#define PL_SIM_Y 122
+#define PL_SIM_Y 84
 #define PL_SIM_W 40
-#define PL_SIM_H 44
+#define PL_SIM_H 40
+#define PL_REPLAY_X 272
+#define PL_REPLAY_Y 130
+#define PL_REPLAY_W 40
+#define PL_REPLAY_H 40
 #define PL_RESUME_X 272
-#define PL_RESUME_Y 172
+#define PL_RESUME_Y 176
 #define PL_RESUME_W 40
-#define PL_RESUME_H 50
+#define PL_RESUME_H 40
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
@@ -2155,25 +2162,28 @@ static void draw_players_bottom(void)
             draw_tile_tex(202 + k * 12, y + 12, 10, 4, MJ_SUIT_SOU, 1,
                           0.0f, COL_WHITE, 0.0f);
     }
-    /* 歯車 (設定) */
+    /* 歯車 (設定、Xでも入れる) */
     draw_plate(PL_GEAR_X, PL_GEAR_Y, PL_GEAR_W, PL_GEAR_H, 0);
-    draw_gear(PL_GEAR_X + PL_GEAR_W / 2.0f,
-              PL_GEAR_Y + PL_GEAR_H / 2.0f, 13.0f);
-    draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f, 82, 0.5f,
-                     COL_WHITE, "設定");
-    draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f, 104, 0.4f,
-                     COL_ACCENT, "%s", assist_mode_name(g_assist_mode));
+    draw_gear(PL_GEAR_X + PL_GEAR_W / 2.0f - 8,
+              PL_GEAR_Y + PL_GEAR_H / 2.0f, 9.0f);
+    draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f + 9,
+                     PL_GEAR_Y + 13, 0.42f, COL_WHITE, "設定");
     /* 点数シミュレーション (Lでも入れる) */
     draw_plate(PL_SIM_X, PL_SIM_Y, PL_SIM_W, PL_SIM_H, 1);
-    draw_text_center(292, PL_SIM_Y + 5, 0.46f, COL_ACCENT, "点数");
-    draw_text_center(292, PL_SIM_Y + 21, 0.46f, COL_ACCENT, "計算");
-    draw_text_center(292, PL_SIM_Y + 35, 0.34f, COL_PLATE_TEAL, "L");
+    draw_text_center(292, PL_SIM_Y + 3, 0.42f, COL_ACCENT, "点数");
+    draw_text_center(292, PL_SIM_Y + 17, 0.42f, COL_ACCENT, "計算");
+    draw_text_center(292, PL_SIM_Y + 29, 0.3f, COL_PLATE_TEAL, "L");
+    /* リプレイ・牌譜検討 (Rでも入れる。人数・モード一覧には置かない) */
+    draw_plate(PL_REPLAY_X, PL_REPLAY_Y, PL_REPLAY_W, PL_REPLAY_H, 1);
+    draw_text_center(292, PL_REPLAY_Y + 3, 0.42f, COL_ACCENT, "リプ");
+    draw_text_center(292, PL_REPLAY_Y + 17, 0.42f, COL_ACCENT, "レイ");
+    draw_text_center(292, PL_REPLAY_Y + 29, 0.3f, COL_PLATE_TEAL, "R");
     /* 前回再開 (前回遊んだ人数が実働モードの時だけ) */
     if (g_last_players == 2) {
         draw_plate(PL_RESUME_X, PL_RESUME_Y, PL_RESUME_W, PL_RESUME_H, 1);
-        draw_text_center(292, PL_RESUME_Y + 4, 0.42f, COL_ACCENT, "前回");
-        draw_text_center(292, PL_RESUME_Y + 19, 0.42f, COL_ACCENT, "再開");
-        draw_text_center(292, PL_RESUME_Y + 35, 0.42f, COL_PLATE_TEAL, "Y");
+        draw_text_center(292, PL_RESUME_Y + 3, 0.42f, COL_ACCENT, "前回");
+        draw_text_center(292, PL_RESUME_Y + 17, 0.42f, COL_ACCENT, "再開");
+        draw_text_center(292, PL_RESUME_Y + 29, 0.3f, COL_PLATE_TEAL, "Y");
     }
 }
 
@@ -2185,7 +2195,7 @@ typedef struct {
     const char *long1;      /* 上画面の説明 (2行) */
     const char *long2;
     int ready;              /* 1=遊べる 0=準備中 */
-    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて 5=17歩 6..8=1人練習 9=リプレイ */
+    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて 5=17歩 6..8=1人練習 */
 } ModeDef;
 
 static const ModeDef g_modes[] = {
@@ -2215,9 +2225,6 @@ static const ModeDef g_modes[] = {
     { 2, "17歩", "満貫テンパイを作って捨て合い",
       "34枚から満貫以上のテンパイを作り、",
       "残りから17巡捨て合う二人打ちです。", 1, 5 },
-    { 2, "リプレイ・牌譜検討", "保存した対局を1手ずつ見る",
-      "保存した対局を1手ずつ振り返ります。",
-      "推奨切りとの一致率も見られます。", 1, 9 },
     { 2, "索發", "索子と發だけの小型麻雀",
       "索子と發だけを使う小型の二人打ちです。", "", 0, 0 },
     { 2, "すずめ雀", "5枚手の小型麻雀",
@@ -11140,7 +11147,7 @@ static void update_ho17(u32 down, int touch_down, int tx, int ty)
 
 
 
-/* ---------- リプレイ一覧・牌譜検討 (2人モード) ---------- */
+/* ---------- リプレイ一覧・牌譜検討 (ホームから入る) ---------- */
 typedef struct {
     char name[64];
     long long timestamp;
@@ -11320,11 +11327,11 @@ static void replay_open_selected(void)
 
 static void update_replay_list(u32 down, int touch_down, int tx, int ty)
 {
-    if (down & KEY_B) { g_ui = UI_MODES; return; }
+    if (down & KEY_B) { g_ui = UI_PLAYERS; return; }
     if (g_replay_entry_count == 0) {
         if (touch_down && tx >= BACK_X && tx < BACK_X + BACK_W &&
             ty >= BACK_Y && ty < BACK_Y + BACK_H)
-            g_ui = UI_MODES;
+            g_ui = UI_PLAYERS;
         return;
     }
     if (down & KEY_DUP)
@@ -11354,7 +11361,7 @@ static void update_replay_list(u32 down, int touch_down, int tx, int ty)
         int i;
         if (tx >= BACK_X && tx < BACK_X + BACK_W &&
             ty >= BACK_Y && ty < BACK_Y + BACK_H) {
-            g_ui = UI_MODES;
+            g_ui = UI_PLAYERS;
             return;
         }
         for (i = 0; i < REPLAY_ROWS; i++) {
@@ -11694,6 +11701,7 @@ int main(int argc, char *argv[])
             }
             if ((down & KEY_Y) && g_last_players == 2) start_game();
             if (down & KEY_L) enter_sim();
+            if (down & KEY_R) enter_replay_list();
             if (down & KEY_A) {
                 g_mode_page = 0;
                 g_mode_sel = 0;
@@ -11709,6 +11717,11 @@ int main(int argc, char *argv[])
                 } else if (tx >= PL_SIM_X && tx < PL_SIM_X + PL_SIM_W &&
                            ty >= PL_SIM_Y && ty < PL_SIM_Y + PL_SIM_H) {
                     enter_sim();   /* 点数シミュレーション */
+                } else if (tx >= PL_REPLAY_X &&
+                           tx < PL_REPLAY_X + PL_REPLAY_W &&
+                           ty >= PL_REPLAY_Y &&
+                           ty < PL_REPLAY_Y + PL_REPLAY_H) {
+                    enter_replay_list();   /* リプレイ・牌譜検討 */
                 } else if (g_last_players == 2 &&
                            tx >= PL_RESUME_X &&
                            tx < PL_RESUME_X + PL_RESUME_W &&
@@ -11770,8 +11783,6 @@ int main(int argc, char *argv[])
                     enter_machiate();
                 } else if (g_modes[idx[g_mode_sel]].action == 5) {
                     enter_ho17();
-                } else if (g_modes[idx[g_mode_sel]].action == 9) {
-                    enter_replay_list();
                 } else if (g_modes[idx[g_mode_sel]].action >= 6) {
                     enter_solo(g_modes[idx[g_mode_sel]].action - 6);
                 } else {
@@ -11813,8 +11824,6 @@ int main(int argc, char *argv[])
                                     enter_machiate();
                                 } else if (g_modes[idx[pos]].action == 5) {
                                     enter_ho17();
-                                } else if (g_modes[idx[pos]].action == 9) {
-                                    enter_replay_list();
                                 } else if (g_modes[idx[pos]].action >= 6) {
                                     enter_solo(g_modes[idx[pos]].action - 6);
                                 } else {
