@@ -377,6 +377,19 @@ int mj_result_show_general_yaku(const MjEvalResult *r);
  * 通常計算では従来どおり行を出す。 */
 int mj_result_show_kazoe_row(const MjEvalResult *r);
 
+/* 結果画面の役満倍数。青天井は合計翻数で数える (26翻=ダブル役満、
+ * 39翻=トリプル役満)。通常計算は yakuman_count のまま。
+ * 役満でなければ0、青天井でマイナス込み13翻未満の役満は1。 */
+int mj_result_yakuman_mult(const MjEvalResult *r);
+
+/* 結果画面右下のラベル (満貫/跳満/倍満/三倍満/数え役満/○○役満)。
+ * 青天井でも「青天井」「役満＋一般役」とは出さず、合計翻数で
+ * 決める: 26翻以上はダブル役満等、13〜25翻は数え役満 (数え) /
+ * 役満 (真の役満+一般役)、役満未満は満貫〜三倍満、満貫未満は
+ * 空文字列 (2026-12-25 本人仕様)。buf は32バイト以上推奨。 */
+const char *mj_result_limit_name(const MjEvalResult *r,
+                                 char *buf, size_t buf_size);
+
 /* ローカル役1つの翻数 (結果画面の役一覧用)。一色三順は食い下がり
  * (3->2)。役満役は13、大七星は26。 */
 int mj_local_yaku_han(MjLocalMask bit, int menzen);

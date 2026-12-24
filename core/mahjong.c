@@ -2,6 +2,7 @@
  * mahjong.c - 3DS麻雀 ロジック核 v0 実装 (C99)
  * 仕様は mahjong.h と SPEC.md を参照。
  */
+#include <stdio.h>
 #include <string.h>
 #include "mahjong.h"
 
@@ -1559,6 +1560,46 @@ int mj_result_show_kazoe_row(const MjEvalResult *r)
     if (!r) return 0;
     if (!(r->yaku_mask & MJ_YAKU_KAZOE)) return 0;
     return !r->aotenjou;
+}
+
+int mj_result_yakuman_mult(const MjEvalResult *r)
+{
+    int mult;
+    if (!r || !r->is_yakuman) return 0;
+    if (!r->aotenjou) return r->yakuman_count;
+    mult = r->han / 13;
+    return mult < 1 ? 1 : mult;
+}
+
+const char *mj_result_limit_name(const MjEvalResult *r,
+                                 char *buf, size_t buf_size)
+{
+    if (!r) return "";
+    if (r->is_yakuman) {
+        int mult = mj_result_yakuman_mult(r);
+        if (mult >= 2) {
+            const char *prefix = mult == 2 ? "ダブル"
+                               : mult == 3 ? "トリプル"
+                               : mult == 4 ? "四倍"
+                               : mult == 5 ? "五倍"
+                               : mult == 6 ? "六倍" : NULL;
+            if (!buf || buf_size == 0) return "役満";
+            if (prefix)
+                snprintf(buf, buf_size, "%s役満", prefix);
+            else
+                snprintf(buf, buf_size, "%d倍役満", mult);
+            return buf;
+        }
+        if (r->yaku_mask & MJ_YAKU_KAZOE) return "数え役満";
+        return "役満";
+    }
+    if (r->han >= 11) return "三倍満";
+    if (r->han >= 8)  return "倍満";
+    if (r->han >= 6)  return "跳満";
+    if (r->han >= 5 || (r->han == 4 && r->fu >= 40) ||
+        (r->han == 3 && r->fu >= 70))
+        return "満貫";
+    return "";
 }
 
 int mj_yaku_han(unsigned bit, int menzen)

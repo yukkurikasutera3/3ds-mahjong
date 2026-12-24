@@ -5321,24 +5321,11 @@ static void yakuman_label(char *buf, size_t size, int count)
         snprintf(buf, size, "%s役満", prefix);
 }
 
-/* 満貫・跳満などのラベル */
+/* 満貫・跳満などのラベル。青天井も合計翻数で決める
+ * (26翻=ダブル役満、役満未満は満貫〜三倍満)。core 共用。 */
 static const char *limit_label(const MjEvalResult *r, char *buf, size_t size)
 {
-    if (r->aotenjou)
-        return (r->yaku_mask & MJ_YAKU_KAZOE) ? "数え役満"
-             : r->is_yakuman ? "役満＋一般役" : "青天井";
-    if (r->is_yakuman) {
-        if (r->yaku_mask & MJ_YAKU_KAZOE) return "数え役満";
-        yakuman_label(buf, size, r->yakuman_count);
-        return buf;
-    }
-    if (r->han >= 11) return "三倍満";
-    if (r->han >= 8)  return "倍満";
-    if (r->han >= 6)  return "跳満";
-    if (r->han >= 5 || (r->han == 4 && r->fu >= 40) ||
-        (r->han == 3 && r->fu >= 70))
-        return "満貫";
-    return "";
+    return mj_result_limit_name(r, buf, size);
 }
 
 /* 役一覧プレート (上画面下部) */
@@ -5781,11 +5768,11 @@ static void draw_result_bottom(void)
         countup_points_str(buf, sizeof(buf));
         draw_text_center_fit(160, 16, 292, 1.05f,
                              C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF), buf);
-        if (g->win_result.is_yakuman && g->win_result.yakuman_count >= 2) {
+        if (mj_result_yakuman_mult(&g->win_result) >= 2) {
             float alpha = fx_progress(fx_count_start(), 16);
             char label[32];
             yakuman_label(label, sizeof(label),
-                          g->win_result.yakuman_count);
+                          mj_result_yakuman_mult(&g->win_result));
             {
                 float lw = text_width(0.62f, label);
                 float ls = lw > 292.0f && lw > 0

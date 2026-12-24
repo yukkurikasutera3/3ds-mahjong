@@ -595,6 +595,58 @@ int main(void)
                   mj_result_show_kazoe_row(NULL) == 0);
         }
 
+        /* 青天井ラベル (2026-12-25 本人仕様): 26翻=ダブル役満、
+           役満+一般役は○○役満、役満未満は満貫〜三倍満で
+           「青天井」とは出さない。合計は26翻40符のように実翻数。 */
+        {
+            MjEvalResult lr; char lb[32];
+            memset(&lr, 0, sizeof(lr));
+            lr.aotenjou = 1; lr.is_yakuman = 1; lr.yakuman_count = 1;
+            lr.yaku_mask = MJ_YAKU_KAZOE; lr.han = 26; lr.fu = 40;
+            check("limit label: aotenjou kazoe 26han double yakuman",
+                  mj_result_yakuman_mult(&lr) == 2 &&
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "ダブル役満") == 0);
+            lr.han = 25;
+            check("limit label: aotenjou kazoe 25han kazoe",
+                  mj_result_yakuman_mult(&lr) == 1 &&
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "数え役満") == 0);
+            lr.yaku_mask = MJ_YAKU_SUUANKOU; lr.han = 39;
+            check("limit label: aotenjou yakuman+general 39han triple",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "トリプル役満") == 0);
+            lr.han = 20;
+            check("limit label: aotenjou yakuman+general 20han yakuman",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "役満") == 0);
+            lr.is_yakuman = 0; lr.yaku_mask = 0; lr.han = 8; lr.fu = 30;
+            check("limit label: aotenjou 8han baiman not aotenjou",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "倍満") == 0);
+            lr.han = 6;
+            check("limit label: aotenjou 6han haneman",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "跳満") == 0);
+            lr.han = 11;
+            check("limit label: aotenjou 11han sanbaiman",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "三倍満") == 0);
+            lr.han = 4; lr.fu = 40;
+            check("limit label: aotenjou 4han40fu mangan",
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "満貫") == 0);
+            lr.han = 3; lr.fu = 30;
+            check("limit label: aotenjou below mangan empty",
+                  mj_result_limit_name(&lr, lb, sizeof(lb))[0] == '\0');
+            lr.aotenjou = 0; lr.is_yakuman = 1; lr.yakuman_count = 2;
+            lr.han = 26;
+            check("limit label: normal double yakuman unchanged",
+                  mj_result_yakuman_mult(&lr) == 2 &&
+                  strcmp(mj_result_limit_name(&lr, lb, sizeof(lb)),
+                         "ダブル役満") == 0);
+        }
+
         /* 青天井・四暗刻単騎ツモ+ドラ3: 役一覧の合計+ドラ = han */
         {
             MjHand hand; MjEvalContext ctx;
