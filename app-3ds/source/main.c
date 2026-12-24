@@ -53,6 +53,7 @@
 #include "nanikiru.h"
 #include "machiate.h"
 #include "updater.h"
+#include "bgm.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -675,6 +676,7 @@ static char g_msg[128] = "";
 static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
 static int g_aotenjou = 0;      /* 青天井トグル (満貫打ち切りなし) */
+static int g_bgm_on = 1;        /* メニューBGM (v1.24.0、既定ON) */
 static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既定1枚) */
 static void set_msg(const char *fmt, ...);
 static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
@@ -769,6 +771,7 @@ static void settings_save(void)
     fprintf(f, "auto_win=%d\n", g_auto_win);
     fprintf(f, "aotenjou=%d\n", g_aotenjou);
     fprintf(f, "aka_count=%d\n", g_aka_count);
+    fprintf(f, "bgm_on=%d\n", g_bgm_on);
     fprintf(f, "notice_seen=%d\n", g_notice_seen);
     fprintf(f, "last_players=%d\n", g_last_players);
     fprintf(f, "suit=%d\n", g_suit_sel);
@@ -882,6 +885,8 @@ static void settings_load(void)
             g_aotenjou = !!v;
         else if (settings_parse_int(line, "aka_count", &v))
             g_aka_count = v < 0 ? 0 : (v > MJG_MAX_AKA ? MJG_MAX_AKA : v);
+        else if (settings_parse_int(line, "bgm_on", &v))
+            g_bgm_on = !!v;
         else if (settings_parse_int(line, "notice_seen", &v))
             g_notice_seen = !!v;
         else if (settings_parse_int(line, "last_players", &v))
@@ -976,7 +981,7 @@ static void assist_mode_set(MjAssistMode m)
     settings_save();
     set_msg("アシスト: %s", assist_mode_name(m));
 }
-static int g_settings_sel = 0;  /* 設定画面の選択行 (0..4 設定, 5 もどる) */
+static int g_settings_sel = 0;  /* 設定画面の選択行 (0..5 設定, 6 もどる) */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 static int g_open_riichi_select = 0; /* リーチ宣言モード中のオープン切替 (宣言のたびOFFから) */
@@ -3776,9 +3781,9 @@ static void local_activate_entry(int idx)
  */
 #define SET_ROW_X 24
 #define SET_ROW_W 272
-#define SET_ROW_H 30
-#define SET_ROW_Y0 32
-#define SET_ROW_PITCH 34
+#define SET_ROW_H 26
+#define SET_ROW_Y0 30
+#define SET_ROW_PITCH 29
 #define SET_SEG_L_X 156
 #define SET_SEG_R_X 224
 #define SET_SEG_W 64
@@ -3811,33 +3816,36 @@ static void draw_settings_top(void)
                      "青天井: %s (初期点100万) / 赤ドラ: %d枚 / ローカル役: %d/%d種",
                      g_aotenjou ? "ON" : "OFF", g_aka_count,
                      local_inuse_count(), local_total_count());
-    draw_text_center(200, 184, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
-    draw_text_center(200, 214, 0.45f, COL_WHITE, "B でもどる");
+    draw_text_center(200, 184, 0.5f, COL_WHITE,
+                     "BGM: %s (メニュー画面)", g_bgm_on ? "ON" : "OFF");
+    draw_text_center(200, 202, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
+    draw_text_center(200, 222, 0.45f, COL_WHITE, "B でもどる");
 }
 
 static void draw_settings_bottom(void)
 {
-    static const char *labels[5] = { "アシスト", "鳴きなし", "自動和了",
-                                     "青天井", "赤ドラ" };
-    static const char *descs[5] = {
+    static const char *labels[6] = { "アシスト", "鳴きなし", "自動和了",
+                                     "青天井", "赤ドラ", "BGM" };
+    static const char *descs[6] = {
         "おすすめ切りの基準", "鳴きボタンを出さない",
         "和了できたら自動で和了", "初期100万点・倍々",
-        "赤5の枚数"
+        "赤5の枚数", "メニューと対局で流れる"
     };
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
         int val = i == 0 ? (int)g_assist_mode
                 : i == 1 ? g_naki_nashi
                 : i == 2 ? g_auto_win
-                : i == 3 ? g_aotenjou : g_aka_count;
+                : i == 3 ? g_aotenjou
+                : i == 4 ? g_aka_count : g_bgm_on;
         draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
                    g_settings_sel == i);
         draw_text(38, y + 1, 0.5f, COL_WHITE, "%s", labels[i]);
-        draw_text(38, y + 17, 0.34f,
+        draw_text(38, y + 15, 0.34f,
                   C2D_Color32(0xB8, 0xC8, 0xC0, 0xFF), "%s", descs[i]);
         if (i == 4) {
             /* 赤ドラ枚数 0〜4 の5択セグメント */
@@ -3845,27 +3853,27 @@ static void draw_settings_bottom(void)
             for (k = 0; k <= MJG_MAX_AKA; k++) {
                 float x = 152 + k * 27;
                 if (val == k) {
-                    C2D_DrawRectSolid(x, y + 3, 0.5f, 26, 24,
+                    C2D_DrawRectSolid(x, y + 1, 0.5f, 26, 24,
                                       COL_PLATE_TEAL_DIM);
-                    C2D_DrawRectSolid(x, y + 3, 0.5f, 26, 1,
+                    C2D_DrawRectSolid(x, y + 1, 0.5f, 26, 1,
                                       COL_PLATE_TEAL);
-                    C2D_DrawRectSolid(x, y + 26, 0.5f, 26, 1,
+                    C2D_DrawRectSolid(x, y + 24, 0.5f, 26, 1,
                                       COL_PLATE_TEAL);
                 }
-                draw_text_center(x + 13, y + 7, 0.52f,
+                draw_text_center(x + 13, y + 5, 0.52f,
                                  val == k ? COL_ACCENT : COL_WHITE,
                                  "%d", k);
             }
         } else if (i == 0) {
-            draw_segment(SET_SEG_L_X, y + 3, "標準", val == 0);
-            draw_segment(SET_SEG_R_X, y + 3, "高打点", val == 1);
+            draw_segment(SET_SEG_L_X, y + 1, "標準", val == 0);
+            draw_segment(SET_SEG_R_X, y + 1, "高打点", val == 1);
         } else {
-            draw_segment(SET_SEG_L_X, y + 3, "OFF", val == 0);
-            draw_segment(SET_SEG_R_X, y + 3, "ON", val == 1);
+            draw_segment(SET_SEG_L_X, y + 1, "OFF", val == 0);
+            draw_segment(SET_SEG_R_X, y + 1, "ON", val == 1);
         }
     }
     draw_plate(SET_ROW_X, SET_BACK_Y, SET_ROW_W, SET_BACK_H,
-               g_settings_sel == 5);
+               g_settings_sel == 6);
     draw_text_center(160, SET_BACK_Y + 5, 0.55f, COL_WHITE, "もどる");
 }
 
@@ -3897,6 +3905,12 @@ static void settings_set_value(int row, int val)
             g_aka_count = val;
             settings_save();
             set_msg("赤ドラ %d枚", g_aka_count);
+        }
+    } else if (row == 5) {
+        if (g_bgm_on != !!val) {
+            g_bgm_on = !!val;
+            settings_save();
+            set_msg("BGM %s", g_bgm_on ? "ON" : "OFF");
         }
     }
 }
@@ -8568,6 +8582,7 @@ int main(int argc, char *argv[])
      * 本体フォントには頼らない。片方だけ読めたらもう片方も代用する。 */
     romfsInit();
     settings_load();
+    bgm_init();
     custom_yaku_load_file();
     if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
@@ -8598,6 +8613,14 @@ int main(int argc, char *argv[])
 
         hidScanInput();
         down = hidKeysDown();
+        /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
+         * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
+        bgm_update(!g_bgm_on ? BGM_OFF
+                   : g_ui == UI_GAME
+                       ? ((g_game.riichi[0] || g_game.riichi[1])
+                              ? BGM_RIICHI : BGM_GAME)
+                   : g_ui == UI_RESULT ? BGM_OFF
+                                       : BGM_MENU);
         if (down & KEY_TOUCH) {
             hidTouchRead(&touch);
             tx = touch.px;
@@ -8982,10 +9005,10 @@ int main(int argc, char *argv[])
                 g_ui = UI_PLAYERS;
             } else {
                 if (down & KEY_DUP)
-                    g_settings_sel = (g_settings_sel + 5) % 6;
+                    g_settings_sel = (g_settings_sel + 6) % 7;
                 if (down & KEY_DDOWN)
-                    g_settings_sel = (g_settings_sel + 1) % 6;
-                if (g_settings_sel < 5) {
+                    g_settings_sel = (g_settings_sel + 1) % 7;
+                if (g_settings_sel < 6) {
                     if (g_settings_sel == 4) {
                         /* 赤ドラ枚数: 左右で増減、A で次の枚数へ循環 */
                         if (down & KEY_DLEFT)
@@ -9005,7 +9028,8 @@ int main(int argc, char *argv[])
                                 ? (int)g_assist_mode
                                 : g_settings_sel == 1 ? g_naki_nashi
                                 : g_settings_sel == 2 ? g_auto_win
-                                                      : g_aotenjou;
+                                : g_settings_sel == 3 ? g_aotenjou
+                                                      : g_bgm_on;
                             settings_set_value(g_settings_sel, !val);
                         }
                     }
@@ -9017,7 +9041,7 @@ int main(int argc, char *argv[])
                     if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
                         ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
                         g_ui = UI_PLAYERS;
-                    } else for (i = 0; i < 5; i++) {
+                    } else for (i = 0; i < 6; i++) {
                         int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
                         if (ty >= y && ty < y + SET_ROW_H &&
                             tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W) {
@@ -9209,6 +9233,7 @@ int main(int argc, char *argv[])
     if (g_font_head && g_font_head != g_font_body)
         C2D_FontFree(g_font_head);
     if (g_font_body) C2D_FontFree(g_font_body);
+    bgm_exit();
     romfsExit();
     C2D_TextBufDelete(g_textbuf);
     C2D_Fini();

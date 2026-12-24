@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.24.0",
+      "version_code": 12400,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.0/mahjong-3ds.cia",
+      "cia_size": 21586880,
+      "cia_sha256": "b4ffeb25a5dd681a79368abefe528b14ff5a4b77bc03f3947eeb977625557f31",
+      "blocked": false,
+      "reason": "",
+      "note": "BGM追加: メニュー／対局中（リーチなし・控えめ）／リーチ時に本人提供音源3曲の継ぎ目なしループ、場面でクロスフェード、設定でOFF可"
+    },
+    {
       "version": "1.23.1",
       "version_code": 12301,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.23.1/mahjong-3ds.cia",
