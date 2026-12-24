@@ -688,8 +688,9 @@ typedef enum {
 } NaniPhase;
 static int g_nani_phase = NANI_DIFF;
 static int g_nani_diff_sel = MJ_NANIKIRU_NORMAL; /* 難易度 (保存する) */
-static int g_nani_best_score[3] = {0, 0, 0};    /* 難易度ごとの最高記録 */
-static int g_nani_best_correct[3] = {0, 0, 0};
+static int g_nani_sanma = 0;    /* 三麻版の何切るなら 1 (3人モードから) */
+static int g_nani_best_score[2][3] = {{0, 0, 0}, {0, 0, 0}};
+static int g_nani_best_correct[2][3] = {{0, 0, 0}, {0, 0, 0}};
 static MjNanikiruQuestion g_nani_q;
 static MjNanikiruRng g_nani_rng;
 static int g_nani_rng_ready = 0;
@@ -706,8 +707,8 @@ static char g_nani_aim[160] = "";   /* 上級解説の狙える役 (解答時に
 /* 直近に出した問題の署名。生成候補は大量にあるので、
  * 同じ問題が続けて出ないよう直近40問と照合して引き直す。 */
 typedef struct {
-    int counts[MJ_RANKS];
-    int dora_indicator, aka, suit;
+    int counts[MJ_NANIKIRU_TILES];
+    int dora_indicator, aka_tile, mode, kita_count;
 } NaniSignature;
 static NaniSignature g_nani_recent[40];
 static int g_nani_recent_n = 0;
@@ -742,9 +743,13 @@ static void settings_save(void)
         int i;
         for (i = 0; i < 3; i++) {
             fprintf(f, "nanikiru_best_score%d=%d\n", i,
-                    g_nani_best_score[i]);
+                    g_nani_best_score[0][i]);
             fprintf(f, "nanikiru_best_correct%d=%d\n", i,
-                    g_nani_best_correct[i]);
+                    g_nani_best_correct[0][i]);
+            fprintf(f, "nanikiru_sanma_best_score%d=%d\n", i,
+                    g_nani_best_score[1][i]);
+            fprintf(f, "nanikiru_sanma_best_correct%d=%d\n", i,
+                    g_nani_best_correct[1][i]);
         }
     }
     fclose(f);
@@ -845,17 +850,29 @@ static void settings_load(void)
         else if (settings_parse_int(line, "nanikiru_diff", &v))
             g_nani_diff_sel = (v >= 0 && v <= 2) ? v : MJ_NANIKIRU_NORMAL;
         else if (settings_parse_int(line, "nanikiru_best_score0", &v))
-            g_nani_best_score[0] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+            g_nani_best_score[0][0] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
         else if (settings_parse_int(line, "nanikiru_best_score1", &v))
-            g_nani_best_score[1] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+            g_nani_best_score[0][1] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
         else if (settings_parse_int(line, "nanikiru_best_score2", &v))
-            g_nani_best_score[2] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+            g_nani_best_score[0][2] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
         else if (settings_parse_int(line, "nanikiru_best_correct0", &v))
-            g_nani_best_correct[0] = v < 0 ? 0 : (v > 10 ? 10 : v);
+            g_nani_best_correct[0][0] = v < 0 ? 0 : (v > 10 ? 10 : v);
         else if (settings_parse_int(line, "nanikiru_best_correct1", &v))
-            g_nani_best_correct[1] = v < 0 ? 0 : (v > 10 ? 10 : v);
+            g_nani_best_correct[0][1] = v < 0 ? 0 : (v > 10 ? 10 : v);
         else if (settings_parse_int(line, "nanikiru_best_correct2", &v))
-            g_nani_best_correct[2] = v < 0 ? 0 : (v > 10 ? 10 : v);
+            g_nani_best_correct[0][2] = v < 0 ? 0 : (v > 10 ? 10 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_score0", &v))
+            g_nani_best_score[1][0] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_score1", &v))
+            g_nani_best_score[1][1] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_score2", &v))
+            g_nani_best_score[1][2] = v < 0 ? 0 : (v > 1000 ? 1000 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_correct0", &v))
+            g_nani_best_correct[1][0] = v < 0 ? 0 : (v > 10 ? 10 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_correct1", &v))
+            g_nani_best_correct[1][1] = v < 0 ? 0 : (v > 10 ? 10 : v);
+        else if (settings_parse_int(line, "nanikiru_sanma_best_correct2", &v))
+            g_nani_best_correct[1][2] = v < 0 ? 0 : (v > 10 ? 10 : v);
         else if (settings_parse_u64(line, "local_yaku_mask", &uv)) {
             g_local_yaku_mask = (MjLocalMask)uv & MJ_LOCAL_ALL;
             local_mask_seen = 1;
@@ -1417,7 +1434,7 @@ static void draw_notice_bottom(void)
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
-    "何切るなどの一人用", "清一色36枚・17歩", "通常ルール", "通常ルール"
+    "何切るなどの一人用", "清一色36枚・17歩", "何切る（三麻）・通常", "通常ルール"
 };
 
 static void draw_players_bottom(void)
@@ -1476,9 +1493,9 @@ static const ModeDef g_modes[] = {
     { 1, "点数シミュレーション", "手牌を組んで点数を計算",
       "好きに手牌を組んで役・翻・符・点数を計算します。",
       "通常と青天井を並べて比較できます。", 1, 1 },
-    { 1, "何切る", "切る牌を選ぶ一人用",
+    { 1, "何切る", "初級は通常34種",
       "難易度を選んで切る牌を当てる一人用です。",
-      "問題は生成方式で大量にあります。相手はいません。", 1, 2 },
+      "初級は通常34種、中級・上級は清一色です。", 1, 2 },
     { 1, "牌効率", "受け入れを鍛える一人用",
       "受け入れの広い切りを鍛える一人用です。", "相手はいません。", 0, 0 },
     { 1, "役作りスコア", "高い役を狙う一人用",
@@ -1496,6 +1513,9 @@ static const ModeDef g_modes[] = {
       "索子と發だけを使う小型の二人打ちです。", "", 0, 0 },
     { 2, "すずめ雀", "5枚手の小型麻雀",
       "手牌5枚の小型麻雀です。", "", 0, 0 },
+    { 3, "何切る（三麻）", "萬子1・9のみ・北抜き",
+      "雀魂三麻式の何切るです。萬子は1・9のみ、",
+      "北は抜きドラ、赤5は筒・索のみです。", 1, 3 },
     { 3, "通常ルール", "三人打ち・通常ルール",
       "三人打ちの通常ルールです。", "相手はCPUです。", 0, 0 },
     { 3, "東天紅", "ガリありの三人打ち",
@@ -7084,9 +7104,14 @@ static void update_sim(u32 down, int touch_down, int tx, int ty)
  */
 static const char *const g_nani_diff_names[3] = { "初級", "中級", "上級" };
 static const char *const g_nani_diff_descs[3] = {
-    "聴牌〜1シャンテン、正解がはっきり",
-    "1〜2シャンテン、正解と2位が近い",
-    "受け入れよりドラ・役を優先する切り"
+    "通常34種・聴牌〜1シャンテン",
+    "清一色・1〜2シャンテン",
+    "清一色・ドラ・役を優先する切り"
+};
+static const char *const g_nani_sanma_descs[3] = {
+    "三麻・聴牌〜1シャンテン",
+    "三麻・1〜2シャンテン",
+    "三麻・ドラ・役を優先する切り"
 };
 static const char *const g_nani_diff_long1[3] = {
     "切った後は聴牌〜1シャンテンで、",
@@ -7099,10 +7124,35 @@ static const char *const g_nani_diff_long2[3] = {
     "狙える役を残す切りが食い違う問題です。"
 };
 
-static void nani_tile_name(char *buf, size_t size, int rank)
+static void nani_tile_name(char *buf, size_t size, int tile)
 {
-    snprintf(buf, size, "%d%s", rank + 1,
-             suit_kanji((MjSuit)g_nani_q.suit));
+    snprintf(buf, size, "%s",
+             tile >= 0 && tile < MJ_NANIKIRU_TILES
+                 ? sim_tile_name(tile) : "?");
+}
+
+/* 何切るの牌を描く (34種対応。画像そのまま、枠は足さない) */
+static void nani_draw_tile(float x, float y, float w, int tile, int red,
+                           u32 tint_color, float tint_blend)
+{
+    if (!g_tiles) {
+        draw_sim_tile(x, y, w, tile, red, 0, tint_blend > 0.0f, 1);
+        return;
+    }
+    {
+        int idx = sim_tile_sprite_index(tile, red, 1);
+        C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
+        C2D_ImageTint tint;
+        float scale = w / TILE_IMG_W;
+        C2D_PlainImageTint(&tint, tint_color, tint_blend);
+        C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
+    }
+}
+
+static const char *nani_mode_label(void)
+{
+    if (g_nani_sanma) return "三麻";
+    return g_nani_diff_sel == MJ_NANIKIRU_EASY ? "通常34種" : "清一色";
 }
 
 static void nani_shanten_label(char *buf, size_t size, int shanten)
@@ -7114,12 +7164,12 @@ static void nani_shanten_label(char *buf, size_t size, int shanten)
 /* 表示順の手牌14枚 (理牌13枚 + ツモ牌を右端に分離) */
 static int nani_hand_list(int out[14])
 {
-    int counts[MJ_RANKS], n = 0, r, k;
+    int counts[MJ_NANIKIRU_TILES], n = 0, r, k;
     memcpy(counts, g_nani_q.counts, sizeof(counts));
-    if (g_nani_q.drawn >= 0 && g_nani_q.drawn < MJ_RANKS &&
+    if (g_nani_q.drawn >= 0 && g_nani_q.drawn < MJ_NANIKIRU_TILES &&
         counts[g_nani_q.drawn] > 0)
         counts[g_nani_q.drawn]--;
-    for (r = 0; r < MJ_RANKS; r++)
+    for (r = 0; r < MJ_NANIKIRU_TILES; r++)
         for (k = 0; k < counts[r] && n < 13; k++)
             out[n++] = r;
     while (n < 13) out[n++] = g_nani_q.drawn;
@@ -7131,9 +7181,9 @@ static int nani_hand_list(int out[14])
 static int nani_tile_is_red(const int list[14], int i)
 {
     int k;
-    if (!g_nani_q.aka || list[i] != 4) return 0;
+    if (!g_nani_q.aka || list[i] != g_nani_q.aka_tile) return 0;
     for (k = 0; k < i; k++)
-        if (list[k] == 4) return 0;
+        if (list[k] == g_nani_q.aka_tile) return 0;
     return 1;
 }
 
@@ -7143,7 +7193,8 @@ static int nani_recent_contains(const MjNanikiruQuestion *q)
     for (i = 0; i < g_nani_recent_n; i++) {
         const NaniSignature *sig = &g_nani_recent[i];
         if (sig->dora_indicator == q->dora_indicator &&
-            sig->aka == q->aka && sig->suit == q->suit &&
+            sig->aka_tile == q->aka_tile && sig->mode == q->mode &&
+            sig->kita_count == q->kita_count &&
             memcmp(sig->counts, q->counts, sizeof(sig->counts)) == 0)
             return 1;
     }
@@ -7158,8 +7209,10 @@ static void nani_new_question(void)
         g_nani_rng_ready = 1;
     }
     for (tries = 0; tries < 30; tries++) {
-        if (!mj_nanikiru_generate(&g_nani_rng, g_nani_diff_sel,
-                                  (MjSuit)g_suit_sel, &g_nani_q))
+        if (!mj_nanikiru_generate_ex(
+                &g_nani_rng, g_nani_diff_sel,
+                mj_nanikiru_mode_for(g_nani_diff_sel, g_nani_sanma),
+                (MjSuit)g_suit_sel, &g_nani_q))
             break;
         if (!nani_recent_contains(&g_nani_q)) break;
     }
@@ -7167,8 +7220,9 @@ static void nani_new_question(void)
         NaniSignature *sig = &g_nani_recent[g_nani_recent_pos];
         memcpy(sig->counts, g_nani_q.counts, sizeof(sig->counts));
         sig->dora_indicator = g_nani_q.dora_indicator;
-        sig->aka = g_nani_q.aka;
-        sig->suit = g_nani_q.suit;
+        sig->aka_tile = g_nani_q.aka_tile;
+        sig->mode = g_nani_q.mode;
+        sig->kita_count = g_nani_q.kita_count;
         g_nani_recent_pos = (g_nani_recent_pos + 1) % 40;
         if (g_nani_recent_n < 40) g_nani_recent_n++;
     }
@@ -7178,8 +7232,9 @@ static void nani_new_question(void)
     g_nani_aim[0] = '\0';
 }
 
-static void enter_nanikiru(void)
+static void enter_nanikiru(int sanma)
 {
+    g_nani_sanma = sanma ? 1 : 0;
     g_nani_phase = NANI_DIFF;
     g_ui = UI_NANIKIRU;
 }
@@ -7199,17 +7254,26 @@ static void nani_start_set(void)
 static void nani_build_aim(void)
 {
     int c13[MJ_RANKS], visible[MJ_RANKS], r, i;
+    int base, dora_rank;
     MjAssistEval ev;
     size_t used = 0;
     g_nani_aim[0] = '\0';
     if (g_nani_q.correct_rank < 0) return;
-    memcpy(c13, g_nani_q.counts, sizeof(c13));
-    c13[g_nani_q.correct_rank]--;
-    for (r = 0; r < MJ_RANKS; r++)
-        visible[r] = g_nani_q.counts[r] +
-                     (r == g_nani_q.dora_indicator ? 1 : 0);
+    if (g_nani_q.mode != MJ_NANIKIRU_MODE_CHINITSU) {
+        /* 通常34種・三麻は core が作った狙える役を使う */
+        snprintf(g_nani_aim, sizeof(g_nani_aim), "%s", g_nani_q.aim);
+        return;
+    }
+    base = g_nani_q.suit * 9;
+    dora_rank = g_nani_q.dora_tile % 9;
+    for (r = 0; r < MJ_RANKS; r++) {
+        c13[r] = g_nani_q.counts[base + r];
+        visible[r] = g_nani_q.counts[base + r] +
+                     (base + r == g_nani_q.dora_indicator ? 1 : 0);
+    }
+    c13[g_nani_q.correct_rank - base]--;
     mj_assist_evaluate(c13, NULL, 0, (MjSuit)g_nani_q.suit,
-                       &g_nani_q.dora_rank, 1,
+                       &dora_rank, 1,
                        g_nani_q.aka_held[g_nani_q.correct_rank],
                        visible, &ev);
     for (i = 0; i < ev.yaku_count && i < 4; i++) {
@@ -7228,7 +7292,7 @@ static void nani_answer(int rank)
 {
     MjNanikiruGrade grade;
     int points;
-    if (rank < 0 || rank >= MJ_RANKS || !g_nani_q.valid[rank]) return;
+    if (rank < 0 || rank >= MJ_NANIKIRU_TILES || !g_nani_q.valid[rank]) return;
     mj_nanikiru_judge(&g_nani_q, rank, g_nani_hint, &grade, &points);
     g_nani_answer_rank = rank;
     g_nani_grade = grade;
@@ -7246,12 +7310,12 @@ static void nani_next(void)
     if (g_nani_q_index + 1 >= MJ_NANIKIRU_QUESTIONS) {
         int d = g_nani_diff_sel;
         g_nani_new_record = 0;
-        if (g_nani_score > g_nani_best_score[d]) {
-            g_nani_best_score[d] = g_nani_score;
+        if (g_nani_score > g_nani_best_score[g_nani_sanma][d]) {
+            g_nani_best_score[g_nani_sanma][d] = g_nani_score;
             g_nani_new_record = 1;
         }
-        if (g_nani_correct_n > g_nani_best_correct[d])
-            g_nani_best_correct[d] = g_nani_correct_n;
+        if (g_nani_correct_n > g_nani_best_correct[g_nani_sanma][d])
+            g_nani_best_correct[g_nani_sanma][d] = g_nani_correct_n;
         settings_save();
         g_nani_phase = NANI_RESULT;
     } else {
@@ -7272,7 +7336,7 @@ static void nani_draw_hand(int explain)
         u32 tint = COL_WHITE;
         float blend = 0.0f;
         if (explain) {
-            if (g_nani_q.correct_mask & (1 << list[i])) {
+            if (g_nani_q.correct_mask & (1ULL << list[i])) {
                 tint = COL_PLATE_TEAL; blend = 0.45f;
             } else if (list[i] == g_nani_answer_rank) {
                 tint = COL_ACCENT; blend = 0.45f;
@@ -7281,9 +7345,8 @@ static void nani_draw_hand(int explain)
             y -= HAND_LIFT;
             tint = COL_TILE_SEL; blend = 0.35f;
         }
-        g_next_tile_red = nani_tile_is_red(list, i);
-        draw_tile_tex(x, y, HAND_TILE_W, list[i],
-                      (MjSuit)g_nani_q.suit, 1, 0.0f, tint, blend);
+        nani_draw_tile(x, y, HAND_TILE_W, list[i],
+                       nani_tile_is_red(list, i), tint, blend);
     }
     if (!explain && g_nani_selected >= 0 && g_nani_selected < 14) {
         int x = hand_tile_x(g_nani_selected, 14, 1);
@@ -7319,7 +7382,8 @@ static void draw_nanikiru_top(void)
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
     if (g_nani_phase == NANI_DIFF) {
         int d = g_nani_diff_sel;
-        draw_head_center(200, 24, 1.1f, COL_ACCENT, "何切る");
+        draw_head_center(200, 24, 1.1f, COL_ACCENT, "%s",
+                         g_nani_sanma ? "何切る（三麻）" : "何切る");
         draw_text_center(200, 74, 0.55f, COL_WHITE, "全10問・1000点満点");
         draw_plate(40, 104, 320, 76, 0);
         draw_head_center(200, 112, 0.7f, COL_ACCENT, "%s",
@@ -7328,10 +7392,11 @@ static void draw_nanikiru_top(void)
                          g_nani_diff_long1[d]);
         draw_text_center_fit(200, 160, 300, 0.5f, COL_WHITE,
                              g_nani_diff_long2[d]);
-        if (g_nani_best_score[d] > 0)
+        if (g_nani_best_score[g_nani_sanma][d] > 0)
             draw_text_center(200, 196, 0.55f, COL_PLATE_TEAL,
                              "最高記録: %d点 (正解%d問)",
-                             g_nani_best_score[d], g_nani_best_correct[d]);
+                             g_nani_best_score[g_nani_sanma][d],
+                             g_nani_best_correct[g_nani_sanma][d]);
         else
             draw_text_center(200, 196, 0.55f, COL_DIM_TEXT,
                              "最高記録: まだありません");
@@ -7350,27 +7415,38 @@ static void draw_nanikiru_top(void)
         else
             draw_text_center(200, 176, 0.55f, COL_DIM_TEXT,
                              "最高記録: %d点 (正解%d問)",
-                             g_nani_best_score[g_nani_diff_sel],
-                             g_nani_best_correct[g_nani_diff_sel]);
+                             g_nani_best_score[g_nani_sanma][g_nani_diff_sel],
+                             g_nani_best_correct[g_nani_sanma][g_nani_diff_sel]);
         nani_draw_progress(200, 218);
         return;
     }
     if (g_nani_phase == NANI_QUESTION) {
         draw_head_center(200, 14, 0.85f, COL_ACCENT, "何切る");
         draw_text_center(200, 52, 0.55f, COL_WHITE,
-                         "第%d問 / 全%d問・%s・スコア %d点",
+                         "第%d問 / 全%d問・%s・%s・スコア %d点",
                          g_nani_q_index + 1, MJ_NANIKIRU_QUESTIONS,
-                         g_nani_diff_names[g_nani_diff_sel], g_nani_score);
+                         g_nani_diff_names[g_nani_diff_sel],
+                         nani_mode_label(), g_nani_score);
         draw_plate(40, 84, 320, 84, 0);
         draw_text(64, 98, 0.55f, COL_WHITE, "ドラ表示");
-        g_next_tile_red = 0;
-        draw_tile_tex(150, 94, 28, g_nani_q.dora_indicator,
-                      (MjSuit)g_nani_q.suit, 1, 0.0f, COL_WHITE, 0.0f);
-        nani_tile_name(name, sizeof(name), g_nani_q.dora_rank);
+        nani_draw_tile(150, 94, 28, g_nani_q.dora_indicator, 0,
+                       COL_WHITE, 0.0f);
+        nani_tile_name(name, sizeof(name), g_nani_q.dora_tile);
         draw_text(196, 104, 0.55f, COL_ACCENT, "ドラは%s", name);
-        draw_text(64, 140, 0.5f, COL_DIM_TEXT, "%s・門前%s",
-                  suit_name_jp((MjSuit)g_nani_q.suit),
-                  g_nani_q.aka ? "・赤5入り" : "");
+        if (g_nani_q.mode == MJ_NANIKIRU_MODE_SANMA) {
+            snprintf(buf, sizeof(buf),
+                     "三麻・萬子1・9のみ・抜きドラ 北%d枚%s",
+                     g_nani_q.kita_count,
+                     g_nani_q.aka ? "・赤5入り" : "");
+            draw_text_fit(64, 140, 280, 0.5f, COL_DIM_TEXT, buf);
+        } else if (g_nani_q.mode == MJ_NANIKIRU_MODE_NORMAL)
+            draw_text(64, 140, 0.5f, COL_DIM_TEXT,
+                      "通常34種・門前%s",
+                      g_nani_q.aka ? "・赤5入り" : "");
+        else
+            draw_text(64, 140, 0.5f, COL_DIM_TEXT, "%s・門前%s",
+                      suit_name_jp((MjSuit)g_nani_q.suit),
+                      g_nani_q.aka ? "・赤5入り" : "");
         draw_text_center(200, 182, 0.5f, COL_DIM_TEXT,
                          "正解%d・惜しい%d・不正解%d",
                          g_nani_correct_n, g_nani_close_n, g_nani_wrong_n);
@@ -7380,7 +7456,7 @@ static void draw_nanikiru_top(void)
     /* 解説・全ての切り */
     {
         int correct = g_nani_q.correct_rank;
-        int order[MJ_RANKS], n, i, rows;
+        int order[MJ_NANIKIRU_TILES], n, i, rows;
         const char *grade_text =
             g_nani_grade == MJ_NANIKIRU_CORRECT ? "正解" :
             g_nani_grade == MJ_NANIKIRU_CLOSE ? "惜しい" : "不正解";
@@ -7402,14 +7478,20 @@ static void draw_nanikiru_top(void)
             draw_text(300, 46, 0.55f, COL_ACCENT, "%d種%d枚",
                       g_nani_q.ukeire_kinds[correct],
                       g_nani_q.ukeire_tiles[correct]);
-            for (t = 0; t < MJ_RANKS; t++) {
-                if (!(g_nani_q.ukeire_mask[correct] & (1 << t))) continue;
-                g_next_tile_red = 0;
-                draw_tile_tex(x, 72, 24, t, (MjSuit)g_nani_q.suit, 1,
-                              0.0f, COL_WHITE, 0.0f);
-                draw_text_center(x + 12, 106, 0.42f, COL_DIM_TEXT,
-                                 "残%d", mj_nanikiru_remaining(&g_nani_q, t));
-                x += 38;
+            {
+                int kinds = g_nani_q.ukeire_kinds[correct];
+                float tw = kinds <= 9 ? 24.0f : kinds <= 12 ? 20.0f : 16.0f;
+                float pitch = kinds > 0 ? 352.0f / kinds : 38.0f;
+                if (pitch > 38.0f) pitch = 38.0f;
+                for (t = 0; t < MJ_NANIKIRU_TILES; t++) {
+                    if (!(g_nani_q.ukeire_mask[correct] & (1ULL << t)))
+                        continue;
+                    nani_draw_tile(x, 72, tw, t, 0, COL_WHITE, 0.0f);
+                    draw_text_center(x + tw / 2.0f, 106, 0.42f,
+                                     COL_DIM_TEXT, "残%d",
+                                     mj_nanikiru_remaining(&g_nani_q, t));
+                    x += (int)pitch;
+                }
             }
             if (g_nani_diff_sel == MJ_NANIKIRU_HARD) {
                 int u = g_nani_q.ukeire_best_rank;
@@ -7430,7 +7512,9 @@ static void draw_nanikiru_top(void)
         {
             float y0 = g_nani_phase == NANI_ALL ? 52.0f :
                        (g_nani_diff_sel == MJ_NANIKIRU_HARD ? 166.0f : 132.0f);
-            float pitch = g_nani_phase == NANI_ALL ? 20.0f : 17.0f;
+            float pitch = g_nani_phase == NANI_ALL
+                        ? (rows <= 9 ? 20.0f : 180.0f / rows) : 17.0f;
+            float tscale = pitch >= 17.0f ? 0.48f : 0.40f;
             if (g_nani_phase == NANI_ALL)
                 draw_text(24, 34, 0.5f, COL_DIM_TEXT,
                           "全ての切り比べ (%s順)",
@@ -7439,23 +7523,23 @@ static void draw_nanikiru_top(void)
             for (i = 0; i < rows; i++) {
                 int r = order[i];
                 float y = y0 + i * pitch;
-                int is_correct = (g_nani_q.correct_mask & (1 << r)) != 0;
+                int is_correct = (g_nani_q.correct_mask & (1ULL << r)) != 0;
                 nani_tile_name(name, sizeof(name), r);
                 nani_shanten_label(sh, sizeof(sh), g_nani_q.shanten[r]);
-                draw_text(24, y, 0.48f,
+                draw_text(24, y, tscale,
                           is_correct ? COL_PLATE_TEAL : COL_WHITE,
                           "%s切り", name);
-                draw_text(120, y, 0.48f, COL_DIM_TEXT, "%s", sh);
-                draw_text(210, y, 0.48f, COL_WHITE, "%d種%d枚",
+                draw_text(120, y, tscale, COL_DIM_TEXT, "%s", sh);
+                draw_text(210, y, tscale, COL_WHITE, "%d種%d枚",
                           g_nani_q.ukeire_kinds[r],
                           g_nani_q.ukeire_tiles[r]);
                 if (g_nani_diff_sel == MJ_NANIKIRU_HARD)
                     draw_text(290, y, 0.44f, COL_DIM_TEXT, "評価%d",
                               g_nani_q.score[r]);
                 if (is_correct)
-                    draw_text(352, y, 0.48f, COL_PLATE_TEAL, "正解");
+                    draw_text(352, y, tscale, COL_PLATE_TEAL, "正解");
                 else if (r == g_nani_answer_rank)
-                    draw_text(340, y, 0.48f, COL_ACCENT, "あなた");
+                    draw_text(340, y, tscale, COL_ACCENT, "あなた");
             }
         }
     }
@@ -7485,7 +7569,9 @@ static void draw_nanikiru_bottom(void)
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     if (g_nani_phase == NANI_DIFF) {
         draw_back_button();
-        draw_head_center(160, 6, 0.65f, COL_ACCENT, "難易度を選ぶ");
+        draw_head_center(160, 6, 0.65f, COL_ACCENT, "%s",
+                         g_nani_sanma ? "難易度を選ぶ（三麻）"
+                                      : "難易度を選ぶ");
         for (i = 0; i < 3; i++) {
             float y = NANI_ROW_Y0 + i * NANI_ROW_PITCH;
             int sel = (i == g_nani_diff_sel);
@@ -7494,15 +7580,28 @@ static void draw_nanikiru_bottom(void)
                       sel ? COL_ACCENT : COL_WHITE, "%s",
                       g_nani_diff_names[i]);
             draw_text_fit(NANI_ROW_X + 76, y + 13, 150, 0.42f,
-                          COL_DIM_TEXT, g_nani_diff_descs[i]);
-            if (g_nani_best_score[i] > 0)
+                          COL_DIM_TEXT,
+                          g_nani_sanma ? g_nani_sanma_descs[i]
+                                       : g_nani_diff_descs[i]);
+            if (g_nani_best_score[g_nani_sanma][i] > 0)
                 draw_text(NANI_ROW_X + 236, y + 13, 0.44f,
-                          COL_PLATE_TEAL, "%d点", g_nani_best_score[i]);
+                          COL_PLATE_TEAL, "%d点",
+                          g_nani_best_score[g_nani_sanma][i]);
         }
         draw_plate(NANI_COLOR_X, NANI_COLOR_Y, NANI_COLOR_W, 40, 0);
-        draw_text_center(NANI_COLOR_X + NANI_COLOR_W / 2.0f,
-                         NANI_COLOR_Y + 11, 0.55f, COL_WHITE,
-                         "色: %s (左右)", suit_name_jp((MjSuit)g_suit_sel));
+        if (g_nani_sanma)
+            draw_text_center(NANI_COLOR_X + NANI_COLOR_W / 2.0f,
+                             NANI_COLOR_Y + 11, 0.5f, COL_WHITE,
+                             "三麻・萬子1・9のみ");
+        else if (g_nani_diff_sel == MJ_NANIKIRU_EASY)
+            draw_text_center(NANI_COLOR_X + NANI_COLOR_W / 2.0f,
+                             NANI_COLOR_Y + 11, 0.55f, COL_WHITE,
+                             "通常34種");
+        else
+            draw_text_center(NANI_COLOR_X + NANI_COLOR_W / 2.0f,
+                             NANI_COLOR_Y + 11, 0.55f, COL_WHITE,
+                             "色: %s (左右)",
+                             suit_name_jp((MjSuit)g_suit_sel));
         draw_plate(NANI_START_X, NANI_COLOR_Y, NANI_START_W, 40, 1);
         draw_head_center(NANI_START_X + NANI_START_W / 2.0f,
                          NANI_COLOR_Y + 7, 0.7f, COL_ACCENT, "始める");
@@ -7513,7 +7612,7 @@ static void draw_nanikiru_bottom(void)
         draw_text_center(160, 84, 0.55f, COL_WHITE,
                          "%s・%s・%d点",
                          g_nani_diff_names[g_nani_diff_sel],
-                         suit_name_jp((MjSuit)g_suit_sel), g_nani_score);
+                         nani_mode_label(), g_nani_score);
         draw_plate(16, 130, 140, 44, 1);
         draw_head_center(86, 139, 0.65f, COL_ACCENT, "もう一度");
         draw_plate(164, 130, 140, 44, 0);
@@ -7531,7 +7630,7 @@ static void draw_nanikiru_bottom(void)
                          g_nani_hint ? COL_ACCENT : COL_WHITE, "ヒント");
         draw_plate(8, 54, 304, 92, 0);
         if (g_nani_hint) {
-            int order[MJ_RANKS], n, x = 24, shown = 0;
+            int order[MJ_NANIKIRU_TILES], n, x = 24, shown = 0;
             nani_shanten_label(sh, sizeof(sh), g_nani_q.best_shanten);
             snprintf(buf, sizeof(buf),
                      "ヒント: 切った後は%sまで進みます%s", sh,
@@ -7554,9 +7653,7 @@ static void draw_nanikiru_bottom(void)
                         g_nani_q.ukeire_tiles[r] * 2 >=
                             g_nani_q.ukeire_tiles[g_nani_q.ukeire_best_rank];
                 if (!is_candidate) continue;
-                g_next_tile_red = 0;
-                draw_tile_tex(x, 108, 20, r, (MjSuit)g_nani_q.suit, 1,
-                              0.0f, COL_WHITE, 0.0f);
+                nani_draw_tile(x, 108, 20, r, 0, COL_WHITE, 0.0f);
                 x += 30;
                 shown++;
             }
@@ -7604,10 +7701,12 @@ static void update_nanikiru(u32 down, int touch_down, int tx, int ty)
             g_nani_diff_sel = (g_nani_diff_sel + 2) % 3;
         if (down & KEY_DDOWN)
             g_nani_diff_sel = (g_nani_diff_sel + 1) % 3;
-        if (down & KEY_DLEFT)
-            g_suit_sel = (g_suit_sel + 2) % 3;
-        if (down & KEY_DRIGHT)
-            g_suit_sel = (g_suit_sel + 1) % 3;
+        if (!g_nani_sanma && g_nani_diff_sel != MJ_NANIKIRU_EASY) {
+            if (down & KEY_DLEFT)
+                g_suit_sel = (g_suit_sel + 2) % 3;
+            if (down & KEY_DRIGHT)
+                g_suit_sel = (g_suit_sel + 1) % 3;
+        }
         if (down & KEY_A) nani_start_set();
         if (touch_down) {
             if (tx >= BACK_X && tx < BACK_X + BACK_W &&
@@ -7620,7 +7719,9 @@ static void update_nanikiru(u32 down, int touch_down, int tx, int ty)
             } else if (tx >= NANI_COLOR_X &&
                        tx < NANI_COLOR_X + NANI_COLOR_W &&
                        ty >= NANI_COLOR_Y && ty < NANI_COLOR_Y + 40) {
-                g_suit_sel = (g_suit_sel + 1) % 3;
+                if (!g_nani_sanma &&
+                    g_nani_diff_sel != MJ_NANIKIRU_EASY)
+                    g_suit_sel = (g_suit_sel + 1) % 3;
             } else if (tx >= NANI_ROW_X && tx < NANI_ROW_X + NANI_ROW_W) {
                 for (i = 0; i < 3; i++) {
                     int y = NANI_ROW_Y0 + i * NANI_ROW_PITCH;
@@ -7848,8 +7949,9 @@ int main(int argc, char *argv[])
                 g_modes[idx[g_mode_sel]].ready) {
                 if (g_modes[idx[g_mode_sel]].action == 1) {
                     enter_sim();
-                } else if (g_modes[idx[g_mode_sel]].action == 2) {
-                    enter_nanikiru();
+                } else if (g_modes[idx[g_mode_sel]].action == 2 ||
+                           g_modes[idx[g_mode_sel]].action == 3) {
+                    enter_nanikiru(g_modes[idx[g_mode_sel]].action == 3);
                 } else {
                     g_rules_sel = 0;
                     g_rules_page = 0;
@@ -7883,8 +7985,10 @@ int main(int argc, char *argv[])
                                 g_modes[idx[pos]].ready) {
                                 if (g_modes[idx[pos]].action == 1) {
                                     enter_sim();
-                                } else if (g_modes[idx[pos]].action == 2) {
-                                    enter_nanikiru();
+                                } else if (g_modes[idx[pos]].action == 2 ||
+                                           g_modes[idx[pos]].action == 3) {
+                                    enter_nanikiru(
+                                        g_modes[idx[pos]].action == 3);
                                 } else {
                                     g_rules_sel = 0;
                                     g_rules_page = 0;

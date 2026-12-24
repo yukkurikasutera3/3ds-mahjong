@@ -4,7 +4,7 @@
 CC      = gcc
 CFLAGS  = -std=c99 -Wall -Wextra -O2 -Icore
 
-CORE    = core/mahjong.c core/game.c core/assist.c core/custom_yaku.c core/nanikiru.c
+CORE    = core/mahjong.c core/game.c core/assist.c core/custom_yaku.c core/nanikiru.c core/shanten34.c
 
 all: test test_game test_simscore test_custom_yaku test_nanikiru sim_cpu
 
@@ -20,8 +20,8 @@ test_simscore: tests/test_simscore.c core/simscore.c core/mahjong.c core/custom_
 test_custom_yaku: tests/test_custom_yaku.c $(CORE) core/simscore.c core/mahjong.h core/game.h core/simscore.h core/custom_yaku.h
 	$(CC) $(CFLAGS) -o $@ tests/test_custom_yaku.c $(CORE) core/simscore.c
 
-test_nanikiru: tests/test_nanikiru.c core/nanikiru.c core/assist.c core/mahjong.c core/custom_yaku.c core/nanikiru.h core/assist.h core/mahjong.h
-	$(CC) $(CFLAGS) -o $@ tests/test_nanikiru.c core/nanikiru.c core/assist.c core/mahjong.c core/custom_yaku.c
+test_nanikiru: tests/test_nanikiru.c core/nanikiru.c core/shanten34.c core/assist.c core/mahjong.c core/custom_yaku.c core/nanikiru.h core/shanten34.h core/assist.h core/mahjong.h
+	$(CC) $(CFLAGS) -o $@ tests/test_nanikiru.c core/nanikiru.c core/shanten34.c core/assist.c core/mahjong.c core/custom_yaku.c
 
 sim_cpu: sim/sim.c core/mahjong.c core/custom_yaku.c core/mahjong.h core/custom_yaku.h
 	$(CC) $(CFLAGS) -o $@ sim/sim.c core/mahjong.c core/custom_yaku.c
