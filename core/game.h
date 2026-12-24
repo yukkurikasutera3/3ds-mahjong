@@ -238,6 +238,11 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
                      const MjgRules *rules);
 void mjg_next_round(MjGame *g, int dealer, unsigned seed);
 
+/* 配牌の偏り設定。各値は -2..2 (0=通常)。範囲外は丸める。
+ * self/cpu は手の入り、dora は自分のドラ、aka は自分の赤ドラ、
+ * tsumo は自分のツモの入り具合。 */
+void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo);
+
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
 int mjg_can_riichi(const MjGame *g);

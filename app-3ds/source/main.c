@@ -52,6 +52,7 @@
 #include "custom_yaku.h"
 #include "nanikiru.h"
 #include "machiate.h"
+#include "solo.h"
 #include "ho17.h"
 #include "updater.h"
 #include "bgm.h"
@@ -745,6 +746,8 @@ typedef enum {
     UI_NANIKIRU, /* 何切る (1人モード) */
     UI_MACHIATE, /* 待ち牌あて (1人モード) */
     UI_HO17,    /* 17歩 (2人モード) */
+    UI_SOLO,    /* 点数申告・危険牌あて・役あて (1人モード) */
+    UI_HIDDEN,  /* 隠しメニュー */
     UI_MATCH_END /* 終局 (順位・最終点・通算成績) */
 } UiState;
 
@@ -891,6 +894,46 @@ static MachiSignature g_machi_recent[40];
 static int g_machi_recent_n = 0;
 static int g_machi_recent_pos = 0;
 
+/* 点数申告・危険牌あて・役あて (1人モード)。問題は core/solo.c。 */
+typedef enum {
+    SOLO_DIFF = 0, SOLO_QUESTION, SOLO_EXPLAIN, SOLO_RESULT
+} SoloPhase;
+static int g_solo_kind = MJ_SOLO_SCORE;
+static int g_solo_phase = SOLO_DIFF;
+static int g_solo_diff_sel[3] = { 1, 1, 1 };
+static int g_solo_best_score[3][3] = {{0,0,0},{0,0,0},{0,0,0}};
+static int g_solo_best_correct[3][3] = {{0,0,0},{0,0,0},{0,0,0}};
+static MjSoloRng g_solo_rng;
+static int g_solo_rng_ready = 0;
+static MjSoloScoreQuestion g_solo_score_q;
+static MjSoloDangerQuestion g_solo_danger_q;
+static MjSoloYakuQuestion g_solo_yaku_q;
+static int g_solo_q_index = 0;
+static int g_solo_score = 0;
+static int g_solo_correct_n = 0, g_solo_close_n = 0, g_solo_wrong_n = 0;
+static int g_solo_selected = 0;      /* 選択中の候補 */
+static uint32_t g_solo_answer_mask = 0; /* 役あての選択 */
+static int g_solo_hint = 0;
+static int g_solo_grade = MJ_SOLO_WRONG;
+static int g_solo_points = 0;
+static int g_solo_new_record = 0;
+static void enter_solo(int kind);
+
+/* 隠しメニューまわり (入口の案内は出さない) */
+static int g_bias[5] = { 0, 0, 0, 0, 0 }; /* 手・CPU・ドラ・赤・ツモ */
+static int g_hidden_page = 0;  /* 0=一覧 1=設定 2=サウンド 3=図鑑 4=統計 5=クレジット */
+static int g_hidden_sel = 0;
+static int g_hidden_zukan_page = 0;
+static int g_debug_overlay = 0;
+static int g_watch = 0;        /* CPU観戦中 */
+static int g_bgm_override = -1;
+static int g_konami_pos = 0;
+static void apply_bias(void)
+{
+    mjg_set_deal_bias(g_bias[0], g_bias[1], g_bias[2], g_bias[3],
+                      g_bias[4]);
+}
+
 /* 17歩 (2人モード)。進行は core/ho17.c。 */
 static Ho17 g_ho17;
 static int g_ho17_cursor = 0;       /* 構築グリッド/候補の選択位置 */
@@ -935,6 +978,23 @@ static void settings_save(void)
             (unsigned long long)g_local_yaku_mask);
     fprintf(f, "nanikiru_diff=%d\n", g_nani_diff_sel);
     fprintf(f, "machiate_type=%d\n", g_machi_type_sel);
+    {
+        int i;
+        for (i = 0; i < 3; i++)
+            fprintf(f, "solo_diff%d=%d\n", i, g_solo_diff_sel[i]);
+        for (i = 0; i < 9; i++) {
+            fprintf(f, "solo_best_score%d=%d\n", i,
+                    g_solo_best_score[i / 3][i % 3]);
+            fprintf(f, "solo_best_correct%d=%d\n", i,
+                    g_solo_best_correct[i / 3][i % 3]);
+        }
+        fprintf(f, "opt_a=%d\n", g_bias[0]);
+        fprintf(f, "opt_b=%d\n", g_bias[1]);
+        fprintf(f, "opt_c=%d\n", g_bias[2]);
+        fprintf(f, "opt_d=%d\n", g_bias[3]);
+        fprintf(f, "opt_e=%d\n", g_bias[4]);
+        fprintf(f, "opt_f=%d\n", g_debug_overlay);
+    }
     fprintf(f, "machiate_diff=%d\n", g_machi_diff_sel);
     {
         int i;
@@ -1136,6 +1196,54 @@ static void settings_load(void)
             g_machi_best_correct[1][1] = v < 0 ? 0 : (v > 10 ? 10 : v);
         else if (settings_parse_int(line, "machiate_best_correct5", &v))
             g_machi_best_correct[1][2] = v < 0 ? 0 : (v > 10 ? 10 : v);
+        else if (settings_parse_int(line, "solo_diff0", &v))
+            g_solo_diff_sel[0] = (v >= 0 && v <= 2) ? v : 1;
+        else if (settings_parse_int(line, "solo_diff1", &v))
+            g_solo_diff_sel[1] = (v >= 0 && v <= 2) ? v : 1;
+        else if (settings_parse_int(line, "solo_diff2", &v))
+            g_solo_diff_sel[2] = (v >= 0 && v <= 2) ? v : 1;
+        else if (strncmp(line, "solo_best_score", 15) == 0 &&
+                 line[15] >= '0' && line[15] <= '8' && line[16] == '=') {
+            int idx = line[15] - '0';
+            if (settings_parse_int(line + 15, "0", &v) ||
+                settings_parse_int(line + 15, "1", &v) ||
+                settings_parse_int(line + 15, "2", &v) ||
+                settings_parse_int(line + 15, "3", &v) ||
+                settings_parse_int(line + 15, "4", &v) ||
+                settings_parse_int(line + 15, "5", &v) ||
+                settings_parse_int(line + 15, "6", &v) ||
+                settings_parse_int(line + 15, "7", &v) ||
+                settings_parse_int(line + 15, "8", &v))
+                g_solo_best_score[idx / 3][idx % 3] =
+                    v < 0 ? 0 : (v > 1000 ? 1000 : v);
+        }
+        else if (strncmp(line, "solo_best_correct", 17) == 0 &&
+                 line[17] >= '0' && line[17] <= '8' && line[18] == '=') {
+            int idx = line[17] - '0';
+            if (settings_parse_int(line + 17, "0", &v) ||
+                settings_parse_int(line + 17, "1", &v) ||
+                settings_parse_int(line + 17, "2", &v) ||
+                settings_parse_int(line + 17, "3", &v) ||
+                settings_parse_int(line + 17, "4", &v) ||
+                settings_parse_int(line + 17, "5", &v) ||
+                settings_parse_int(line + 17, "6", &v) ||
+                settings_parse_int(line + 17, "7", &v) ||
+                settings_parse_int(line + 17, "8", &v))
+                g_solo_best_correct[idx / 3][idx % 3] =
+                    v < 0 ? 0 : (v > 10 ? 10 : v);
+        }
+        else if (settings_parse_int(line, "opt_a", &v))
+            g_bias[0] = v < -2 ? -2 : (v > 2 ? 2 : v);
+        else if (settings_parse_int(line, "opt_b", &v))
+            g_bias[1] = v < -2 ? -2 : (v > 2 ? 2 : v);
+        else if (settings_parse_int(line, "opt_c", &v))
+            g_bias[2] = v < -2 ? -2 : (v > 2 ? 2 : v);
+        else if (settings_parse_int(line, "opt_d", &v))
+            g_bias[3] = v < -2 ? -2 : (v > 2 ? 2 : v);
+        else if (settings_parse_int(line, "opt_e", &v))
+            g_bias[4] = v < -2 ? -2 : (v > 2 ? 2 : v);
+        else if (settings_parse_int(line, "opt_f", &v))
+            g_debug_overlay = !!v;
         else if (settings_parse_u64(line, "local_yaku_mask", &uv)) {
             g_local_yaku_mask = (MjLocalMask)uv & MJ_LOCAL_ALL;
             local_mask_seen = 1;
@@ -1265,7 +1373,8 @@ static void cpu_act(void)
 {
     MjGame *g = &g_game;
     MjEvalResult r;
-    if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 1) {
+    if (g->phase == MJG_PHASE_RON_CHECK &&
+        (g->call_candidate == 1 || g_watch)) {
         int chi_start = -1;
         MjgCallAction act = mjg_cpu_call_decision(g, &chi_start);
         switch (act) {
@@ -1286,7 +1395,8 @@ static void cpu_act(void)
         }
         return;
     }
-    if (g->phase != MJG_PHASE_DISCARD || g->turn != 1) return;
+    if (g->phase != MJG_PHASE_DISCARD ||
+        (g->turn != 1 && !g_watch)) return;
     if (mjg_can_tsumo(g, &r)) {
         mjg_do_tsumo(g);
         play_se(SE_DAHAI_STRONG);
@@ -1298,15 +1408,15 @@ static void cpu_act(void)
         if (mjg_declare_riichi(g, &d)) {
             play_se(SE_DAHAI);
             play_se_delayed(SE_RIICHI, 12);
-            set_msg(g->double_riichi[1] ? "CPU がダブルリーチ！ %d%s を捨てた"
+            set_msg(g->double_riichi[g->turn] ? "CPU がダブルリーチ！ %d%s を捨てた"
                                     : "CPU がリーチ！ %d%s を捨てた",
                     d + 1, suit_kanji(g->suit));
             return;
         }
     }
-    if (g->riichi[1]) {
+    if (g->riichi[g->turn]) {
         int kan_rank = mjg_cpu_kan_decision(g);
-        if (kan_rank >= 0 && g->hands[1][kan_rank] == 4 &&
+        if (kan_rank >= 0 && g->hands[g->turn][kan_rank] == 4 &&
             mjg_do_kan_closed(g, kan_rank)) {
             play_se(SE_DAHAI_STRONG);
             set_msg("CPU がカン！");
@@ -1325,7 +1435,7 @@ static void cpu_act(void)
         int kan_rank = mjg_cpu_kan_decision(g);
         int d;
         if (kan_rank >= 0) {
-            int ok = (g->hands[1][kan_rank] == 4)
+            int ok = (g->hands[g->turn][kan_rank] == 4)
                 ? mjg_do_kan_closed(g, kan_rank)
                 : mjg_do_kan_added(g, kan_rank);
             if (ok) {
@@ -1449,9 +1559,10 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         return;
     }
 
-    /* CPU の手番・CPU のロンは少し間を置いてから */
-    if ((g->phase == MJG_PHASE_DISCARD && g->turn == 1) ||
-        (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 1)) {
+    /* CPU の手番・CPU のロンは少し間を置いてから (観戦中は両側) */
+    if ((g->phase == MJG_PHASE_DISCARD && (g->turn == 1 || g_watch)) ||
+        (g->phase == MJG_PHASE_RON_CHECK &&
+         (g->call_candidate == 1 || g_watch))) {
         if (++g_cpu_timer > 50) {
             g_cpu_timer = 0;
             cpu_act();
@@ -1708,7 +1819,7 @@ static void draw_home_top(const char *sub)
     }
     draw_text(28, 132, 0.62f, COL_WHITE, "%s", sub);
     draw_text(28, 158, 0.5f, COL_DIM_TEXT,
-              "何切る / 待ち牌あて / 点数シミュレーション");
+              "何切る / 待ち牌あて / 点数申告 / 役あて");
     draw_text(28, 178, 0.5f, COL_DIM_TEXT,
               "ローカル役・自作役・青天井");
     draw_text(28, 212, 0.45f, COL_DIM_TEXT, "v%s", APP_VERSION);
@@ -1757,7 +1868,7 @@ static void draw_notice_bottom(void)
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
-    "何切る・待ち牌あて", "清一色36枚・17歩", "通常ルール", "通常ルール"
+    "何切る・点数申告・役あて", "清一色36枚・17歩", "通常ルール", "通常ルール"
 };
 
 static void draw_players_bottom(void)
@@ -1822,10 +1933,15 @@ static const ModeDef g_modes[] = {
     { 1, "待ち牌あて", "四麻・三麻の待ちを当てる",
       "聴牌した手牌の待ち牌を全て当てる一人用です。",
       "手牌タイプ (四麻/三麻) と難易度を選べます。", 1, 4 },
-    { 1, "牌効率", "受け入れを鍛える一人用",
-      "受け入れの広い切りを鍛える一人用です。", "相手はいません。", 0, 0 },
-    { 1, "役作りスコア", "高い役を狙う一人用",
-      "高い役を目指して手を作る一人用です。", "相手はいません。", 0, 0 },
+    { 1, "点数申告", "和了形から点数を当てる",
+      "和了形と条件から翻・点数を当てる一人用です。",
+      "初級は翻数、中級は点数、上級は符と翻です。", 1, 6 },
+    { 1, "危険牌あて", "一番安全な牌を選ぶ",
+      "相手のリーチの河を見て、一番安全な牌を",
+      "選ぶ一人用です。現物・筋・壁を読みます。", 1, 7 },
+    { 1, "役あて", "成立している役を全部選ぶ",
+      "和了形で成立している役を候補から",
+      "全部選ぶ一人用です。", 1, 8 },
     { 1, "上海ミニ", "牌を消す一人用",
       "同じ牌を消していく一人用です。", "相手はいません。", 0, 0 },
     { 2, "清一色 36枚", "1色だけ・短期決戦",
@@ -9056,6 +9172,895 @@ static void update_machiate(u32 down, int touch_down, int tx, int ty)
 }
 
 
+/* ---------- 点数申告・危険牌あて・役あて (1人モード) ---------- */
+/*
+ * 難易度選択 -> 出題 (全10問) -> 解説 -> 結果。問題は core/solo.c。
+ * 操作は候補タップで選択、もう一度で解答 (役あてはチップ切替+解答ボタン)。
+ */
+static const char *const g_solo_names[3] = {
+    "点数申告", "危険牌あて", "役あて"
+};
+static const char *const g_solo_diff_descs[3][3] = {
+    { "翻数を当てる", "点数を当てる", "符と翻を当てる" },
+    { "現物入り", "筋・壁を読む", "字牌の見え枚数まで" },
+    { "役3つまで", "役5つまで", "ローカル役も混ざる" }
+};
+static const char *const g_solo_reason_names[6] = {
+    "現物", "字牌", "筋", "壁", "端牌", "無筋"
+};
+
+static void enter_solo(int kind)
+{
+    if (kind < 0) kind = 0;
+    if (kind > 2) kind = 2;
+    g_solo_kind = kind;
+    g_solo_phase = SOLO_DIFF;
+    g_ui = UI_SOLO;
+}
+
+static void solo_new_question(void)
+{
+    int diff = g_solo_diff_sel[g_solo_kind];
+    if (!g_solo_rng_ready) {
+        mj_solo_rng_seed(&g_solo_rng, next_seed());
+        g_solo_rng_ready = 1;
+    }
+    if (g_solo_kind == MJ_SOLO_SCORE)
+        mj_solo_score_generate(&g_solo_rng, diff, &g_solo_score_q);
+    else if (g_solo_kind == MJ_SOLO_DANGER)
+        mj_solo_danger_generate(&g_solo_rng, diff, &g_solo_danger_q);
+    else
+        mj_solo_yaku_generate(&g_solo_rng, diff, &g_solo_yaku_q);
+    g_solo_selected = 0;
+    g_solo_answer_mask = 0;
+    g_solo_hint = 0;
+}
+
+static void solo_start_set(void)
+{
+    g_solo_q_index = 0;
+    g_solo_score = 0;
+    g_solo_correct_n = g_solo_close_n = g_solo_wrong_n = 0;
+    g_solo_new_record = 0;
+    settings_save();
+    solo_new_question();
+    g_solo_phase = SOLO_QUESTION;
+}
+
+static void solo_answer(void)
+{
+    MjSoloGrade grade;
+    int points;
+    if (g_solo_kind == MJ_SOLO_SCORE)
+        mj_solo_score_judge(&g_solo_score_q, g_solo_selected,
+                            g_solo_hint, &grade, &points);
+    else if (g_solo_kind == MJ_SOLO_DANGER)
+        mj_solo_danger_judge(&g_solo_danger_q, g_solo_selected,
+                             g_solo_hint, &grade, &points);
+    else
+        mj_solo_yaku_judge(&g_solo_yaku_q, g_solo_answer_mask,
+                           g_solo_hint, &grade, &points);
+    g_solo_grade = grade;
+    g_solo_points = points;
+    g_solo_score += points;
+    if (grade == MJ_SOLO_CORRECT) {
+        g_solo_correct_n++;
+        play_se(SE_HYOSHIGI);
+    } else if (grade == MJ_SOLO_CLOSE) g_solo_close_n++;
+    else g_solo_wrong_n++;
+    g_solo_phase = SOLO_EXPLAIN;
+}
+
+static void solo_next(void)
+{
+    if (g_solo_q_index + 1 >= MJ_SOLO_QUESTIONS) {
+        int d = g_solo_diff_sel[g_solo_kind];
+        g_solo_new_record = 0;
+        if (g_solo_score > g_solo_best_score[g_solo_kind][d]) {
+            g_solo_best_score[g_solo_kind][d] = g_solo_score;
+            g_solo_new_record = 1;
+        }
+        if (g_solo_correct_n > g_solo_best_correct[g_solo_kind][d])
+            g_solo_best_correct[g_solo_kind][d] = g_solo_correct_n;
+        settings_save();
+        g_solo_phase = SOLO_RESULT;
+    } else {
+        g_solo_q_index++;
+        solo_new_question();
+        g_solo_phase = SOLO_QUESTION;
+    }
+}
+
+static const MjSoloWinQuestion *solo_win(void)
+{
+    return g_solo_kind == MJ_SOLO_YAKU ? &g_solo_yaku_q.win
+                                       : &g_solo_score_q.win;
+}
+
+/* 和了形を上画面に描く (門前+和了牌を分離、副露は右に底辺揃え) */
+static void solo_draw_win_hand(float y)
+{
+    const MjSoloWinQuestion *q = solo_win();
+    int list[14], n = 0, i, t, k;
+    float w = 21.0f, x;
+    for (t = 0; t < SIM_TILE_TYPES; t++)
+        for (k = 0; k < q->counts[t] && n < 13; k++)
+            list[n++] = t;
+    x = (400.0f - (n + 1) * (w + 1.0f) -
+         q->meld_count * 3 * (w * 0.82f + 1.0f) - 14.0f) / 2.0f;
+    if (x < 8.0f) x = 8.0f;
+    for (i = 0; i < n; i++) {
+        int red = q->aka_count > 0 &&
+                  (list[i] == 4 || list[i] == 13 || list[i] == 22) &&
+                  (i == 0 || list[i - 1] != list[i]);
+        nani_draw_tile(x, y, w, list[i], red, COL_WHITE, 0.0f);
+        x += w + 1.0f;
+    }
+    x += 8.0f;
+    {
+        int red = q->aka_count > 0 &&
+                  (q->win_tile == 4 || q->win_tile == 13 ||
+                   q->win_tile == 22);
+        nani_draw_tile(x, y - 6, w, q->win_tile, red,
+                       COL_ACCENT, 0.25f);
+        draw_text_center(x + w / 2.0f, y + 30, 0.4f, COL_ACCENT,
+                         q->is_tsumo ? "ツモ" : "ロン");
+        x += w + 6.0f;
+    }
+    for (i = 0; i < q->meld_count; i++) {
+        float mw = w * 0.82f;
+        float my = y + (w * 1.333f - mw * 1.333f);
+        int base = q->melds[i].tile;
+        if (q->melds[i].kind == SIM_MELD_CHI) {
+            for (k = 0; k < 3; k++) {
+                nani_draw_tile(x, my, mw, base + k, 0, COL_WHITE, 0.0f);
+                x += mw + 1.0f;
+            }
+        } else {
+            for (k = 0; k < 3; k++) {
+                nani_draw_tile(x, my, mw, base, 0, COL_WHITE, 0.0f);
+                x += mw + 1.0f;
+            }
+        }
+        x += 4.0f;
+    }
+}
+
+static void solo_condition_label(char *buf, size_t size)
+{
+    const MjSoloWinQuestion *q = solo_win();
+    static const char *const winds[4] = { "東", "南", "西", "北" };
+    snprintf(buf, size, "%s場 %s家 (%s)・%s%s%s",
+             winds[q->round_wind], winds[q->seat_wind],
+             q->is_dealer ? "親" : "子",
+             q->riichi ? "リーチ" : "リーチなし",
+             q->ippatsu ? "・一発" : "",
+             q->is_tsumo ? "・ツモ" : "・ロン");
+}
+
+static void solo_draw_progress(float cx, float y)
+{
+    int i;
+    for (i = 0; i < MJ_SOLO_QUESTIONS; i++) {
+        u32 col = COL_FAINT;
+        if (g_solo_phase == SOLO_RESULT || i < g_solo_q_index ||
+            (i == g_solo_q_index && g_solo_phase == SOLO_EXPLAIN))
+            col = COL_PLATE_TEAL;
+        else if (i == g_solo_q_index)
+            col = COL_ACCENT;
+        C2D_DrawCircleSolid(cx + (i - 4.5f) * 18.0f, y, 0.5f, 4.0f, col);
+    }
+}
+
+static void draw_solo_top(void)
+{
+    char buf[192];
+    int diff = g_solo_diff_sel[g_solo_kind];
+    draw_background(400);
+    if (g_solo_phase == SOLO_DIFF) {
+        draw_head_center(200, 24, 1.1f, COL_ACCENT, "%s",
+                         g_solo_names[g_solo_kind]);
+        draw_text_center(200, 74, 0.55f, COL_WHITE, "全10問・1000点満点");
+        draw_plate(40, 104, 320, 76, 0);
+        draw_head_center(200, 112, 0.7f, COL_ACCENT, "%s",
+                         g_nani_diff_names[diff]);
+        draw_text_center(200, 146, 0.52f, COL_WHITE, "%s",
+                         g_solo_diff_descs[g_solo_kind][diff]);
+        if (g_solo_best_score[g_solo_kind][diff] > 0)
+            draw_text_center(200, 196, 0.55f, COL_PLATE_TEAL,
+                             "最高記録: %d点 (正解%d問)",
+                             g_solo_best_score[g_solo_kind][diff],
+                             g_solo_best_correct[g_solo_kind][diff]);
+        else
+            draw_text_center(200, 196, 0.55f, COL_DIM_TEXT,
+                             "最高記録: まだありません");
+        return;
+    }
+    if (g_solo_phase == SOLO_RESULT) {
+        draw_head_center(200, 30, 1.1f, COL_ACCENT, "結果");
+        snprintf(buf, sizeof(buf), "%d点", g_solo_score);
+        draw_head_center(200, 82, 1.5f, COL_WHITE, "%s", buf);
+        draw_text_center(200, 140, 0.6f, COL_WHITE,
+                         "正解%d問・惜しい%d問・不正解%d問",
+                         g_solo_correct_n, g_solo_close_n, g_solo_wrong_n);
+        if (g_solo_new_record)
+            draw_head_center(200, 172, 0.75f, COL_ACCENT,
+                             "最高記録を更新しました");
+        else
+            draw_text_center(200, 176, 0.55f, COL_DIM_TEXT,
+                             "最高記録: %d点 (正解%d問)",
+                             g_solo_best_score[g_solo_kind][diff],
+                             g_solo_best_correct[g_solo_kind][diff]);
+        solo_draw_progress(200, 218);
+        return;
+    }
+    draw_head_center(200, 8, 0.8f, COL_ACCENT, "%s",
+                     g_solo_names[g_solo_kind]);
+    draw_text_center(200, 40, 0.5f, COL_WHITE,
+                     "第%d問 / 全%d問・%s・スコア %d点",
+                     g_solo_q_index + 1, MJ_SOLO_QUESTIONS,
+                     g_nani_diff_names[diff], g_solo_score);
+    if (g_solo_kind == MJ_SOLO_DANGER) {
+        int i;
+        draw_text(24, 62, 0.52f, COL_WHITE, "相手の河 (リーチ中)");
+        for (i = 0; i < g_solo_danger_q.river_count; i++) {
+            float x = 24 + (i % 6) * 34.0f;
+            float y = 86 + (i / 6) * 46.0f;
+            int decl = i == g_solo_danger_q.riichi_index;
+            nani_draw_tile(x, y, 30, g_solo_danger_q.river[i], 0,
+                           decl ? COL_ACCENT : COL_WHITE,
+                           decl ? 0.35f : 0.0f);
+            if (decl)
+                draw_text_center(x + 15, y + 42, 0.38f, COL_ACCENT,
+                                 "宣言牌");
+        }
+        draw_text_center(200, 196, 0.5f, COL_DIM_TEXT,
+                         "下の候補から一番安全な牌を選んでください");
+    } else {
+        const MjSoloWinQuestion *q = solo_win();
+        int i;
+        solo_condition_label(buf, sizeof(buf));
+        draw_text_center(200, 62, 0.55f, COL_ACCENT, "%s", buf);
+        solo_draw_win_hand(88);
+        draw_text(24, 140, 0.5f, COL_WHITE, "ドラ表示");
+        for (i = 0; i < q->dora_ind_count; i++)
+            nani_draw_tile(110 + i * 34, 136, 30, q->dora_ind[i], 0,
+                           COL_WHITE, 0.0f);
+        if (q->riichi && q->ura_ind_count > 0) {
+            draw_text(210, 140, 0.5f, COL_WHITE, "裏ドラ表示");
+            for (i = 0; i < q->ura_ind_count; i++)
+                nani_draw_tile(300 + i * 34, 136, 30, q->ura_ind[i], 0,
+                               COL_WHITE, 0.0f);
+        }
+        if (q->aka_count > 0)
+            draw_text(24, 184, 0.48f, COL_DIM_TEXT, "赤ドラ入り");
+        if (g_solo_phase == SOLO_EXPLAIN) {
+            size_t used = 0;
+            buf[0] = '\0';
+            for (i = 0; i < q->result.yaku_count; i++) {
+                int w = snprintf(buf + used, sizeof(buf) - used,
+                                 "%s%s %d翻", i ? " / " : "",
+                                 q->result.yaku[i].name,
+                                 q->result.yaku[i].han);
+                if (w < 0 || (size_t)w >= sizeof(buf) - used) break;
+                used += (size_t)w;
+            }
+            draw_text_fit(24, 202, 352, 0.46f, COL_PLATE_TEAL, buf);
+        }
+    }
+    if (g_solo_phase == SOLO_EXPLAIN) {
+        const char *grade_text =
+            g_solo_grade == MJ_SOLO_CORRECT ? "正解" :
+            g_solo_grade == MJ_SOLO_CLOSE ? "惜しい" : "不正解";
+        u32 grade_col =
+            g_solo_grade == MJ_SOLO_CORRECT ? COL_PLATE_TEAL :
+            g_solo_grade == MJ_SOLO_CLOSE ? COL_ACCENT : COL_BTN_RON;
+        draw_head(24, 8, 0.8f, grade_col, "%s", grade_text);
+        draw_text(330, 14, 0.55f, COL_WHITE, "+%d点", g_solo_points);
+        if (g_solo_kind != MJ_SOLO_DANGER) {
+            const MjSoloWinQuestion *q = solo_win();
+            draw_text_center(200, 220, 0.52f, COL_WHITE,
+                             "合計 %d翻 %d符・ドラ%d・裏%d・赤%d",
+                             q->result.han, q->result.fu,
+                             q->result.dora_count, q->result.ura_count,
+                             q->result.aka_count);
+        }
+    } else {
+        solo_draw_progress(200, 222);
+    }
+}
+
+#define SOLO_ROW_X 16
+#define SOLO_ROW_W 288
+#define SOLO_ROW_H 40
+#define SOLO_ROW_Y0 36
+#define SOLO_ROW_PITCH 48
+#define SOLO_CHOICE_Y 64
+#define SOLO_CHOICE_H 52
+#define SOLO_HINT_X 236
+#define SOLO_HINT_Y 8
+#define SOLO_HINT_W 76
+#define SOLO_HINT_H 36
+#define SOLO_BTN_Y 188
+#define SOLO_BTN_H 40
+
+static void solo_choice_label(char *buf, size_t size, int idx)
+{
+    if (g_solo_kind == MJ_SOLO_SCORE) {
+        int v = g_solo_score_q.choices[idx];
+        int diff = g_solo_diff_sel[g_solo_kind];
+        if (diff == MJ_SOLO_EASY)
+            snprintf(buf, size, "%d翻", v);
+        else if (diff == MJ_SOLO_NORMAL)
+            snprintf(buf, size, "%d点", v);
+        else
+            snprintf(buf, size, "%d符 %d翻", v / 100, v % 100);
+    } else if (g_solo_kind == MJ_SOLO_DANGER) {
+        snprintf(buf, size, "%s",
+                 sim_tile_name(g_solo_danger_q.choices[idx]));
+    } else {
+        snprintf(buf, size, "%s", g_solo_yaku_q.chips[idx]);
+    }
+}
+
+static void draw_solo_bottom(void)
+{
+    int i, diff = g_solo_diff_sel[g_solo_kind];
+    char buf[96];
+    draw_background(320);
+    if (g_solo_phase == SOLO_DIFF) {
+        draw_back_button();
+        draw_head_center(160, 6, 0.65f, COL_ACCENT, "難易度を選ぶ");
+        for (i = 0; i < 3; i++) {
+            float y = SOLO_ROW_Y0 + i * SOLO_ROW_PITCH;
+            int sel = i == diff;
+            draw_plate(SOLO_ROW_X, y, SOLO_ROW_W, SOLO_ROW_H, sel);
+            draw_head(SOLO_ROW_X + 16, y + 6, 0.8f,
+                      sel ? COL_ACCENT : COL_WHITE, "%s",
+                      g_nani_diff_names[i]);
+            draw_text_fit(SOLO_ROW_X + 76, y + 13, 150, 0.44f,
+                          COL_DIM_TEXT,
+                          g_solo_diff_descs[g_solo_kind][i]);
+            if (g_solo_best_score[g_solo_kind][i] > 0)
+                draw_text(SOLO_ROW_X + 236, y + 13, 0.44f,
+                          COL_PLATE_TEAL, "%d点",
+                          g_solo_best_score[g_solo_kind][i]);
+        }
+        draw_plate(204, 184, 100, 40, 1);
+        draw_head_center(254, 191, 0.7f, COL_ACCENT, "始める");
+        return;
+    }
+    if (g_solo_phase == SOLO_RESULT) {
+        draw_head_center(160, 40, 0.85f, COL_ACCENT, "お疲れさまでした");
+        draw_text_center(160, 84, 0.55f, COL_WHITE, "%s・%s・%d点",
+                         g_solo_names[g_solo_kind],
+                         g_nani_diff_names[diff], g_solo_score);
+        draw_plate(16, 130, 140, 44, 1);
+        draw_head_center(86, 139, 0.65f, COL_ACCENT, "もう一度");
+        draw_plate(164, 130, 140, 44, 0);
+        draw_head_center(234, 139, 0.65f, COL_WHITE, "難易度選択");
+        draw_text_center(160, 196, 0.44f, COL_DIM_TEXT,
+                         "A: もう一度 / B: 難易度選択");
+        return;
+    }
+    /* 出題・解説 */
+    draw_head(16, 12, 0.62f, COL_ACCENT, "%s",
+              g_solo_phase == SOLO_EXPLAIN ? "解説" :
+              g_solo_kind == MJ_SOLO_YAKU ? "成立している役を全部選ぶ" :
+              g_solo_kind == MJ_SOLO_DANGER ? "一番安全な牌を選ぶ" :
+              "答えを選ぶ");
+    if (g_solo_phase == SOLO_QUESTION) {
+        draw_plate(SOLO_HINT_X, SOLO_HINT_Y, SOLO_HINT_W, SOLO_HINT_H,
+                   g_solo_hint);
+        draw_text_center(SOLO_HINT_X + SOLO_HINT_W / 2.0f,
+                         SOLO_HINT_Y + 9, 0.52f,
+                         g_solo_hint ? COL_ACCENT : COL_WHITE, "ヒント");
+        if (g_solo_hint) {
+            if (g_solo_kind == MJ_SOLO_SCORE) {
+                const MjSoloWinQuestion *q = solo_win();
+                if (diff == MJ_SOLO_EASY)
+                    snprintf(buf, sizeof(buf),
+                             "ドラは%d枚入っています%s",
+                             q->result.dora_count + q->result.ura_count +
+                             q->result.aka_count,
+                             q->result.limit_name[0] ? "・満貫以上" : "");
+                else
+                    snprintf(buf, sizeof(buf), "合計%d翻です%s",
+                             q->result.han,
+                             diff == MJ_SOLO_EASY ? "" : " (得点は半分)");
+            } else if (g_solo_kind == MJ_SOLO_DANGER) {
+                snprintf(buf, sizeof(buf), "一番安全なのは%sです%s",
+                         g_solo_reason_names[
+                             g_solo_danger_q.reason[
+                                 g_solo_danger_q.correct_choice]],
+                         diff == MJ_SOLO_EASY ? "" : " (得点は半分)");
+            } else {
+                snprintf(buf, sizeof(buf), "成立している役は%dつです%s",
+                         g_solo_yaku_q.correct_count,
+                         diff == MJ_SOLO_EASY ? "" : " (得点は半分)");
+            }
+            draw_text_fit(16, 40, 288, 0.48f, COL_WHITE, buf);
+        }
+    }
+    if (g_solo_kind == MJ_SOLO_YAKU) {
+        for (i = 0; i < MJ_SOLO_YAKU_CHIPS; i++) {
+            float x = 12 + (i % 3) * 100.0f;
+            float y = 62 + (i / 3) * 34.0f;
+            int on = (g_solo_answer_mask & (1u << i)) != 0;
+            int correct = (g_solo_yaku_q.correct_mask & (1u << i)) != 0;
+            int sel = g_solo_phase == SOLO_QUESTION &&
+                      i == g_solo_selected;
+            draw_plate(x, y, 96, 30, sel || on);
+            if (g_solo_phase == SOLO_EXPLAIN && correct)
+                C2D_DrawRectSolid(x, y, 0.5f, 96, 30,
+                                  C2D_Color32(0x2E, 0x8B, 0x74, 0x55));
+            draw_text_center_fit(x + 48, y + 7, 90, 0.46f,
+                                 on ? COL_ACCENT : COL_WHITE,
+                                 g_solo_yaku_q.chips[i]);
+            if (on)
+                C2D_DrawCircleSolid(x + 10, y + 15, 0.5f, 4.0f,
+                                    COL_ACCENT);
+        }
+        if (g_solo_phase == SOLO_QUESTION) {
+            draw_plate(86, SOLO_BTN_Y + 8, 148, 36, 1);
+            draw_head_center(160, SOLO_BTN_Y + 15, 0.62f, COL_ACCENT,
+                             "解答する");
+        }
+    } else {
+        for (i = 0; i < MJ_SOLO_CHOICES; i++) {
+            float x = 12 + (i % 2) * 150.0f;
+            float y = SOLO_CHOICE_Y + (i / 2) * (SOLO_CHOICE_H + 10);
+            int sel = i == g_solo_selected;
+            int correct = g_solo_kind == MJ_SOLO_SCORE
+                ? i == g_solo_score_q.correct_choice
+                : i == g_solo_danger_q.correct_choice;
+            draw_plate(x, y, 146, SOLO_CHOICE_H, sel);
+            if (g_solo_phase == SOLO_EXPLAIN && correct)
+                C2D_DrawRectSolid(x, y, 0.5f, 146, SOLO_CHOICE_H,
+                                  C2D_Color32(0x2E, 0x8B, 0x74, 0x55));
+            if (g_solo_kind == MJ_SOLO_DANGER) {
+                nani_draw_tile(x + 12, y + 6, 30,
+                               g_solo_danger_q.choices[i], 0,
+                               COL_WHITE, 0.0f);
+                solo_choice_label(buf, sizeof(buf), i);
+                draw_head(x + 54, y + 12, 0.66f,
+                          sel ? COL_ACCENT : COL_WHITE, "%s", buf);
+                if (g_solo_phase == SOLO_EXPLAIN)
+                    draw_text(x + 54, y + 34, 0.42f, COL_DIM_TEXT, "%s",
+                              g_solo_reason_names[
+                                  g_solo_danger_q.reason[i]]);
+            } else {
+                solo_choice_label(buf, sizeof(buf), i);
+                draw_head_center(x + 73, y + 13, 0.72f,
+                                 sel ? COL_ACCENT : COL_WHITE, "%s", buf);
+            }
+            if (g_solo_phase == SOLO_EXPLAIN && correct)
+                draw_text(x + 104, y + 6, 0.44f, COL_PLATE_TEAL, "正解");
+        }
+        if (g_solo_kind == MJ_SOLO_DANGER) {
+            /* 自分の手牌 */
+            for (i = 0; i < MJ_SOLO_MAX_HAND; i++) {
+                float x = 16 + i * 22.0f;
+                nani_draw_tile(x, 196, 21, g_solo_danger_q.hand[i], 0,
+                               COL_WHITE, 0.0f);
+            }
+        }
+    }
+    if (g_solo_phase == SOLO_EXPLAIN) {
+        int last = g_solo_q_index + 1 >= MJ_SOLO_QUESTIONS;
+        if (g_solo_kind == MJ_SOLO_DANGER) {
+            draw_plate(196, 150, 112, 36, 1);
+            draw_head_center(252, 157, 0.58f, COL_ACCENT,
+                             last ? "結果を見る" : "次の問題");
+        } else {
+            draw_plate(86, SOLO_BTN_Y + 8, 148, 36, 1);
+            draw_head_center(160, SOLO_BTN_Y + 15, 0.62f, COL_ACCENT,
+                             last ? "結果を見る" : "次の問題");
+        }
+    }
+}
+
+static void update_solo(u32 down, int touch_down, int tx, int ty)
+{
+    int i, diff = g_solo_diff_sel[g_solo_kind];
+    if (g_solo_phase == SOLO_DIFF) {
+        if (down & KEY_B) g_ui = UI_MODES;
+        if (down & KEY_DUP)
+            g_solo_diff_sel[g_solo_kind] = (diff + 2) % 3;
+        if (down & KEY_DDOWN)
+            g_solo_diff_sel[g_solo_kind] = (diff + 1) % 3;
+        if (down & KEY_A) solo_start_set();
+        if (touch_down) {
+            if (tx >= BACK_X && tx < BACK_X + BACK_W &&
+                ty >= BACK_Y && ty < BACK_Y + BACK_H) {
+                g_ui = UI_MODES;
+            } else if (tx >= 204 && tx < 304 && ty >= 184 && ty < 224) {
+                solo_start_set();
+            } else if (tx >= SOLO_ROW_X && tx < SOLO_ROW_X + SOLO_ROW_W) {
+                for (i = 0; i < 3; i++) {
+                    int y = SOLO_ROW_Y0 + i * SOLO_ROW_PITCH;
+                    if (ty >= y && ty < y + SOLO_ROW_H) {
+                        if (diff == i) solo_start_set();
+                        else g_solo_diff_sel[g_solo_kind] = i;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (g_solo_phase == SOLO_RESULT) {
+        if (down & KEY_A) solo_start_set();
+        if (down & KEY_B) g_solo_phase = SOLO_DIFF;
+        if (touch_down) {
+            if (tx >= 16 && tx < 156 && ty >= 130 && ty < 174)
+                solo_start_set();
+            else if (tx >= 164 && tx < 304 && ty >= 130 && ty < 174)
+                g_solo_phase = SOLO_DIFF;
+        }
+        return;
+    }
+    if (g_solo_phase == SOLO_EXPLAIN) {
+        if (down & KEY_A) solo_next();
+        if (down & KEY_B) g_solo_phase = SOLO_DIFF;
+        if (touch_down) {
+            if (g_solo_kind == MJ_SOLO_DANGER) {
+                if (tx >= 196 && tx < 308 && ty >= 150 && ty < 186)
+                    solo_next();
+            } else if (tx >= 86 && tx < 234 &&
+                       ty >= SOLO_BTN_Y + 8 && ty < SOLO_BTN_Y + 44) {
+                solo_next();
+            }
+        }
+        return;
+    }
+    /* 出題 */
+    if (down & KEY_B) g_solo_phase = SOLO_DIFF;
+    if (down & KEY_X) g_solo_hint = 1;
+    if (g_solo_kind == MJ_SOLO_YAKU) {
+        if (down & KEY_DLEFT)
+            g_solo_selected = (g_solo_selected + MJ_SOLO_YAKU_CHIPS - 1) %
+                              MJ_SOLO_YAKU_CHIPS;
+        if (down & KEY_DRIGHT)
+            g_solo_selected = (g_solo_selected + 1) % MJ_SOLO_YAKU_CHIPS;
+        if (down & KEY_DUP)
+            g_solo_selected = (g_solo_selected + MJ_SOLO_YAKU_CHIPS - 3) %
+                              MJ_SOLO_YAKU_CHIPS;
+        if (down & KEY_DDOWN)
+            g_solo_selected = (g_solo_selected + 3) % MJ_SOLO_YAKU_CHIPS;
+        if (down & KEY_A)
+            g_solo_answer_mask ^= 1u << g_solo_selected;
+        if (down & KEY_START) solo_answer();
+        if (touch_down) {
+            if (tx >= SOLO_HINT_X && tx < SOLO_HINT_X + SOLO_HINT_W &&
+                ty >= SOLO_HINT_Y && ty < SOLO_HINT_Y + SOLO_HINT_H) {
+                g_solo_hint = 1;
+            } else if (tx >= 86 && tx < 234 &&
+                       ty >= SOLO_BTN_Y + 8 && ty < SOLO_BTN_Y + 44) {
+                solo_answer();
+            } else {
+                for (i = 0; i < MJ_SOLO_YAKU_CHIPS; i++) {
+                    float x = 12 + (i % 3) * 100.0f;
+                    float y = 62 + (i / 3) * 34.0f;
+                    if (tx >= x && tx < x + 96 && ty >= y && ty < y + 30) {
+                        g_solo_selected = i;
+                        g_solo_answer_mask ^= 1u << i;
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (down & KEY_DLEFT)
+        g_solo_selected = (g_solo_selected + MJ_SOLO_CHOICES - 1) %
+                          MJ_SOLO_CHOICES;
+    if (down & KEY_DRIGHT)
+        g_solo_selected = (g_solo_selected + 1) % MJ_SOLO_CHOICES;
+    if (down & (KEY_DUP | KEY_DDOWN))
+        g_solo_selected = (g_solo_selected + 2) % MJ_SOLO_CHOICES;
+    if (down & KEY_A) solo_answer();
+    if (touch_down) {
+        if (tx >= SOLO_HINT_X && tx < SOLO_HINT_X + SOLO_HINT_W &&
+            ty >= SOLO_HINT_Y && ty < SOLO_HINT_Y + SOLO_HINT_H) {
+            g_solo_hint = 1;
+        } else {
+            for (i = 0; i < MJ_SOLO_CHOICES; i++) {
+                float x = 12 + (i % 2) * 150.0f;
+                float y = SOLO_CHOICE_Y + (i / 2) * (SOLO_CHOICE_H + 10);
+                if (tx >= x && tx < x + 146 &&
+                    ty >= y && ty < y + SOLO_CHOICE_H) {
+                    if (g_solo_selected == i) solo_answer();
+                    else g_solo_selected = i;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+
+/* ---------- 隠しメニュー ---------- */
+static const char *const g_hidden_items[8] = {
+    "設定", "サウンドテスト", "役図鑑", "CPU観戦",
+    "統計", "デバッグ表示", "クレジット", "戻る"
+};
+static const char *const g_bias_labels[5] = {
+    "自分の手の入り", "CPUの手の入り", "ドラの入り",
+    "赤ドラの入り", "ツモの入り"
+};
+static const char *const g_bias_values[5] = {
+    "かなり悪い", "悪い", "普通", "良い", "かなり良い"
+};
+static const char *const g_sound_items[13] = {
+    "打牌", "強い打牌", "手牌オープン", "リーチ", "点棒",
+    "洗牌", "呑太鼓", "拍子木",
+    "BGM メニュー", "BGM 対局", "BGM リーチ", "BGM 停止", "戻る"
+};
+/* 役図鑑の通常役 (名前と翻数) */
+static const char *const g_zukan_standard[][2] = {
+    { "リーチ", "1翻" }, { "一発", "1翻" }, { "門前清自摸和", "1翻" },
+    { "平和", "1翻" }, { "断么九", "1翻" }, { "一盃口", "1翻" },
+    { "役牌", "1翻" }, { "槍槓", "1翻" }, { "嶺上開花", "1翻" },
+    { "海底摸月", "1翻" }, { "河底撈魚", "1翻" },
+    { "ダブルリーチ", "2翻" }, { "三色同順", "2翻（鳴き1翻）" },
+    { "一気通貫", "2翻（鳴き1翻）" }, { "混全帯么九", "2翻（鳴き1翻）" },
+    { "七対子", "2翻" }, { "対々和", "2翻" }, { "三暗刻", "2翻" },
+    { "混老頭", "2翻" }, { "三色同刻", "2翻" }, { "三槓子", "2翻" },
+    { "小三元", "2翻" }, { "混一色", "3翻（鳴き2翻）" },
+    { "純全帯么九", "3翻（鳴き2翻）" }, { "二盃口", "3翻" },
+    { "清一色", "6翻（鳴き5翻）" },
+    { "国士無双", "役満" }, { "四暗刻", "役満" }, { "大三元", "役満" },
+    { "小四喜", "役満" }, { "大四喜", "ダブル役満" },
+    { "字一色", "役満" }, { "緑一色", "役満" }, { "清老頭", "役満" },
+    { "九蓮宝燈", "役満" }, { "四槓子", "役満" }, { "天和", "役満" },
+    { "地和", "役満" }
+};
+#define ZUKAN_STD_N ((int)(sizeof(g_zukan_standard) / \
+                           sizeof(g_zukan_standard[0])))
+#define ZUKAN_PER_PAGE 8
+
+static int hidden_row_count(void)
+{
+    switch (g_hidden_page) {
+    case 1: return 7;   /* 設定5+全部普通+戻る */
+    case 2: return 13;  /* サウンド */
+    default: return 8;  /* 一覧 */
+    }
+}
+
+static void hidden_activate(void)
+{
+    if (g_hidden_page == 0) {
+        switch (g_hidden_sel) {
+        case 0: g_hidden_page = 1; g_hidden_sel = 0; break;
+        case 1: g_hidden_page = 2; g_hidden_sel = 0; break;
+        case 2: g_hidden_page = 3; g_hidden_sel = 0; break;
+        case 3:
+            g_watch = 1;
+            start_game();
+            set_msg("CPU観戦中 (STARTで終了)");
+            break;
+        case 4: g_hidden_page = 4; g_hidden_sel = 0; break;
+        case 5:
+            g_debug_overlay = !g_debug_overlay;
+            settings_save();
+            break;
+        case 6: g_hidden_page = 5; g_hidden_sel = 0; break;
+        default:
+            g_bgm_override = -1;
+            g_ui = UI_PLAYERS;
+            break;
+        }
+    } else if (g_hidden_page == 1) {
+        if (g_hidden_sel < 5) {
+            g_bias[g_hidden_sel]++;
+            if (g_bias[g_hidden_sel] > 2) g_bias[g_hidden_sel] = -2;
+            apply_bias();
+            settings_save();
+        } else if (g_hidden_sel == 5) {
+            int i;
+            for (i = 0; i < 5; i++) g_bias[i] = 0;
+            apply_bias();
+            settings_save();
+        } else {
+            g_hidden_page = 0;
+            g_hidden_sel = 0;
+        }
+    } else if (g_hidden_page == 2) {
+        if (g_hidden_sel < 8) {
+            play_se((SeId)g_hidden_sel);
+        } else if (g_hidden_sel == 8) g_bgm_override = BGM_MENU;
+        else if (g_hidden_sel == 9) g_bgm_override = BGM_GAME;
+        else if (g_hidden_sel == 10) g_bgm_override = BGM_RIICHI;
+        else if (g_hidden_sel == 11) g_bgm_override = BGM_OFF;
+        else {
+            g_bgm_override = -1;
+            g_hidden_page = 0;
+            g_hidden_sel = 1;
+        }
+    }
+}
+
+static void draw_hidden_top(void)
+{
+    int i;
+    draw_background(400);
+    if (g_hidden_page == 3) {
+        int total = ZUKAN_STD_N + MJ_LOCAL_COUNT;
+        int pages = (total + ZUKAN_PER_PAGE - 1) / ZUKAN_PER_PAGE;
+        if (g_hidden_zukan_page < 0) g_hidden_zukan_page = 0;
+        if (g_hidden_zukan_page >= pages) g_hidden_zukan_page = pages - 1;
+        draw_head_center(200, 12, 0.85f, COL_ACCENT, "役図鑑");
+        draw_text_center(200, 44, 0.46f, COL_DIM_TEXT,
+                         "%d / %d ページ (L・Rで送る)",
+                         g_hidden_zukan_page + 1, pages);
+        for (i = 0; i < ZUKAN_PER_PAGE; i++) {
+            int idx = g_hidden_zukan_page * ZUKAN_PER_PAGE + i;
+            float y = 68 + i * 20.0f;
+            if (idx >= total) break;
+            if (idx < ZUKAN_STD_N) {
+                draw_text(60, y, 0.52f, COL_WHITE, "%s",
+                          g_zukan_standard[idx][0]);
+                draw_text(280, y, 0.52f, COL_ACCENT, "%s",
+                          g_zukan_standard[idx][1]);
+            } else {
+                const LocalYakuDef *d = &g_local_defs[idx - ZUKAN_STD_N];
+                draw_text(60, y, 0.52f, COL_WHITE, "%s", d->name);
+                draw_text(280, y, 0.52f, COL_ACCENT, "%s", d->han);
+            }
+        }
+        return;
+    }
+    if (g_hidden_page == 4) {
+        int d;
+        draw_head_center(200, 12, 0.85f, COL_ACCENT, "統計");
+        draw_text(40, 52, 0.52f, COL_WHITE, "何切る");
+        for (d = 0; d < 3; d++)
+            draw_text(160 + d * 76, 52, 0.52f, COL_DIM_TEXT, "%s %d点",
+                      g_nani_diff_names[d], g_nani_best_score[0][d]);
+        draw_text(40, 80, 0.52f, COL_WHITE, "待ち牌あて");
+        for (d = 0; d < 3; d++)
+            draw_text(160 + d * 76, 80, 0.52f, COL_DIM_TEXT, "%s %d点",
+                      g_nani_diff_names[d], g_machi_best_score[0][d]);
+        for (i = 0; i < 3; i++) {
+            draw_text(40, 108 + i * 28, 0.52f, COL_WHITE, "%s",
+                      g_solo_names[i]);
+            for (d = 0; d < 3; d++)
+                draw_text(160 + d * 76, 108 + i * 28, 0.52f,
+                          COL_DIM_TEXT, "%s %d点", g_nani_diff_names[d],
+                          g_solo_best_score[i][d]);
+        }
+        draw_text_center(200, 206, 0.48f, COL_DIM_TEXT, "v%s",
+                         APP_VERSION);
+        return;
+    }
+    if (g_hidden_page == 5) {
+        draw_head_center(200, 24, 1.0f, COL_ACCENT, "クレジット");
+        draw_text_center(200, 76, 0.55f, COL_WHITE,
+                         "3DS麻雀 v%s", APP_VERSION);
+        draw_text_center(200, 108, 0.5f, COL_DIM_TEXT,
+                         "牌画像: FluffyStuff (CC0)");
+        draw_text_center(200, 132, 0.5f, COL_DIM_TEXT,
+                         "効果音: 稿屋隆・MATSU / OpenTracks");
+        draw_text_center(200, 156, 0.5f, COL_DIM_TEXT,
+                         "フォント: Yuji Syuku / Shippori Mincho");
+        draw_text_center(200, 180, 0.5f, COL_DIM_TEXT,
+                         "BGM: 本人提供");
+        return;
+    }
+    draw_head_center(200, 40, 1.1f, COL_ACCENT, "麻雀");
+    draw_text_center(200, 104, 0.55f, COL_WHITE, "%s",
+                     g_hidden_page == 1 ? "設定" :
+                     g_hidden_page == 2 ? "サウンドテスト" : "");
+    if (g_hidden_page == 1)
+        draw_text_center(200, 140, 0.5f, COL_DIM_TEXT,
+                         "左右で変更・次の対局から反映");
+    if (g_hidden_page == 2)
+        draw_text_center(200, 140, 0.5f, COL_DIM_TEXT,
+                         "Aで再生");
+}
+
+#define HIDDEN_ROW_X 36
+#define HIDDEN_ROW_W 248
+#define HIDDEN_ROW_H 24
+#define HIDDEN_ROW_Y0 16
+#define HIDDEN_ROW_PITCH 27
+
+static void draw_hidden_bottom(void)
+{
+    int i, rows;
+    draw_background(320);
+    if (g_hidden_page >= 3) {
+        draw_plate(86, 96, 148, 44, 1);
+        draw_head_center(160, 105, 0.65f, COL_ACCENT, "戻る");
+        return;
+    }
+    rows = hidden_row_count();
+    for (i = 0; i < rows; i++) {
+        float pitch = rows > 8 ? 17.0f : HIDDEN_ROW_PITCH;
+        float rh = rows > 8 ? 15.0f : HIDDEN_ROW_H;
+        float y = 8 + i * pitch;
+        int sel = i == g_hidden_sel;
+        const char *label;
+        if (g_hidden_page == 0) label = g_hidden_items[i];
+        else if (g_hidden_page == 1)
+            label = i < 5 ? g_bias_labels[i] :
+                    i == 5 ? "全部普通に戻す" : "戻る";
+        else label = g_sound_items[i];
+        draw_plate(HIDDEN_ROW_X, y, HIDDEN_ROW_W, rh, sel);
+        draw_text(HIDDEN_ROW_X + 14, y + 4, 0.52f,
+                  sel ? COL_ACCENT : COL_WHITE, "%s", label);
+        if (g_hidden_page == 0 && i == 5)
+            draw_text(HIDDEN_ROW_X + 180, y + 4, 0.52f, COL_DIM_TEXT,
+                      "%s", g_debug_overlay ? "ON" : "OFF");
+        if (g_hidden_page == 1 && i < 5)
+            draw_text(HIDDEN_ROW_X + 150, y + 4, 0.52f, COL_ACCENT,
+                      "%s", g_bias_values[g_bias[i] + 2]);
+    }
+}
+
+static void update_hidden(u32 down, int touch_down, int tx, int ty)
+{
+    int rows = hidden_row_count();
+    if (g_hidden_page >= 3) {
+        if (g_hidden_page == 3) {
+            int total = ZUKAN_STD_N + MJ_LOCAL_COUNT;
+            int pages = (total + ZUKAN_PER_PAGE - 1) / ZUKAN_PER_PAGE;
+            if (down & (KEY_L | KEY_DLEFT))
+                g_hidden_zukan_page =
+                    (g_hidden_zukan_page + pages - 1) % pages;
+            if (down & (KEY_R | KEY_DRIGHT))
+                g_hidden_zukan_page = (g_hidden_zukan_page + 1) % pages;
+        }
+        if ((down & (KEY_B | KEY_A)) ||
+            (touch_down && tx >= 86 && tx < 234 &&
+             ty >= 96 && ty < 140)) {
+            g_hidden_page = 0;
+            g_hidden_sel = 0;
+        }
+        return;
+    }
+    if (down & KEY_B) {
+        if (g_hidden_page == 0) {
+            g_bgm_override = -1;
+            g_ui = UI_PLAYERS;
+        } else {
+            g_bgm_override = -1;
+            g_hidden_page = 0;
+            g_hidden_sel = 0;
+        }
+        return;
+    }
+    if (down & KEY_DUP)
+        g_hidden_sel = (g_hidden_sel + rows - 1) % rows;
+    if (down & KEY_DDOWN)
+        g_hidden_sel = (g_hidden_sel + 1) % rows;
+    if (g_hidden_page == 1 && g_hidden_sel < 5 &&
+        (down & (KEY_DLEFT | KEY_DRIGHT))) {
+        g_bias[g_hidden_sel] += (down & KEY_DRIGHT) ? 1 : -1;
+        if (g_bias[g_hidden_sel] > 2) g_bias[g_hidden_sel] = 2;
+        if (g_bias[g_hidden_sel] < -2) g_bias[g_hidden_sel] = -2;
+        apply_bias();
+        settings_save();
+    }
+    if (down & KEY_A) hidden_activate();
+    if (touch_down && tx >= HIDDEN_ROW_X &&
+        tx < HIDDEN_ROW_X + HIDDEN_ROW_W) {
+        int i;
+        for (i = 0; i < rows; i++) {
+            int pitch = rows > 8 ? 17 : HIDDEN_ROW_PITCH;
+            int rh = rows > 8 ? 15 : HIDDEN_ROW_H;
+            int y = 8 + i * pitch;
+            if (ty >= y && ty < y + rh) {
+                if (g_hidden_sel == i) hidden_activate();
+                else g_hidden_sel = i;
+                break;
+            }
+        }
+    }
+}
+
+
 /* ---------- 17歩 ---------- */
 /* 構築グリッド: 12列x3行。捨て合い候補: 11列x2行。
  * 描画とタッチ判定で同じ配置定数を共有する。 */
@@ -9566,6 +10571,7 @@ int main(int argc, char *argv[])
      * 本体フォントには頼らない。片方だけ読めたらもう片方も代用する。 */
     romfsInit();
     settings_load();
+    apply_bias();
     bgm_init();
     se_init();
     bgm_set_master_volume(g_bgm_volume / 100.0f);
@@ -9604,7 +10610,8 @@ int main(int argc, char *argv[])
         /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
          * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
         se_update();
-        bgm_update(g_bgm_volume <= 0 ? BGM_OFF
+        bgm_update(g_bgm_override >= 0 ? (BgmMode)g_bgm_override
+                   : g_bgm_volume <= 0 ? BGM_OFF
                    : g_ui == UI_GAME
                        ? ((g_game.riichi[0] || g_game.riichi[1])
                               ? BGM_RIICHI : BGM_GAME)
@@ -9627,6 +10634,30 @@ int main(int argc, char *argv[])
             hx = touch.px;
             hy = touch.py;
             touch_held = 1;
+        }
+
+        /* 隠しメニューの入口 (案内は出さない) */
+        if (g_ui == UI_PLAYERS && down) {
+            static const u32 seq[10] = {
+                KEY_DUP, KEY_DUP, KEY_DDOWN, KEY_DDOWN,
+                KEY_DLEFT, KEY_DRIGHT, KEY_DLEFT, KEY_DRIGHT,
+                KEY_B, KEY_A
+            };
+            if (down & seq[g_konami_pos]) {
+                g_konami_pos++;
+                if (g_konami_pos >= 10) {
+                    g_konami_pos = 0;
+                    g_hidden_page = 0;
+                    g_hidden_sel = 0;
+                    g_ui = UI_HIDDEN;
+                    play_se(SE_HYOSHIGI);
+                    down = 0;
+                    touch_down = 0;
+                }
+            } else if (down & (KEY_DUP | KEY_DDOWN | KEY_DLEFT |
+                               KEY_DRIGHT | KEY_B | KEY_A)) {
+                g_konami_pos = (down & KEY_DUP) ? 1 : 0;
+            }
         }
 
         /* 状態ごとの入力 */
@@ -9728,6 +10759,8 @@ int main(int argc, char *argv[])
                     enter_machiate();
                 } else if (g_modes[idx[g_mode_sel]].action == 5) {
                     enter_ho17();
+                } else if (g_modes[idx[g_mode_sel]].action >= 6) {
+                    enter_solo(g_modes[idx[g_mode_sel]].action - 6);
                 } else {
                     g_rules_sel = 0;
                     g_rules_page = 0;
@@ -9767,6 +10800,8 @@ int main(int argc, char *argv[])
                                     enter_machiate();
                                 } else if (g_modes[idx[pos]].action == 5) {
                                     enter_ho17();
+                                } else if (g_modes[idx[pos]].action >= 6) {
+                                    enter_solo(g_modes[idx[pos]].action - 6);
                                 } else {
                                     g_rules_sel = 0;
                                     g_rules_page = 0;
@@ -10197,10 +11232,15 @@ int main(int argc, char *argv[])
             update_nanikiru(down, touch_down, tx, ty);
         } else if (g_ui == UI_MACHIATE) {
             update_machiate(down, touch_down, tx, ty);
+        } else if (g_ui == UI_SOLO) {
+            update_solo(down, touch_down, tx, ty);
+        } else if (g_ui == UI_HIDDEN) {
+            update_hidden(down, touch_down, tx, ty);
         } else if (g_ui == UI_HO17) {
             update_ho17(down, touch_down, tx, ty);
         } else if (g_ui == UI_GAME) {
             if (down & KEY_START) {
+                g_watch = 0;
                 g_ui = UI_PLAYERS;
             } else {
                 update_game(down, touch_down, tx, ty);
@@ -10233,10 +11273,17 @@ int main(int argc, char *argv[])
                                               i * fx_yaku_interval())
                             play_se(SE_DAHAI);
                 }
+            } else if (g_watch && ++g_result_timer > 180) {
+                g_result_timer = 0;
+                if (mjg_match_is_over(&g_game)) {
+                    g_watch = 0;
+                    g_ui = UI_MATCH_END;
+                } else rematch();
             } else if (down & KEY_A) {
                 if (mjg_match_is_over(&g_game)) g_ui = UI_MATCH_END;
                 else rematch();
             } else if (down & KEY_B) {
+                g_watch = 0;
                 if (!mjg_match_is_over(&g_game) &&
                     g_game.match_length == MJG_LENGTH_ENDLESS)
                     g_ui = UI_MATCH_END;
@@ -10278,11 +11325,31 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SIM) draw_sim_top();
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_top();
         else if (g_ui == UI_MACHIATE) draw_machiate_top();
+        else if (g_ui == UI_SOLO) draw_solo_top();
+        else if (g_ui == UI_HIDDEN) draw_hidden_top();
         else if (g_ui == UI_HO17) draw_ho17_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
         else if (g_ui == UI_MATCH_END) draw_match_end_top();
         else draw_result_top();
+        if (g_debug_overlay) {
+            static int dbg_frames = 0, dbg_fps = 0;
+            static time_t dbg_last = 0;
+            time_t now = time(NULL);
+            dbg_frames++;
+            if (now != dbg_last) {
+                dbg_fps = dbg_frames;
+                dbg_frames = 0;
+                dbg_last = now;
+            }
+            C2D_DrawRectSolid(0, 0, 0.9f, 210, 34,
+                              C2D_Color32(0x00, 0x00, 0x00, 0xAA));
+            draw_text(6, 3, 0.42f, COL_WHITE,
+                      "v%s FPS %d UI %d", APP_VERSION, dbg_fps,
+                      (int)g_ui);
+            draw_text(6, 18, 0.42f, COL_DIM_TEXT, "FONT %s BGM %d SE %d",
+                      g_font_source, g_bgm_volume, g_se_volume);
+        }
 
         C2D_TargetClear(g_bottom, COL_BG_BOT);
         C2D_SceneBegin(g_bottom);
@@ -10296,6 +11363,8 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SIM) draw_sim_bottom();
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_bottom();
         else if (g_ui == UI_MACHIATE) draw_machiate_bottom();
+        else if (g_ui == UI_SOLO) draw_solo_bottom();
+        else if (g_ui == UI_HIDDEN) draw_hidden_bottom();
         else if (g_ui == UI_HO17) draw_ho17_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();

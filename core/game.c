@@ -439,6 +439,118 @@ static void begin_turn(MjGame *g)
     g->phase = MJG_PHASE_DISCARD;
 }
 
+
+/* 配牌の偏り (-2..2)。0なら通常の配牌そのまま。 */
+static int g_bias_self = 0, g_bias_cpu = 0, g_bias_dora = 0;
+static int g_bias_aka = 0, g_bias_tsumo = 0;
+
+static int clamp_bias(int v) { return v < -2 ? -2 : (v > 2 ? 2 : v); }
+
+void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
+{
+    g_bias_self = clamp_bias(self);
+    g_bias_cpu = clamp_bias(cpu);
+    g_bias_dora = clamp_bias(dora);
+    g_bias_aka = clamp_bias(aka);
+    g_bias_tsumo = clamp_bias(tsumo);
+}
+
+static int bias_score(const MjGame *g, const int *wall,
+                      const int *red_wall)
+{
+    int hand[2][MJ_RANKS];
+    int i, score = 0, shanten[2];
+    memset(hand, 0, sizeof(hand));
+    for (i = 0; i < 13; i++) {
+        hand[0][wall[2 * i]]++;
+        hand[1][wall[2 * i + 1]]++;
+    }
+    shanten[0] = mj_shanten(hand[0], 0);
+    shanten[1] = mj_shanten(hand[1], 0);
+    score += g_bias_self * (-shanten[0] * 10);
+    score += g_bias_cpu * (-shanten[1] * 10);
+    if (g_bias_dora) {
+        int dora_n = 0, k;
+        for (k = 0; k < g->dora_indicator_count &&
+                    k < MJG_MAX_DORA_INDICATORS; k++)
+            dora_n += hand[0][mjg_dora_rank(g->dora_indicators[k])];
+        score += g_bias_dora * dora_n * 7;
+    }
+    if (g_bias_aka) {
+        int aka_n = 0;
+        for (i = 0; i < 13; i++) if (red_wall[2 * i]) aka_n++;
+        score += g_bias_aka * aka_n * 12;
+    }
+    if (g_bias_tsumo) {
+        int useful = 0, first = (g->dealer == 0) ? 26 : 27;
+        for (i = 0; i < 3; i++) {
+            int pos = first + 2 * i;
+            int c[MJ_RANKS];
+            if (pos >= g->live_end) break;
+            memcpy(c, hand[0], sizeof(c));
+            c[wall[pos]]++;
+            if (mj_shanten(c, 0) < shanten[0]) useful++;
+        }
+        score += g_bias_tsumo * useful * 6;
+    }
+    return score;
+}
+
+/* 配牌直後 (begin_turn 前) に、山の生牌部分を何度か混ぜ直して
+ * 偏り設定に合う配牌を選ぶ。王牌は触らない。 */
+static void apply_deal_bias(MjGame *g)
+{
+    int best_wall[MJ_WALL_TILES], best_red[MJ_WALL_TILES];
+    int best_score, attempt, attempts, level, i;
+    if (!g_bias_self && !g_bias_cpu && !g_bias_dora &&
+        !g_bias_aka && !g_bias_tsumo)
+        return;
+    level = g_bias_self;
+    if (level < 0) level = -level;
+    {
+        int vals[4] = { g_bias_cpu, g_bias_dora, g_bias_aka, g_bias_tsumo };
+        for (i = 0; i < 4; i++) {
+            int v = vals[i] < 0 ? -vals[i] : vals[i];
+            if (v > level) level = v;
+        }
+    }
+    attempts = level >= 2 ? 80 : 32;
+    memcpy(best_wall, g->wall, sizeof(best_wall));
+    memcpy(best_red, g->red_wall, sizeof(best_red));
+    best_score = bias_score(g, best_wall, best_red);
+    for (attempt = 0; attempt < attempts; attempt++) {
+        int wall[MJ_WALL_TILES], red[MJ_WALL_TILES];
+        int live = g->live_end;
+        int score;
+        if (live < 26) live = 26;
+        if (live > MJ_WALL_TILES) live = MJ_WALL_TILES;
+        memcpy(wall, g->wall, sizeof(wall));
+        memcpy(red, g->red_wall, sizeof(red));
+        for (i = live - 1; i > 0; i--) {
+            int j = (int)(rng_next() % (unsigned)(i + 1));
+            int t = wall[i]; wall[i] = wall[j]; wall[j] = t;
+            t = red[i]; red[i] = red[j]; red[j] = t;
+        }
+        score = bias_score(g, wall, red);
+        if (score > best_score) {
+            best_score = score;
+            memcpy(best_wall, wall, sizeof(best_wall));
+            memcpy(best_red, red, sizeof(best_red));
+        }
+    }
+    memcpy(g->wall, best_wall, sizeof(g->wall));
+    memcpy(g->red_wall, best_red, sizeof(g->red_wall));
+    memset(g->hands, 0, sizeof(g->hands));
+    g->red_in_hand[0] = g->red_in_hand[1] = 0;
+    g->wall_pos = 0;
+    for (i = 0; i < 13; i++) {
+        if (g->red_wall[g->wall_pos]) g->red_in_hand[0]++;
+        g->hands[0][g->wall[g->wall_pos++]]++;
+        if (g->red_wall[g->wall_pos]) g->red_in_hand[1]++;
+        g->hands[1][g->wall[g->wall_pos++]]++;
+    }
+}
+
 static void start_round(MjGame *g, int dealer, unsigned seed)
 {
     int wall[MJ_WALL_TILES];
@@ -575,6 +687,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
         if (g->red_wall[g->wall_pos]) g->red_in_hand[1]++;
         g->hands[1][g->wall[g->wall_pos++]]++;
     }
+    apply_deal_bias(g);
     begin_turn(g);
 }
 
