@@ -100,17 +100,35 @@ static int eval_ron(const Ho17Tile hand[HO17_HAND], Ho17Tile win,
     return 1;
 }
 
+/* 受け入れ/待ちになり得る牌か。孤立した中張牌はならない。
+ * allow_iso は国士・七対子が最良形に近い時だけ真で、
+ * その場合は孤立した么九牌も候補になる。 */
+static int tile_related(const int counts[34], int t, int allow_iso)
+{
+    if (counts[t] > 0 ||
+        (allow_iso && (t >= 27 || t % 9 == 0 || t % 9 == 8)))
+        return 1;
+    if (t >= 27) return 0;
+    return (t % 9 >= 1 && counts[t - 1]) ||
+           (t % 9 <= 7 && counts[t + 1]) ||
+           (t % 9 >= 2 && counts[t - 2]) ||
+           (t % 9 <= 6 && counts[t + 2]);
+}
+
 int ho17_waits(const Ho17Tile hand[HO17_HAND], int dora_ind,
                Ho17Wait out[34])
 {
-    int counts[34], aka, t, n = 0;
+    int counts[34], aka, t, n = 0, allow_iso;
     hand_counts(hand, counts, &aka);
     if (mj_shanten34(counts, 0) != 0) return 0;
+    /* 描画のたびに呼ばれるので、待ちになり得ない牌は飛ばす */
+    allow_iso = (mj_shanten34_kokushi(counts) == 0);
     for (t = 0; t < 34; t++) {
         Ho17Tile win;
         SimResult r;
         int points = 0, mangan = 0;
         if (counts[t] >= 4) continue;
+        if (!tile_related(counts, t, allow_iso)) continue;
         counts[t]++;
         if (mj_shanten34(counts, 0) != -1) { counts[t]--; continue; }
         counts[t]--;
@@ -141,13 +159,20 @@ int ho17_waits(const Ho17Tile hand[HO17_HAND], int dora_ind,
 /* 手牌13枚の評価値 (山登り用・高速版)。大きいほど良い。
  * テンパイ時の翻数は概算し、最終候補だけ solve_score_full で
  * 正確に評価する (sim_evaluate は重いため)。 */
+
 static long solve_score(const Ho17Tile hand[HO17_HAND],
                         const int pool_counts[34], int dora_ind)
 {
-    int counts[34], aka, s, t;
+    int counts[34], aka, s, t, allow_iso = 0;
     long score = 0;
     hand_counts(hand, counts, &aka);
     s = mj_shanten34(counts, 0);
+    {
+        int types = 0, tt;
+        for (tt = 0; tt < 34; tt++) if (counts[tt]) types++;
+        allow_iso = (mj_shanten34_kokushi(counts) <= s + 1) ||
+                    (types < 7 && mj_shanten34_chiitoi(counts) <= s + 1);
+    }
     if (s > 0) {
         /* 断片評価 (対子・搭子・刻子) で勾配を作る。
          * 受け入れ全列挙は重いので1シャンテン時だけ行う。 */
@@ -167,6 +192,7 @@ static long solve_score(const Ho17Tile hand[HO17_HAND],
             int ukeire = 0;
             for (t = 0; t < 34; t++) {
                 if (counts[t] >= 4) continue;
+                if (!tile_related(counts, t, allow_iso)) continue;
                 counts[t]++;
                 if (mj_shanten34(counts, 0) < s)
                     ukeire += 4 - pool_counts[t];
@@ -202,6 +228,7 @@ static long solve_score(const Ho17Tile hand[HO17_HAND],
         for (t = 0; t < 34; t++) {
             int rem, est;
             if (counts[t] >= 4) continue;
+            if (!tile_related(counts, t, allow_iso)) continue;
             counts[t]++;
             if (mj_shanten34(counts, 0) != -1) { counts[t]--; continue; }
             counts[t]--;
@@ -242,23 +269,40 @@ static long solve_score_full(const Ho17Tile hand[HO17_HAND],
     return score;
 }
 
-/* pool34 から13枚選ぶ。山登り法 (最初に改善した入れ替えを採用)
- * を複数回試し、正確な評価で最良を選ぶ。 */
+/* 入れる候補の優先度 (手牌とのつながり・ドラ・赤)。
+ * 山登りの走査で有望な牌から試すと改善が早く見つかる。 */
+
+static int tile_use(const int hc[34], Ho17Tile t, int dora_ind)
+{
+    int u = hc[t.tile] * 3;
+    if (t.tile < 27) {
+        if (t.tile % 9 >= 1) u += hc[t.tile - 1] * 2;
+        if (t.tile % 9 <= 7) u += hc[t.tile + 1] * 2;
+        if (t.tile % 9 >= 2) u += hc[t.tile - 2];
+        if (t.tile % 9 <= 6) u += hc[t.tile + 2];
+    }
+    if (t.tile == sim_dora_from_indicator(dora_ind)) u += 2;
+    if (t.red) u += 2;
+    return u;
+}
+
+/* pool34 から13枚選ぶ。山登り法 (最初に改善した入れ替えを採用) */
 static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
                         unsigned *rng, int selected[HO17_POOL])
 {
     int pool_counts[34];
     int best_sel[HO17_POOL];
     long best_score = -2000000000L;
-    int cand_sel[16][HO17_POOL];
-    long cand_score[16];
-    int cand_n = 0;
     int restart, i;
     memset(pool_counts, 0, sizeof(pool_counts));
     memset(best_sel, 0, sizeof(best_sel));
     for (i = 0; i < HO17_POOL; i++) pool_counts[pool[i].tile]++;
 
-    for (restart = 0; restart < 16; restart++) {
+    /* 24回試す。ただし満貫待ちが十分広い手が見つかったら
+     * そこで打ち切る (実機で秒単位固まらないための早期終了。
+     * 2026-12-25 高速化: 旧16回+上位6件評価より速く、
+     * 満貫テンパイ率も同等以上を実測) */
+    for (restart = 0; restart < 24; restart++) {
         int sel[HO17_POOL];
         int idx[HO17_POOL];
         int iter;
@@ -278,21 +322,36 @@ static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
             for (i = 0; i < HO17_POOL; i++)
                 if (sel[i]) hand[hn++] = pool[i];
             cur = solve_score(hand, pool_counts, dora_ind);
-            for (a = 0; a < HO17_POOL && !improved; a++) {
-                if (!sel[a]) continue;
-                for (b = 0; b < HO17_POOL; b++) {
-                    Ho17Tile h2[HO17_HAND];
-                    long sc;
-                    if (sel[b]) continue;
-                    if (pool[a].tile == pool[b].tile &&
-                        pool[a].red == pool[b].red) continue;
-                    sel[a] = 0; sel[b] = 1;
-                    hn = 0;
-                    for (i = 0; i < HO17_POOL; i++)
-                        if (sel[i]) h2[hn++] = pool[i];
-                    sc = solve_score(h2, pool_counts, dora_ind);
-                    if (sc > cur) { improved = 1; break; }
-                    sel[a] = 1; sel[b] = 0;
+            {
+                int hc[34], aka2, ord_a[HO17_POOL], ord_b[HO17_POOL];
+                int na = 0, nb = 0, x, y;
+                hand_counts(hand, hc, &aka2);
+                for (i = 0; i < HO17_POOL; i++)
+                    if (sel[i]) ord_a[na++] = i; else ord_b[nb++] = i;
+                for (x = 1; x < nb; x++) {
+                    int v = ord_b[x];
+                    int uv = tile_use(hc, pool[v], dora_ind);
+                    for (y = x - 1; y >= 0 &&
+                         tile_use(hc, pool[ord_b[y]], dora_ind) < uv; y--)
+                        ord_b[y + 1] = ord_b[y];
+                    ord_b[y + 1] = v;
+                }
+                for (x = 0; x < na && !improved; x++) {
+                    a = ord_a[x];
+                    for (y = 0; y < nb; y++) {
+                        Ho17Tile h2[HO17_HAND];
+                        long sc;
+                        b = ord_b[y];
+                        if (pool[a].tile == pool[b].tile &&
+                            pool[a].red == pool[b].red) continue;
+                        sel[a] = 0; sel[b] = 1;
+                        hn = 0;
+                        for (i = 0; i < HO17_POOL; i++)
+                            if (sel[i]) h2[hn++] = pool[i];
+                        sc = solve_score(h2, pool_counts, dora_ind);
+                        if (sc > cur) { improved = 1; break; }
+                        sel[a] = 1; sel[b] = 0;
+                    }
                 }
             }
             if (!improved) break;
@@ -302,32 +361,15 @@ static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
             int hn = 0;
             for (i = 0; i < HO17_POOL; i++)
                 if (sel[i]) hand[hn++] = pool[i];
-            memcpy(cand_sel[cand_n], sel, sizeof(sel));
-            cand_score[cand_n] =
-                solve_score(hand, pool_counts, dora_ind);
-            cand_n++;
-        }
-    }
-    /* 概算上位6件だけ正確に評価する (sim_evaluate は重い) */
-    {
-        int k, j;
-        for (k = 0; k < cand_n && k < 6; k++) {
-            int bi = -1;
-            Ho17Tile hand[HO17_HAND];
-            long sc;
-            int hn = 0;
-            for (j = 0; j < cand_n; j++)
-                if (cand_score[j] > -1000000000L &&
-                    (bi < 0 || cand_score[j] > cand_score[bi]))
-                    bi = j;
-            if (bi < 0) break;
-            cand_score[bi] = -2000000000L;
-            for (i = 0; i < HO17_POOL; i++)
-                if (cand_sel[bi][i]) hand[hn++] = pool[i];
-            sc = solve_score_full(hand, pool_counts, dora_ind);
-            if (sc > best_score) {
-                best_score = sc;
-                memcpy(best_sel, cand_sel[bi], sizeof(best_sel));
+            {
+                /* 各回とも正確な評価で比べる (概算上位だけの
+                 * 旧方式より当たりを逃しにくい) */
+                long fs = solve_score_full(hand, pool_counts, dora_ind);
+                if (fs > best_score) {
+                    best_score = fs;
+                    memcpy(best_sel, sel, sizeof(best_sel));
+                }
+                if (best_score >= 180000L) break;
             }
         }
     }

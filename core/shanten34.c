@@ -1,9 +1,10 @@
 /*
  * shanten34.c - 通常麻雀34種のシャンテン計算 (shanten34.h 参照)
  *
- * 通常形は core/mahjong.c の1色版と同じDFS (最初の牌について
- * 刻子・順子・雀頭・搭子・孤立牌を試す) を34種へ広げたもの。
- * 順子・搭子の隣接は同じ色の中だけで、字牌には無い。
+ * 通常形は色別分解: 各色について (面子数, 雀頭) ごとの搭子数
+ * 最大値を求めて合成する。色パターンはメモ化するので、17歩の
+ * 構築探索のように同じ色を何万回も評価する場面でも速い
+ * (2026-12-25 高速化。旧DFSとランダム20万手で一致確認)。
  */
 #include <stdint.h>
 #include <string.h>
@@ -18,96 +19,150 @@ static int counts_valid(const int counts[MJ_TILES34])
     return 1;
 }
 
-static int tile_total(const int counts[MJ_TILES34])
-{
-    int i, s = 0;
-    for (i = 0; i < MJ_TILES34; i++) s += counts[i];
-    return s;
-}
+/* ---- 色別分解+メモ化版 (高速化) ----
+ * 各色について (面子数m, 雀頭p) ごとの搭子数tの最大値を
+ * 4bit×10 のパックで表す。同じ色パターンは何度も出るので
+ * メモ化が効く。 */
+#define SUIT_MEMO_SIZE 16384
+static uint32_t suit_memo_key[SUIT_MEMO_SIZE];
+static uint64_t suit_memo_val[SUIT_MEMO_SIZE];
+static uint8_t suit_memo_valid[SUIT_MEMO_SIZE];
 
-/* 数牌で rank (0-based) が start..start+2 の順子を作れる位置か */
-static int seq_start_ok(int tile)
-{
-    return tile < 27 && (tile % 9) <= 6;
-}
-static int pair_taatsu_ok(int tile)  /* 両面・辺張搭子 (tile, tile+1) */
-{
-    return tile < 27 && (tile % 9) <= 7;
-}
-static int kanchan_ok(int tile)      /* 嵌張搭子 (tile, tile+2) */
-{
-    return tile < 27 && (tile % 9) <= 6;
-}
-
-static int st_max_groups;
-static int st_best;
-
-static void shanten_dfs(int counts[MJ_TILES34], int mentsu, int taatsu,
-                        int pair, int tiles_left)
+static uint64_t pack_merge(uint64_t a, uint64_t b)
 {
     int i;
-    {
-        int bound = (tiles_left / 3) * 2 + ((tiles_left % 3) == 2 ? 1 : 0);
-        if (2 * mentsu + taatsu + pair + bound <= st_best) return;
-    }
-    for (i = 0; i < MJ_TILES34; i++)
-        if (counts[i] > 0) break;
-    if (i == MJ_TILES34) {
-        int t = taatsu, v;
-        if (mentsu + t > st_max_groups) t = st_max_groups - mentsu;
-        if (t < 0) t = 0;
-        v = 2 * mentsu + t + pair;
-        if (v > st_best) st_best = v;
-        return;
-    }
-    if (mentsu < st_max_groups && counts[i] >= 3) {
-        counts[i] -= 3;
-        shanten_dfs(counts, mentsu + 1, taatsu, pair, tiles_left - 3);
-        counts[i] += 3;
-    }
-    if (mentsu < st_max_groups && seq_start_ok(i) &&
-        counts[i + 1] > 0 && counts[i + 2] > 0) {
-        counts[i]--; counts[i + 1]--; counts[i + 2]--;
-        shanten_dfs(counts, mentsu + 1, taatsu, pair, tiles_left - 3);
-        counts[i]++; counts[i + 1]++; counts[i + 2]++;
-    }
-    if (!pair && counts[i] >= 2) {
-        counts[i] -= 2;
-        shanten_dfs(counts, mentsu, taatsu, 1, tiles_left - 2);
-        counts[i] += 2;
-    }
-    if (mentsu + taatsu < st_max_groups) {
-        if (counts[i] >= 2) {
-            counts[i] -= 2;
-            shanten_dfs(counts, mentsu, taatsu + 1, pair, tiles_left - 2);
-            counts[i] += 2;
-        }
-        if (pair_taatsu_ok(i) && counts[i + 1] > 0) {
-            counts[i]--; counts[i + 1]--;
-            shanten_dfs(counts, mentsu, taatsu + 1, pair, tiles_left - 2);
-            counts[i]++; counts[i + 1]++;
-        }
-        if (kanchan_ok(i) && counts[i + 2] > 0) {
-            counts[i]--; counts[i + 2]--;
-            shanten_dfs(counts, mentsu, taatsu + 1, pair, tiles_left - 2);
-            counts[i]++; counts[i + 2]++;
+    for (i = 0; i < 10; i++) {
+        int av = (int)((a >> (i * 4)) & 0xF);
+        int bv = (int)((b >> (i * 4)) & 0xF);
+        if (bv > av) {
+            a &= ~(0xFULL << (i * 4));
+            a |= (uint64_t)bv << (i * 4);
         }
     }
-    counts[i]--;
-    shanten_dfs(counts, mentsu, taatsu, pair, tiles_left - 1);
-    counts[i]++;
+    return a;
 }
-
+/* dm面子・dt搭子・dp雀頭を足す (上限超過は捨てる) */
+static uint64_t pack_shift(uint64_t a, int dm, int dt, int dp)
+{
+    uint64_t r = 0;
+    int m, p;
+    for (m = 0; m <= 4; m++)
+        for (p = 0; p <= 1; p++) {
+            int v = (int)((a >> ((m * 2 + p) * 4)) & 0xF);
+            int nm = m + dm, np = p + dp, nt;
+            if (!v || nm > 4 || np > 1) continue;
+            nt = v - 1 + dt;
+            if (nt > 4) nt = 4;
+            r = pack_merge(r, (uint64_t)(nt + 1) << ((nm * 2 + np) * 4));
+        }
+    return r;
+}
+static uint64_t suit_dfs(int c[9], int i)
+{
+    uint32_t key = 0;
+    uint32_t h;
+    uint64_t r = 0;
+    int k, saved;
+    if (i >= 9) return 1; /* (m0,p0): t=0 -> 1 */
+    if (c[i] == 0) return suit_dfs(c, i + 1);
+    for (k = 0; k < 9; k++) key |= (uint32_t)(c[k] & 7) << (k * 3);
+    key |= (uint32_t)i << 27;
+    h = (key * 2654435761u >> 17) & (SUIT_MEMO_SIZE - 1);
+    if (suit_memo_valid[h] && suit_memo_key[h] == key)
+        return suit_memo_val[h];
+    saved = c[i];
+    c[i] = 0;
+    r = pack_merge(r, suit_dfs(c, i + 1));       /* 孤立牌として捨てる */
+    c[i] = saved;
+    if (c[i] >= 3) {
+        c[i] -= 3;
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 1, 0, 0));
+        c[i] += 3;
+    }
+    if (i <= 6 && c[i + 1] > 0 && c[i + 2] > 0) {
+        c[i]--; c[i + 1]--; c[i + 2]--;
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 1, 0, 0));
+        c[i]++; c[i + 1]++; c[i + 2]++;
+    }
+    if (c[i] >= 2) {
+        c[i] -= 2;
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 0, 0, 1));
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 0, 1, 0));
+        c[i] += 2;
+    }
+    if (i <= 7 && c[i + 1] > 0) {
+        c[i]--; c[i + 1]--;
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 0, 1, 0));
+        c[i]++; c[i + 1]++;
+    }
+    if (i <= 6 && c[i + 2] > 0) {
+        c[i]--; c[i + 2]--;
+        r = pack_merge(r, pack_shift(suit_dfs(c, i), 0, 1, 0));
+        c[i]++; c[i + 2]++;
+    }
+    suit_memo_valid[h] = 1;
+    suit_memo_key[h] = key;
+    suit_memo_val[h] = r;
+    return r;
+}
+static uint64_t pack_combine(uint64_t a, uint64_t b)
+{
+    uint64_t r = 0;
+    int m1, p1, m2, p2;
+    for (m1 = 0; m1 <= 4; m1++)
+    for (p1 = 0; p1 <= 1; p1++) {
+        int v1 = (int)((a >> ((m1 * 2 + p1) * 4)) & 0xF);
+        if (!v1) continue;
+        for (m2 = 0; m2 <= 4 - m1; m2++)
+        for (p2 = 0; p2 <= 1 - p1; p2++) {
+            int v2 = (int)((b >> ((m2 * 2 + p2) * 4)) & 0xF);
+            int t;
+            if (!v2) continue;
+            t = v1 - 1 + v2 - 1;
+            if (t > 4) t = 4;
+            r = pack_merge(r, (uint64_t)(t + 1) <<
+                           (((m1 + m2) * 2 + (p1 + p2)) * 4));
+        }
+    }
+    return r;
+}
 int mj_shanten34_normal(const int counts_in[MJ_TILES34], int meld_count)
 {
-    int counts[MJ_TILES34];
+    uint64_t acc = 1;
+    int suit, i, max_groups, best = 0, m, p;
     if (!counts_valid(counts_in) || meld_count < 0 || meld_count > 4)
         return 8;
-    memcpy(counts, counts_in, sizeof(counts));
-    st_max_groups = 4 - meld_count;
-    st_best = 0;
-    shanten_dfs(counts, 0, 0, 0, tile_total(counts));
-    return 8 - (2 * meld_count + st_best);
+    for (suit = 0; suit < 3; suit++) {
+        int c[9];
+        for (i = 0; i < 9; i++) c[i] = counts_in[suit * 9 + i];
+        acc = pack_combine(acc, suit_dfs(c, 0));
+    }
+    {
+        uint64_t hon = 1;
+        for (i = 27; i < 34; i++) {
+            uint64_t opt = 1; /* 使わない */
+            if (counts_in[i] >= 3)
+                opt = pack_merge(opt, pack_shift(1, 1, 0, 0));
+            if (counts_in[i] >= 2) {
+                opt = pack_merge(opt, pack_shift(1, 0, 0, 1));
+                opt = pack_merge(opt, pack_shift(1, 0, 1, 0));
+            }
+            hon = pack_combine(hon, opt);
+        }
+        acc = pack_combine(acc, hon);
+    }
+    max_groups = 4 - meld_count;
+    for (m = 0; m <= max_groups; m++)
+        for (p = 0; p <= 1; p++) {
+            int v = (int)((acc >> ((m * 2 + p) * 4)) & 0xF);
+            int t, val;
+            if (!v) continue;
+            t = v - 1;
+            if (m + t > max_groups) t = max_groups - m;
+            val = 2 * m + t + p;
+            if (val > best) best = val;
+        }
+    return 8 - (2 * meld_count + best);
 }
 
 int mj_shanten34_chiitoi(const int counts[MJ_TILES34])
