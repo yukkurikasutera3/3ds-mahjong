@@ -30,9 +30,13 @@
 extern "C" {
 #endif
 
-#define MJ_RANKS 9          /* 1色 = 数字 1..9 の 9種 */
+#define MJ_SUIT_RANKS 9     /* 1色 = 数字 1..9 の 9種 (rank 0..8) */
+#define MJ_RANKS 16         /* 数牌9種 + 字牌7種 (rank 9=東 10=南 11=西
+                               12=北 13=白 14=發 15=中)。
+                               清一色36枚では字牌を使わない */
 #define MJ_MAX_COPIES 4     /* 各種 4枚 */
-#define MJ_WALL_TILES 36    /* 9種 x 4枚 */
+#define MJ_WALL_TILES 64    /* 字牌入り (清一色の試練) の山 16種 x 4枚。
+                               清一色36枚の山は先頭36枚だけを使う */
 
 /* 点数用の符号付き128bit整数 (hi:lo の2の補数)。
  * 青天井の理論値 (本作71翻90符で約5.1x10^24、一般ルール102翻で
@@ -120,7 +124,9 @@ enum {
     MJ_YAKU_CHIIHOU   = 1u << 26,  /* 地和 (役満) */
     MJ_YAKU_SUUKANTSU = 1u << 27,  /* 四槓子 (役満) */
     MJ_YAKU_SUUANKOU_TANKI = 1u << 28, /* 四暗刻単騎 (ダブル役満) */
-    MJ_YAKU_JUNSEI_CHUUREN = 1u << 29  /* 純正九蓮宝燈 (ダブル役満) */
+    MJ_YAKU_JUNSEI_CHUUREN = 1u << 29, /* 純正九蓮宝燈 (ダブル役満) */
+    MJ_YAKU_HONITSU   = 1u << 30,  /* 混一色 (字牌入りモード、アシスト表示用) */
+    MJ_YAKU_YAKUHAI   = 1u << 31   /* 役牌 (同上) */
 };
 
 /* ローカル役フラグ (EvalResult.local_yaku_mask)。64bitマスク。
@@ -219,6 +225,15 @@ typedef struct {
     int aotenjou;       /* 青天井: 満貫打ち切りなしで符×2^(翻+2) を伸ばす */
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は呼び出し側) */
     int custom_count;   /* custom の件数 (0..CUSTOM_YAKU_MAX、範囲外は丸める) */
+    /* 字牌入り (清一色の試練) の評価用。字牌を含む和了は simscore へ
+     * 委譲するため、場風・自風とドラ表示牌そのものが要る。
+     * dora_count/uradora_count は字牌なし和了の従来経路で使う。 */
+    int round_wind;     /* 場風 0=東 1=南 2=西 3=北 */
+    int seat_wind;      /* 自風 0=東 1=南 2=西 3=北 */
+    int dora_ind[5];    /* ドラ表示牌 rank (0..15) */
+    int dora_ind_count;
+    int ura_ind[5];     /* 裏ドラ表示牌 rank (リーチ和了時のみ有効) */
+    int ura_ind_count;
 } MjEvalContext;
 
 /* 和了評価の結果 */
@@ -250,6 +265,12 @@ typedef struct {
     MjPoints tsumo_child_pay;    /* 子ツモ時: 子の支払い (同上) */
     MjPoints total_points;        /* この和了で得る総点数 (ロン/ツモ共通)。
                                二人打ちでは相手がこれを全額支払う */
+    /* 字牌入り和了 (simscore 委譲) の役一覧。名前は文字列リテラルか
+     * 自作役名へのポインタ (寿命は呼び出し側)。字牌なし和了では
+     * yaku_name_count=0 で、従来どおり yaku_mask から表示する。 */
+    const char *yaku_names[32];
+    int yaku_hans[32];            /* 役満は13x倍数 */
+    int yaku_name_count;
 } MjEvalResult;
 
 /* counts[] の合計枚数 */

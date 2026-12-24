@@ -58,7 +58,7 @@ static int tile_conservation(const MjGame *g)
         }
         if (red_visible > g->aka_total) return 0;
     }
-    return total == MJ_WALL_TILES;
+    return total == g->wall_total;
 }
 
 static int calls_seen = 0;
@@ -211,7 +211,7 @@ int main(void)
             int riichi_seen = 0;
             mjg_setup_ex2(&g, (MjSuit)suit_i, (int)(seed % 2), seed * 7919u + (unsigned)suit_i, 0, (int)(seed % (MJG_MAX_AKA + 1)));
             CHECK(g.phase == MJG_PHASE_DISCARD);
-            CHECK(mjg_wall_remaining(&g) == MJ_WALL_TILES - 26 - MJG_DEAD_WALL - 1);
+            CHECK(mjg_wall_remaining(&g) == 36 - 26 - MJG_DEAD_WALL - 1);
             if (!autoplay(&g, &riichi_seen)) {
                 checks++;
                 failures++;
@@ -230,6 +230,42 @@ int main(void)
                 CHECK(g.win_result.yaku_mask != 0);
             }
         }
+    }
+
+    /* 字牌入り (清一色の試練): 山64枚・ドラ循環・自動対局 */
+    {
+        MjgRules rules;
+        MjGame g;
+        int riichi_seen = 0, seed, honors_seen = 0, wins = 0;
+        CHECK(mjg_dora_rank(8) == 0);    /* 9 -> 1 */
+        CHECK(mjg_dora_rank(9) == 10);   /* 東 -> 南 */
+        CHECK(mjg_dora_rank(12) == 9);   /* 北 -> 東 */
+        CHECK(mjg_dora_rank(13) == 14);  /* 白 -> 發 */
+        CHECK(mjg_dora_rank(15) == 13);  /* 中 -> 白 */
+        memset(&rules, 0, sizeof(rules));
+        rules.naki = MJG_NAKI_ARI;
+        rules.dora_display = 1;
+        rules.aka_total = 1;
+        rules.shibari = MJG_SHIBARI_1HAN;
+        rules.match_length = MJG_LENGTH_TONPU;
+        rules.honors = 1;
+        for (seed = 0; seed < 100; seed++) {
+            int p, r;
+            mjg_setup_rules(&g, MJ_SUIT_SOU, seed % 2,
+                            12680u + (unsigned)seed, &rules);
+            CHECK(g.honors && g.wall_total == 64);
+            for (p = 0; p < 2; p++)
+                for (r = MJ_SUIT_RANKS; r < MJ_RANKS; r++)
+                    if (g.hands[p][r] > 0) honors_seen = 1;
+            CHECK(autoplay(&g, &riichi_seen));
+            if (g.winner >= 0) wins++;
+            if (failures > 20) break;
+        }
+        CHECK(honors_seen);
+        CHECK(wins > 50);
+        /* 次局でも字牌入りを保持する */
+        mjg_next_round(&g, 1, 12799u);
+        CHECK(g.honors && g.wall_total == 64);
     }
 
     printf("games=%d wins=%d (tsumo=%d ron=%d) ryuukyoku=%d riichi_games=%d\n",

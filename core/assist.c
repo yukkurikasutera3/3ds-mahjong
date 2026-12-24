@@ -99,6 +99,7 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     int open, kans, closed_kan, menzen;
     int r, i, pairs = 0, triplets = 0, quads = 0;
     int terminals, seq_dup = 0, seq_starts = 0;
+    int honors = 0, honor_pairs = 0, honor_triplets = 0;
     int score = 0;
 
     if (!out) return;
@@ -149,7 +150,13 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
         if (all[r] >= 4) quads++;
     }
     terminals = all[0] + all[8];
-    for (r = 0; r + 2 < MJ_RANKS; r++) {
+    for (r = MJ_SUIT_RANKS; r < MJ_RANKS; r++) {
+        honors += all[r];
+        if (all[r] >= 2) honor_pairs++;
+        if (all[r] >= 3) honor_triplets++;
+    }
+    terminals += honors;   /* 断ヤオ判定では字牌もヤオ九 */
+    for (r = 0; r + 2 < MJ_SUIT_RANKS; r++) {
         int m = counts13[r];
         if (counts13[r + 1] < m) m = counts13[r + 1];
         if (counts13[r + 2] < m) m = counts13[r + 2];
@@ -158,8 +165,18 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     }
 
     /* --- 役の可能性 --- */
-    /* 清一色: 1色しかない本変種では和了すれば必ず付く */
-    add_yaku(out, MJ_YAKU_CHINITSU, menzen ? 6 : 5, 100, 1);
+    /* 清一色: 字牌が無ければ和了すれば必ず付く。
+       字牌入り (清一色の試練) では混一色の可能性として出す */
+    if (honors == 0)
+        add_yaku(out, MJ_YAKU_CHINITSU, menzen ? 6 : 5, 100, 1);
+    else
+        add_yaku(out, MJ_YAKU_HONITSU, menzen ? 3 : 2,
+                 honors >= 6 ? 90 : 55 + honors * 6, 0);
+    /* 役牌: 字牌の対子・刻子がある時 (場風/自風/三元は近似) */
+    if (honor_triplets > 0)
+        add_yaku(out, MJ_YAKU_YAKUHAI, 1, 85, 0);
+    else if (honor_pairs > 0)
+        add_yaku(out, MJ_YAKU_YAKUHAI, 1, 45, 0);
 
     /* 断ヤオ */
     if (terminals == 0)
@@ -220,9 +237,14 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
             if (melds[i].kind == MJ_MELD_CHI &&
                 melds[i].rank != 0 && melds[i].rank != 6)
                 meld_bad = 1;
-        if (!meld_bad && terminals >= 4)
-            add_yaku(out, MJ_YAKU_JUNCHAN, menzen ? 3 : 2,
-                     58 - bad * 7 + terminals * 2, 0);
+        if (!meld_bad && terminals >= 4) {
+            if (honors > 0)
+                add_yaku(out, MJ_YAKU_HONCHAN, menzen ? 2 : 1,
+                         58 - bad * 7 + terminals * 2, 0);
+            else
+                add_yaku(out, MJ_YAKU_JUNCHAN, menzen ? 3 : 2,
+                         58 - bad * 7 + terminals * 2, 0);
+        }
     }
 
     /* 一気通貫 (123・456・789 の揃い具合) */
@@ -240,10 +262,10 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     }
 
     /* 九蓮宝燈 (門前・1112345678999 への近さ) */
-    if (menzen && meld_count == 0) {
-        static const int chuuren[MJ_RANKS] = {3,1,1,1,1,1,1,1,3};
+    if (menzen && meld_count == 0 && honors == 0) {
+        static const int chuuren[MJ_SUIT_RANKS] = {3,1,1,1,1,1,1,1,3};
         int match = 0, lack = 0;
-        for (r = 0; r < MJ_RANKS; r++) {
+        for (r = 0; r < MJ_SUIT_RANKS; r++) {
             int m = counts13[r] < chuuren[r] ? counts13[r] : chuuren[r];
             match += m;
             if (counts13[r] < chuuren[r]) lack += chuuren[r] - counts13[r];
@@ -254,7 +276,8 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
 
     /* 緑一色 (索子のみ) */
     if (suit == MJ_SUIT_SOU) {
-        int non_green = all[0] + all[4] + all[6] + all[8];
+        int non_green = all[0] + all[4] + all[6] + all[8]
+                      + honors - all[14];   /* 發は緑牌 */
         if (non_green <= 3)
             add_yaku(out, MJ_YAKU_RYUU, 13, 64 - non_green * 16, 0);
     }
@@ -361,9 +384,10 @@ int mj_assist_best_discard(const int counts14[MJ_RANKS],
             int support = 0, t;
             if (!valid[r]) continue;
             if (evals[r].shanten != best_sh) continue;
-            for (t = r - 2; t <= r + 2; t++)
-                if (t >= 0 && t < MJ_RANKS && t != r)
-                    support += counts14[t];
+            if (r < MJ_SUIT_RANKS)
+                for (t = r - 2; t <= r + 2; t++)
+                    if (t >= 0 && t < MJ_SUIT_RANKS && t != r)
+                        support += counts14[t];
             if (evals[r].ukeire_tiles > best_uke ||
                 (evals[r].ukeire_tiles == best_uke &&
                  support < best_support)) {

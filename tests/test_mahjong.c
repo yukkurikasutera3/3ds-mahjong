@@ -748,7 +748,7 @@ int main(void)
         /* remaining_count rank 検証 */
         check("remaining rank -1 -> 0",
               mj_remaining_count(c, -1) == 0);
-        check("remaining rank 9 -> 0", mj_remaining_count(c, 9) == 0);
+        check("remaining rank 16 -> 0", mj_remaining_count(c, 16) == 0);
         check("remaining NULL -> 0", mj_remaining_count(NULL, 0) == 0);
         c[0] = -3;
         check("remaining negative visible -> 4",
@@ -1239,6 +1239,46 @@ int main(void)
                 ok = 0;
         }
         check("sideways meld tile origin aligns left and bottom", ok);
+    }
+
+    /* 字牌入り (清一色の試練): rank 9=東..15=中。
+       混一色・役牌は simscore 委譲で判定する */
+    {
+        MjHand hand; MjEvalContext ctx;
+        int waits[MJ_RANKS];
+        /* 234 234 567 + 東東東 + 白白 (索子、ロン白):
+           一盃口1+場風・東1+混一色3=5翻 */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        parse("223344567", hand.counts);   /* 234 234 567 */
+        hand.counts[9] = 3;    /* 東 */
+        hand.counts[13] = 2;   /* 白 */
+        ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 13;
+        ctx.is_dealer = 0; ctx.round_wind = 0; ctx.seat_wind = 1;
+        check("honors honitsu+yakuhai 5han",
+              mj_evaluate(&hand, &ctx, &r) && r.han == 5 &&
+              r.yaku_name_count >= 2);
+        /* 字牌だけの七対子は字一色 (役満) */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        {
+            int i;
+            for (i = 9; i < MJ_RANKS; i++) hand.counts[i] = 2;
+        }
+        ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 15;
+        check("honors tsuuiisou chiitoi yakuman",
+              mj_evaluate(&hand, &ctx, &r) && r.is_yakuman &&
+              r.yakuman_count >= 1);
+        /* シャンテン・待ち: 2345678 東東東 白 + 白待ち */
+        memset(c, 0, sizeof(c));
+        parse("234234567", c);
+        c[9] = 3; c[13] = 1;
+        check("honors shanten tenpai", mj_shanten(c, 0) == 0);
+        check("honors waits haku",
+              mj_waits(c, 0, waits) >= 1 && waits[13] == 1);
+        /* 字牌は順子にならない: 東南西 + ... は面子にならない */
+        memset(c, 0, sizeof(c));
+        parse("234234567", c);
+        c[9] = 1; c[10] = 1; c[11] = 1; c[13] = 1;
+        check("honors no sequence", mj_shanten(c, 0) > 0);
     }
 
     printf("\n%d/%d passed\n", g_pass, g_run);

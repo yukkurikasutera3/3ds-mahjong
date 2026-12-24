@@ -55,7 +55,7 @@ static int play_one(MjSuit suit, int dealer, long *turns_out, int *how_out)
     int turn = dealer;
     long turns = 0;
 
-    for (i = 0; i < MJ_RANKS; i++) {
+    for (i = 0; i < MJ_SUIT_RANKS; i++) {
         int k;
         for (k = 0; k < MJ_MAX_COPIES; k++) wall[n++] = i;
     }
@@ -74,7 +74,7 @@ static int play_one(MjSuit suit, int dealer, long *turns_out, int *how_out)
         int me = turn, opp = 1 - turn;
         int drawn, discard, sh, uk;
         MjEvalResult r;
-        if (wall_pos >= MJ_WALL_TILES) break;  /* 流局 */
+        if (wall_pos >= n) break;  /* 流局 (山36枚) */
         drawn = wall[wall_pos++];
         hands[me][drawn]++;
         turns++;

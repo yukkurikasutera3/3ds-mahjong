@@ -40,7 +40,11 @@ int mjg_wall_remaining(const MjGame *g)
 int mjg_dora_rank(int indicator_rank)
 {
     if (!valid_rank(indicator_rank)) return 0;
-    return (indicator_rank + 1) % MJ_RANKS;
+    if (indicator_rank < MJ_SUIT_RANKS)
+        return (indicator_rank + 1) % MJ_SUIT_RANKS;
+    if (indicator_rank <= 12)   /* 風牌 東->南->西->北->東 */
+        return 9 + (indicator_rank - 9 + 1) % 4;
+    return 13 + (indicator_rank - 13 + 1) % 3;  /* 三元 白->發->中->白 */
 }
 
 int mjg_is_menzen(const MjGame *g, int player)
@@ -212,6 +216,21 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
                 ctx.aka_count++;
         }
     }
+    /* 字牌入り評価 (simscore 委譲) 用の場風・自風・ドラ表示牌。
+       自風は親=東・子=南、場風は局の進行 (東場/南場/...) で決める */
+    ctx.round_wind = (g->round_index < 0 ? 0 : g->round_index / 4) % 4;
+    ctx.seat_wind = (player == g->dealer) ? 0 : 1;
+    {
+        int dn = clamp_count(g->dora_indicator_count,
+                             MJG_MAX_DORA_INDICATORS);
+        int i;
+        ctx.dora_ind_count = dn;
+        ctx.ura_ind_count = dn;
+        for (i = 0; i < dn; i++) {
+            ctx.dora_ind[i] = g->dora_indicators[i];
+            ctx.ura_ind[i] = g->ura_indicators[i];
+        }
+    }
     ctx.rinshan = (is_tsumo && g->turn == player && g->drawn_rinshan);
     ctx.aotenjou = g->aotenjou;
     ctx.local_yaku_mask = g->local_yaku_mask;
@@ -340,7 +359,8 @@ static int discard_furiten(const MjGame *g, int player)
         if (!valid_rank(rank) || !waits[rank] || seen[rank] != 2) continue;
         /* 自作役も縛りも無ければ清一色で必ず和了できるので評価を省く
            (描画のたびに呼ばれるため) */
-        if (g->custom_count <= 0 && g->shibari == MJG_SHIBARI_NONE)
+        if (!g->honors && g->custom_count <= 0 &&
+            g->shibari == MJG_SHIBARI_NONE)
             return 1;
         memcpy(counts, g->hands[player], sizeof(counts));
         counts[rank]++;
@@ -386,7 +406,7 @@ static void finish_ryuukyoku(MjGame *g)
                  g->shibari != MJG_SHIBARI_YAKUMAN;
         for (i = 0; i < dn; i++) {
             int r = g->discards[p][i];
-            if (r != 0 && r != 8) ok = 0;
+            if (r != 0 && r != 8 && r < MJ_SUIT_RANKS) ok = 0;
         }
         g->nagashi[p] = ok;
         if (ok) {
@@ -562,7 +582,10 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->dealer = dealer;
     g->turn = dealer;
     rng_state = seed ? seed : 1;
-    for (i = 0; i < MJ_RANKS; i++) {
+    /* 字牌入り (清一色の試練) は1色36枚+字牌28枚=64枚。
+       それ以外は従来どおり1色36枚だけ */
+    g->wall_total = (g->honors ? MJ_RANKS : MJ_SUIT_RANKS) * MJ_MAX_COPIES;
+    for (i = 0; i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++) {
         int k;
         for (k = 0; k < MJ_MAX_COPIES; k++) wall[n++] = i;
     }
@@ -634,8 +657,8 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
-    g->live_end = MJ_WALL_TILES - MJG_DEAD_WALL;
-    g->dead_pos = MJ_WALL_TILES - 1;
+    g->live_end = g->wall_total - MJG_DEAD_WALL;
+    g->dead_pos = g->wall_total - 1;
     /* ドラ表示5組 (初回1組+カン4回分) は山を消費せず別デッキ
        (9種x4枚) から表裏合わせて10枚を抽選する。デッキ自体が
        同種4枚までなので、表裏通算でも同種4枚を超えない。
@@ -644,7 +667,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
        維持する。 */
     {
         int deck[MJ_WALL_TILES], dn = 0, k;
-        for (i = 0; i < MJ_RANKS; i++)
+        for (i = 0; i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++)
             for (k = 0; k < MJ_MAX_COPIES; k++) deck[dn++] = i;
         for (i = dn - 1; i > 0; i--) {
             int j = (int)(rng_next() % (unsigned)(i + 1));
@@ -670,7 +693,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
        候補位置をシャッフルして先頭から設定枚数ぶんを赤にする。 */
     {
         int red_candidates[MJ_MAX_COPIES], nc = 0, k;
-        for (i = 0; i < MJ_WALL_TILES; i++)
+        for (i = 0; i < g->wall_total; i++)
             if (g->wall[i] == 4) red_candidates[nc++] = i;
         for (i = nc - 1; i > 0; i--) {
             int j = (int)(rng_next() % (unsigned)(i + 1));
@@ -730,7 +753,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
 {
     static const MjgRules defaults = {
         MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE,
-        MJG_LENGTH_TONPU, 0, 0, 0, 0, NULL, 0
+        MJG_LENGTH_TONPU, 0, 0, 0, 0, 0, NULL, 0
     };
     if (!g) return;
     if (!rules) rules = &defaults;
@@ -749,6 +772,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->tobi_nashi = !!rules->tobi_nashi;
     g->dora_growth = !!rules->dora_growth;
     g->shugi = !!rules->shugi;
+    g->honors = !!rules->honors;
     g->round_index = 0;
     g->shugi_chips[0] = g->shugi_chips[1] = 0;
     g->local_yaku_mask = rules->local_yaku_mask & MJ_LOCAL_ALL;
@@ -1537,13 +1561,19 @@ static int cpu_tile_danger(const MjGame *g, int me, int rank)
             if (valid_rank(g->dora_indicators[i]))
                 visible[g->dora_indicators[i]]++;
     }
+    if (rank >= MJ_SUIT_RANKS) {
+        /* 字牌: 見え枚数が多いほど安全 (単騎・シャンポン待ち限定) */
+        if (visible[rank] >= 3) return 1;
+        if (visible[rank] >= 2) return 2;
+        return 3;
+    }
     if ((rank >= 3 && (g->discarded_mask[opp] & (1 << (rank - 3)))) ||
         (rank <= 5 && (g->discarded_mask[opp] & (1 << (rank + 3)))))
         return 1;   /* 筋 */
     if ((rank > 0 && visible[rank - 1] >= MJ_MAX_COPIES) ||
-        (rank < MJ_RANKS - 1 && visible[rank + 1] >= MJ_MAX_COPIES))
+        (rank < MJ_SUIT_RANKS - 1 && visible[rank + 1] >= MJ_MAX_COPIES))
         return 2;   /* 壁 */
-    if (rank == 0 || rank == MJ_RANKS - 1) return 3;
+    if (rank == 0 || rank == MJ_SUIT_RANKS - 1) return 3;
     return 4;
 }
 

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "mahjong.h"
+#include "simscore.h"   /* 字牌入り和了の評価委譲 */
 
 /* 境界漏れ硬化 (v1.18.2): 不変条件が壊れた入力でも増幅させない。
  * counts は各0..4、meld_count は0..4 が前提で、範囲外は安全な値を返す。 */
@@ -375,19 +376,21 @@ int mj_shanten_chiitoi(const int counts[MJ_RANKS])
  * 実測 (ホスト): アシストのおすすめ切りが約0.22ms/回から
  * 約0.01ms/回へ。初回計算の重さは変わらない。 */
 #define SH_CACHE_SIZE 8192
-static uint32_t sh_cache_key[SH_CACHE_SIZE];
+static uint64_t sh_cache_key[SH_CACHE_SIZE];
 static int8_t sh_cache_val[SH_CACHE_SIZE];
 static uint8_t sh_cache_valid[SH_CACHE_SIZE];
 
 int mj_shanten(const int counts[MJ_RANKS], int meld_count)
 {
     int s, i;
-    uint32_t key, h;
+    uint64_t key;
+    uint32_t h;
     if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 8;
-    key = (uint32_t)meld_count;
+    /* 16種x5進数は32bitに収まらないため64bitキーにする */
+    key = (uint64_t)meld_count;
     for (i = MJ_RANKS - 1; i >= 0; i--)
-        key = key * 5u + (uint32_t)counts[i];
-    h = (key * 2654435761u) >> 19;
+        key = key * 5u + (uint64_t)counts[i];
+    h = (uint32_t)((key * 2654435761ull) >> 51);
     if (sh_cache_valid[h] && sh_cache_key[h] == key)
         return sh_cache_val[h];
     s = mj_shanten_normal(counts, meld_count);
@@ -474,20 +477,23 @@ int mj_is_chuuren_form(const int counts[MJ_RANKS])
     int i;
     if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) != 14) return 0;
-    for (i = 0; i < MJ_RANKS; i++) {
+    for (i = 0; i < MJ_SUIT_RANKS; i++) {
         if (counts[i] < base[i]) return 0;
     }
+    for (i = MJ_SUIT_RANKS; i < MJ_RANKS; i++)
+        if (counts[i] > 0) return 0;   /* 字牌入りは九蓮ではない */
     return 1;
 }
 
 int mj_is_all_green(const int counts[MJ_RANKS])
 {
-    /* 緑牌は索子の 2,3,4,6,8 = 0-based で 1,2,3,5,7 */
+    /* 緑牌は索子の 2,3,4,6,8 = 0-based で 1,2,3,5,7 と發 (rank14) */
     int i;
     if (!counts_valid(counts)) return 0;
     if (mj_tile_total(counts) == 0) return 0;
     for (i = 0; i < MJ_RANKS; i++) {
-        if (counts[i] > 0 && !(i == 1 || i == 2 || i == 3 || i == 5 || i == 7))
+        if (counts[i] > 0 &&
+            !(i == 1 || i == 2 || i == 3 || i == 5 || i == 7 || i == 14))
             return 0;
     }
     return 1;
@@ -1270,6 +1276,134 @@ static void decompose_enum(int counts[MJ_RANKS], int depth)
     }
 }
 
+/* 字牌を含む和了か (手牌・副露・和了牌のどれかに字牌がある) */
+static int hand_has_honors(const MjHand *hand, const MjEvalContext *ctx)
+{
+    int i;
+    if (ctx->win_tile >= MJ_SUIT_RANKS) return 1;
+    for (i = MJ_SUIT_RANKS; i < MJ_RANKS; i++)
+        if (hand->counts[i] > 0) return 1;
+    for (i = 0; i < hand->meld_count; i++)
+        if (hand->melds[i].kind != MJ_MELD_CHI &&
+            hand->melds[i].rank >= MJ_SUIT_RANKS) return 1;
+    return 0;
+}
+
+/* rank (0..15) -> simscore の牌番号 (0..33) */
+static int sim_tile_of(const MjEvalContext *ctx, int rank)
+{
+    if (rank < MJ_SUIT_RANKS) return (int)ctx->suit * 9 + rank;
+    return 27 + (rank - MJ_SUIT_RANKS);
+}
+
+/* 字牌入り和了の評価を simscore (通常34種) へ委譲する。
+ * 混一色・役牌・字一色・小三元等は simscore 側の判定が正本。
+ * 点数は二人打ちの全額払いと一致する (親役満ツモ16000オール
+ * =48000、子役満ツモ16000/8000=32000)。本場・供託は game 側で
+ * 加算するため sim へは渡さない。 */
+static int evaluate_with_honors(const MjHand *hand,
+                                const MjEvalContext *ctx,
+                                MjEvalResult *result)
+{
+    SimInput in;
+    SimResult out;
+    SimStatus st;
+    int i, n;
+    memset(&in, 0, sizeof(in));
+    for (i = 0; i < MJ_RANKS; i++)
+        in.concealed[sim_tile_of(ctx, i)] = hand->counts[i];
+    in.concealed[sim_tile_of(ctx, ctx->win_tile)]--;
+    if (in.concealed[sim_tile_of(ctx, ctx->win_tile)] < 0)
+        in.concealed[sim_tile_of(ctx, ctx->win_tile)] = 0;
+    in.meld_count = hand->meld_count;
+    for (i = 0; i < hand->meld_count; i++) {
+        const MjMeld *m = &hand->melds[i];
+        in.melds[i].kind = m->kind == MJ_MELD_CHI ? SIM_MELD_CHI
+                         : m->kind == MJ_MELD_PON ? SIM_MELD_PON
+                         : m->kind == MJ_MELD_KAN_OPEN ? SIM_MELD_KAN_OPEN
+                         : SIM_MELD_KAN_CLOSED;
+        in.melds[i].tile = sim_tile_of(ctx, m->rank);
+    }
+    in.win_tile = sim_tile_of(ctx, ctx->win_tile);
+    in.aka_count = ctx->aka_count;
+    n = ctx->dora_ind_count;
+    if (n < 0) n = 0;
+    if (n > SIM_MAX_DORA_IND) n = SIM_MAX_DORA_IND;
+    in.dora_ind_count = n;
+    for (i = 0; i < n; i++)
+        in.dora_ind[i] = (ctx->dora_ind[i] >= 0 &&
+                          ctx->dora_ind[i] < MJ_RANKS)
+                       ? sim_tile_of(ctx, ctx->dora_ind[i]) : 0;
+    n = ctx->ura_ind_count;
+    if (n < 0) n = 0;
+    if (n > SIM_MAX_DORA_IND) n = SIM_MAX_DORA_IND;
+    in.ura_ind_count = n;
+    for (i = 0; i < n; i++)
+        in.ura_ind[i] = (ctx->ura_ind[i] >= 0 &&
+                         ctx->ura_ind[i] < MJ_RANKS)
+                      ? sim_tile_of(ctx, ctx->ura_ind[i]) : 0;
+    in.is_dealer = ctx->is_dealer;
+    in.is_tsumo = ctx->is_tsumo;
+    in.round_wind = ctx->round_wind < 0 ? 0
+                  : ctx->round_wind > 3 ? 3 : ctx->round_wind;
+    in.seat_wind = ctx->seat_wind < 0 ? 0
+                 : ctx->seat_wind > 3 ? 3 : ctx->seat_wind;
+    in.riichi = ctx->double_riichi ? 2 : ctx->riichi ? 1 : 0;
+    in.ippatsu = ctx->ippatsu;
+    in.haitei = ctx->haitei;
+    in.houtei = ctx->houtei;
+    in.rinshan = ctx->rinshan;
+    in.chankan = ctx->chankan;
+    in.tenhou = ctx->tenhou;
+    in.chiihou = ctx->chiihou;
+    in.local_yaku_mask = ctx->local_yaku_mask;
+    in.tsubame_gaeshi = ctx->tsubame_gaeshi;
+    in.kanburi = ctx->kanburi;
+    in.renhou = ctx->renhou;
+    in.open_riichi = ctx->open_riichi;
+    in.consecutive_kan = ctx->consecutive_kan;
+    in.first_turn_kan = ctx->first_turn_kan;
+    in.win_streak = ctx->win_streak;
+    in.keppai_visible = ctx->keppai_visible;
+    in.custom = ctx->custom;
+    in.custom_count = ctx->custom_count;
+
+    st = sim_evaluate(&in, &out);
+    memset(result, 0, sizeof(*result));
+    result->is_win = (st == SIM_OK || st == SIM_NO_YAKU);
+    if (!result->is_win) return 0;
+    result->custom_mask = out.custom_mask;
+    result->custom_han = out.custom_han;
+    if (st == SIM_NO_YAKU) return 1;   /* han=0 で役なし */
+    result->fu = out.fu;
+    result->yakuman_count = out.yakuman_count;
+    result->is_yakuman = out.yakuman_count > 0;
+    result->aotenjou = !!ctx->aotenjou;
+    result->han = ctx->aotenjou ? out.aotenjou_han : out.han;
+    result->dora_count = out.dora_count;
+    result->uradora_count = out.ura_count;
+    result->aka_count = out.aka_count;
+    if (out.kazoe) result->yaku_mask |= MJ_YAKU_KAZOE;
+    n = out.yaku_count;
+    if (n > 32) n = 32;
+    result->yaku_name_count = n;
+    for (i = 0; i < n; i++) {
+        result->yaku_names[i] = out.yaku[i].name;
+        result->yaku_hans[i] = out.yaku[i].han;
+        if (out.yaku[i].name && strcmp(out.yaku[i].name, "一発") == 0)
+            result->yaku_mask |= MJ_YAKU_IPPATSU;   /* 祝儀判定用 */
+    }
+    {
+        const SimPoints *pts = ctx->aotenjou ? &out.aotenjou : &out.normal;
+        result->total_points = pts->total;
+        result->ron_points = pts->ron;
+        result->tsumo_all = pts->tsumo_all;
+        result->tsumo_dealer_pay = pts->tsumo_dealer;
+        result->tsumo_child_pay = pts->tsumo_child;
+    }
+    return 1;
+}
+
 int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *result)
 {
     int i;
@@ -1305,6 +1439,9 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
     if (mj_tile_total(hand->counts) != 14 - 3 * hand->meld_count) return 0;
     if (!mj_is_win(hand->counts, hand->meld_count)) return 0;
     result->is_win = 1;
+    /* 字牌入りは混一色・役牌等が要るため simscore へ委譲する */
+    if (hand_has_honors(hand, ctx))
+        return evaluate_with_honors(hand, ctx, result);
 
     ev_ctx = ctx;
     ev_is_menzen = 1;
@@ -1486,11 +1623,16 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
                 counts[t]--;
             }
         }
-        for (i = r - 2; i <= r + 2; i++) {
-            if (i >= 0 && i < MJ_RANKS && i != r) support += counts_in[i];
+        if (r < MJ_SUIT_RANKS) {
+            for (i = r - 2; i <= r + 2; i++) {
+                if (i >= 0 && i < MJ_SUIT_RANKS && i != r)
+                    support += counts_in[i];
+            }
+            edge = r - 4;
+            if (edge < 0) edge = -edge;
+        } else {
+            edge = 5;   /* 字牌は端牌より先に切る寄り */
         }
-        edge = r - 4;
-        if (edge < 0) edge = -edge;
         if (shanten < best_shanten ||
             (shanten == best_shanten && ukeire_tiles > best_ukeire) ||
             (shanten == best_shanten && ukeire_tiles == best_ukeire &&
@@ -1617,6 +1759,8 @@ int mj_yaku_han(unsigned bit, int menzen)
     case MJ_YAKU_HONCHAN:       return menzen ? 2 : 1;
     case MJ_YAKU_JUNCHAN:       return menzen ? 3 : 2;
     case MJ_YAKU_CHINITSU:      return menzen ? 6 : 5;
+    case MJ_YAKU_HONITSU:       return menzen ? 3 : 2;
+    case MJ_YAKU_YAKUHAI:       return 1;
     case MJ_YAKU_RINSHAN:       return 1;
     case MJ_YAKU_DOUBLE_RIICHI: return 2;
     case MJ_YAKU_IPPATSU:       return 1;
