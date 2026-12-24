@@ -1249,6 +1249,37 @@ int main(void)
     {
         MjGame g;
         MjEvalResult r;
+        /* オープンリーチへの振り込みは役満払い。振り込んだ側も
+           リーチしていたら通常点数 (2026-12-25 本人指示) */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 20261227u);
+        memset(g.hands, 0, sizeof(g.hands));
+        /* 2343454567899 待ち6 (門前、役満ではない形) */
+        g.hands[0][1] = 1; g.hands[0][2] = 2; g.hands[0][3] = 3;
+        g.hands[0][4] = 2; g.hands[0][5] = 1; g.hands[0][6] = 1;
+        g.hands[0][7] = 1; g.hands[0][8] = 2;
+        g.discard_count[0] = 1; g.discards[0][0] = 0;
+        g.discard_count[1] = 1; g.discards[1][0] = 5;
+        g.dora_indicators[0] = 0; g.dora_indicator_count = 1;
+        g.riichi[0] = 1; g.open_riichi[0] = 1;
+        g.local_yaku_mask = MJ_LOCAL_OPEN_RIICHI;
+        g.phase = MJG_PHASE_RON_CHECK;
+        g.call_candidate = 0; g.last_discarder = 1; g.last_discard = 5;
+        g.call_options = MJG_CALL_RON;
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(r.is_yakuman && r.yakuman_count == 1);
+        /* 親の役満ロン = 48000 */
+        CHECK(mj_points_cmp(r.total_points,
+                            mj_points_from_ll(48000)) == 0);
+        /* 振り込んだ側もリーチなら通常点数に戻る */
+        g.riichi[1] = 1;
+        CHECK(mjg_can_ron(&g, &r));
+        CHECK(!r.is_yakuman);
+        CHECK(mj_points_cmp(r.total_points,
+                            mj_points_from_ll(48000)) < 0);
+    }
+    {
+        MjGame g;
+        MjEvalResult r;
         /* 八連荘: 連勝7から和了で役満、次局へ持ち越し */
         setup_pay_case(&g, 0, 0, 1);
         g.local_yaku_mask = MJ_LOCAL_HACHIRENCHAN;

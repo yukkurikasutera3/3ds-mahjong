@@ -257,6 +257,30 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     }
     /* 役なし・合計0翻以下 (マイナス自作役込み) は han=0 で返る */
     if (!mj_evaluate(&h, &ctx, out) || out->han <= 0) return 0;
+    /* オープンリーチへの振り込みは役満払い (2026-12-25 本人指示
+       「オープンリーチにリーチしてないときに振ったら問題無用で
+       役満」)。振り込んだ側がリーチしていないロンだけが対象で、
+       槍槓 (捨て牌ではない) は除く。既に役満以上ならそのまま
+       (ダブル役満等を下げることはしない)。青天井では13翻役として
+       一般役・ドラと複合したまま伸ばす。 */
+    if (!is_tsumo && !g->pending_chankan && g->open_riichi[player] &&
+        !g->riichi[1 - player] &&
+        (g->local_yaku_mask & MJ_LOCAL_OPEN_RIICHI)) {
+        if (out->yakuman_count < 1) out->yakuman_count = 1;
+        out->is_yakuman = 1;
+        if (out->han < 13 * out->yakuman_count)
+            out->han = 13 * out->yakuman_count;
+        if (!g->aotenjou) {
+            out->dora_count = 0;
+            out->uradora_count = 0;
+            out->aka_count = 0;
+        }
+        out->ron_points = mj_total_points_ex(out->han, out->fu,
+                                             out->yakuman_count,
+                                             ctx.is_dealer, 0,
+                                             g->aotenjou);
+        out->total_points = out->ron_points;
+    }
     /* 和了縛り。翻数縛りは役の翻数 (ドラ・裏ドラ・赤ドラを除く) で見る。
      * han にはマイナス自作役が含まれているので縛り判定もマイナス込み。
      * 役満はどの縛りも満たす (役満縛りは役満のみ。青天井で合計13翻
