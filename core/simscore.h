@@ -75,6 +75,7 @@ typedef struct {
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は呼び出し側。
                                  結果の役一覧は名前ポインタを持つ) */
     int custom_count;    /* custom の件数 (0..CUSTOM_YAKU_MAX、範囲外は丸める) */
+    int max_copies;      /* 同種の最大枚数 (0=4枚、字牌各種8枚の対局では8) */
 } SimInput;
 
 /* 役1件。han は通常計算での翻 (役満は 13x倍数)。

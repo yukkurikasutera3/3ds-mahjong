@@ -14,7 +14,7 @@ static int counts_valid(const int counts[MJ_RANKS])
     int i;
     if (!counts) return 0;
     for (i = 0; i < MJ_RANKS; i++)
-        if (counts[i] < 0 || counts[i] > MJ_MAX_COPIES) return 0;
+        if (counts[i] < 0 || counts[i] > MJ_COPIES_MAX) return 0;
     return 1;
 }
 static int meld_count_valid(int meld_count)
@@ -386,10 +386,21 @@ int mj_shanten(const int counts[MJ_RANKS], int meld_count)
     uint64_t key;
     uint32_t h;
     if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 8;
-    /* 16種x5進数は32bitに収まらないため64bitキーにする */
+    /* キャッシュキーは16種x9進数 (同種8枚まで) で一意になる。
+       同種9枚以上 (各種枚数指定の対局) はキャッシュを使わない */
+    for (i = 0; i < MJ_RANKS; i++)
+        if (counts[i] > 8) break;
+    if (i < MJ_RANKS) {
+        s = mj_shanten_normal(counts, meld_count);
+        if (meld_count == 0) {
+            int c = mj_shanten_chiitoi(counts);
+            if (c < s) s = c;
+        }
+        return s;
+    }
     key = (uint64_t)meld_count;
     for (i = MJ_RANKS - 1; i >= 0; i--)
-        key = key * 5u + (uint64_t)counts[i];
+        key = key * 9u + (uint64_t)counts[i];
     h = (uint32_t)((key * 2654435761ull) >> 51);
     if (sh_cache_valid[h] && sh_cache_key[h] == key)
         return sh_cache_val[h];
@@ -439,18 +450,20 @@ static int is_chiitoi_form(const int counts[MJ_RANKS])
     return pairs == 7;
 }
 
-int mj_waits(const int counts[MJ_RANKS], int meld_count,
-             int out_waits[MJ_RANKS])
+int mj_waits_ex(const int counts[MJ_RANKS], int meld_count, int max_copies,
+                int out_waits[MJ_RANKS])
 {
     int c[MJ_RANKS];
     int r, n = 0;
     if (!out_waits) return 0;
     for (r = 0; r < MJ_RANKS; r++) out_waits[r] = 0;
     if (!counts_valid(counts) || !meld_count_valid(meld_count)) return 0;
+    if (max_copies <= 0) max_copies = MJ_MAX_COPIES;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
     for (r = 0; r < MJ_RANKS; r++) c[r] = counts[r];
     if (mj_tile_total(counts) != 13 - 3 * meld_count) return 0;
     for (r = 0; r < MJ_RANKS; r++) {
-        if (c[r] >= 4) continue;
+        if (c[r] >= max_copies) continue;
         c[r]++;
         if (mj_is_win(c, meld_count)) {
             out_waits[r] = 1;
@@ -461,14 +474,28 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
     return n;
 }
 
-int mj_remaining_count(const int visible[MJ_RANKS], int rank)
+int mj_waits(const int counts[MJ_RANKS], int meld_count,
+             int out_waits[MJ_RANKS])
+{
+    return mj_waits_ex(counts, meld_count, MJ_MAX_COPIES, out_waits);
+}
+
+int mj_remaining_count_ex(const int visible[MJ_RANKS], int rank,
+                          int max_copies)
 {
     int left;
     if (!visible || rank < 0 || rank >= MJ_RANKS) return 0;
-    left = 4 - visible[rank];
+    if (max_copies <= 0) max_copies = MJ_MAX_COPIES;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
+    left = max_copies - visible[rank];
     if (left < 0) return 0;
-    if (left > MJ_MAX_COPIES) return MJ_MAX_COPIES;
+    if (left > max_copies) return max_copies;
     return left;
+}
+
+int mj_remaining_count(const int visible[MJ_RANKS], int rank)
+{
+    return mj_remaining_count_ex(visible, rank, MJ_MAX_COPIES);
 }
 
 int mj_is_chuuren_form(const int counts[MJ_RANKS])
@@ -1367,6 +1394,7 @@ static int evaluate_with_honors(const MjHand *hand,
     in.keppai_visible = ctx->keppai_visible;
     in.custom = ctx->custom;
     in.custom_count = ctx->custom_count;
+    in.max_copies = ctx->max_copies;
 
     st = sim_evaluate(&in, &out);
     memset(result, 0, sizeof(*result));
@@ -1601,13 +1629,16 @@ int mj_evaluate(const MjHand *hand, const MjEvalContext *ctx, MjEvalResult *resu
 /* 捨て牌選択                                                          */
 /* ------------------------------------------------------------------ */
 
-int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
-                    int *out_rank, int *out_shanten, int *out_ukeire)
+int mj_best_discard_ex(const int counts_in[MJ_RANKS], int meld_count,
+                       int max_copies,
+                       int *out_rank, int *out_shanten, int *out_ukeire)
 {
     int r, t;
     int best_rank = -1, best_shanten = 99, best_ukeire = -1, best_support = 99;
     int best_edge = -1;
     if (!counts_valid(counts_in) || !meld_count_valid(meld_count)) return 0;
+    if (max_copies <= 0) max_copies = MJ_MAX_COPIES;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS];
         int i, shanten, ukeire_tiles = 0, support = 0, edge;
@@ -1616,10 +1647,10 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
         counts[r]--;
         shanten = mj_shanten(counts, meld_count);
         for (t = 0; t < MJ_RANKS; t++) {
-            if (counts[t] < MJ_MAX_COPIES) {
+            if (counts[t] < max_copies) {
                 counts[t]++;
                 if (mj_shanten(counts, meld_count) < shanten)
-                    ukeire_tiles += MJ_MAX_COPIES - (counts[t] - 1);
+                    ukeire_tiles += max_copies - (counts[t] - 1);
                 counts[t]--;
             }
         }
@@ -1651,6 +1682,13 @@ int mj_best_discard(const int counts_in[MJ_RANKS], int meld_count,
     if (out_shanten) *out_shanten = best_shanten;
     if (out_ukeire) *out_ukeire = best_ukeire;
     return 1;
+}
+
+int mj_best_discard(const int counts[MJ_RANKS], int meld_count,
+                    int *out_rank, int *out_shanten, int *out_ukeire)
+{
+    return mj_best_discard_ex(counts, meld_count, MJ_MAX_COPIES,
+                              out_rank, out_shanten, out_ukeire);
 }
 
 /* ------------------------------------------------------------------ */

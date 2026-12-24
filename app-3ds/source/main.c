@@ -818,6 +818,8 @@ static int g_rule_tobi_nashi = 0;       /* 飛びなし */
 static int g_rule_dora_growth = 0;      /* ドラ増殖 */
 static int g_rule_shugi = 0;            /* 祝儀 */
 static int g_honors_mode = 0;           /* 1色の試練で使用色=字牌 */
+static int g_copies_suit = 4;    /* 数牌の各種最大枚数 3..16 (既定4) */
+static int g_copies_honors = 8;  /* 字牌の各種最大枚数 4..16 (既定8) */
 static MjLocalMask g_local_yaku_mask = 0; /* 使用するローカル役56種 (役ごとにON/OFF) */
 static int g_local_sel = 0;             /* ローカル役一覧の選択 (0..55=既存、
                                          * 56..=自作、末尾=「作る」行) */
@@ -1025,6 +1027,8 @@ static void settings_save(void)
     fprintf(f, "rule_dora_growth=%d\n", g_rule_dora_growth);
     fprintf(f, "rule_shugi=%d\n", g_rule_shugi);
     fprintf(f, "honors_mode=%d\n", g_honors_mode);
+    fprintf(f, "copies_suit=%d\n", g_copies_suit);
+    fprintf(f, "copies_honors=%d\n", g_copies_honors);
     fprintf(f, "local_yaku_mask=%llu\n",
             (unsigned long long)g_local_yaku_mask);
     fprintf(f, "nanikiru_diff=%d\n", g_nani_diff_sel);
@@ -1193,6 +1197,10 @@ static void settings_load(void)
             g_rule_shugi = !!v;
         else if (settings_parse_int(line, "honors_mode", &v))
             g_honors_mode = !!v;
+        else if (settings_parse_int(line, "copies_suit", &v))
+            g_copies_suit = v < 3 ? 3 : (v > 16 ? 16 : v);
+        else if (settings_parse_int(line, "copies_honors", &v))
+            g_copies_honors = v < 4 ? 4 : (v > 16 ? 16 : v);
         else if (settings_parse_int(line, "nanikiru_diff", &v))
             g_nani_diff_sel = (v >= 0 && v <= 2) ? v : MJ_NANIKIRU_NORMAL;
         else if (settings_parse_int(line, "nanikiru_best_score0", &v))
@@ -1365,6 +1373,7 @@ static void start_game(void)
     rules.dora_growth = g_rule_dora_growth;
     rules.shugi = g_rule_shugi;
     rules.honors = g_honors_mode;
+    rules.copies = g_honors_mode ? g_copies_honors : g_copies_suit;
     rules.local_yaku_mask = g_local_yaku_mask;
     rules.custom = g_custom_yaku;
     rules.custom_count = g_custom_count;
@@ -1407,6 +1416,7 @@ static void rematch(void)
     g_game.tobi_nashi = g_rule_tobi_nashi;
     g_game.dora_growth = g_rule_dora_growth;
     g_game.shugi = g_rule_shugi;
+    g_game.copies = g_honors_mode ? g_copies_honors : g_copies_suit;
     g_game.local_yaku_mask = g_local_yaku_mask;
     g_game.custom = g_custom_yaku;
     g_game.custom_count = g_custom_count;
@@ -2551,7 +2561,7 @@ static void local_set_filtered(int on)
  * は使用色以外の6項目に効く。値を個別に変えると自動でカスタム表示。
  * 青天井・赤ドラは歯車設定と同じ変数を共有する。
  */
-#define RULE_COUNT 11
+#define RULE_COUNT 12
 #define RULE_PER_PAGE 3
 #define RULE_ROW_X 16
 #define RULE_ROW_W 288
@@ -2579,7 +2589,7 @@ typedef struct {
 static const RuleDef g_rule_defs[RULE_COUNT] = {
     { "使用色", 4, { "萬", "筒", "索", "字" },
       "使う牌の種類です。萬・筒・索は1色36枚、",
-      "字は字牌7種28枚だけになります。",
+      "字は字牌7種だけになります。",
       "索子では緑一色も狙えます。" },
     { "鳴き", 3, { "あり", "暗槓のみ", "なし" },
       "全員対象です。暗槓のみはポン・チー・",
@@ -2618,6 +2628,10 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "一発・裏ドラ・赤ドラで各1枚、",
       "役満で10枚の祝儀が付きます。",
       "1枚2000点を点数に合算します。" },
+    { "各種の最大枚数", 1, { "枚" },
+      "同じ牌が何枚まであるかです。",
+      "左右で1枚ずつ変えられます。",
+      "数牌は3〜16枚、字牌は4〜16枚です。" },
 };
 
 /* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り/長さ/飛びなし/
@@ -2651,6 +2665,7 @@ static int rule_value(int row)
     case 8: return g_rule_tobi_nashi;
     case 9: return g_rule_dora_growth;
     case 10: return g_rule_shugi;
+    case 11: return g_honors_mode ? g_copies_honors : g_copies_suit;
     default: return 0;   /* ローカル役は個別設定画面で変更する */
     }
 }
@@ -2660,6 +2675,16 @@ static void rule_set_value(int row, int val)
     int count = g_rule_defs[row].opt_count;
     /* 字牌選択時は赤ドラが無関係なので変更させない */
     if (g_honors_mode && row == 3) return;
+    /* 各種の最大枚数はステッパー (左右で1枚ずつ、範囲で止まる) */
+    if (row == 11) {
+        int lo = g_honors_mode ? 4 : 3;
+        if (val < lo) val = lo;
+        if (val > 16) val = 16;
+        if (g_honors_mode) g_copies_honors = val;
+        else g_copies_suit = val;
+        settings_save();
+        return;
+    }
     if (val < 0) val = 0;
     if (val >= count) val = count - 1;
     switch (row) {
@@ -2739,17 +2764,22 @@ static void draw_rules_top(void)
     draw_text_fit(24, 166, 352, 0.5f, COL_DIM_TEXT,
                   "適用中のルールは下画面で変更できます");
     {
-        char buf[160];
+        char buf[192];
         char local_buf[32];
+        char copies_buf[40];
+        snprintf(copies_buf, sizeof(copies_buf), "・各種%d枚",
+                 g_honors_mode ? g_copies_honors : g_copies_suit);
         if (local_inuse_count() > 0)
             snprintf(local_buf, sizeof(local_buf), " / ローカル%d/%d種",
                      local_inuse_count(), local_total_count());
         else
             local_buf[0] = '\0';
         snprintf(buf, sizeof(buf),
-                 "%s / %s / 飛び%s / 鳴き%s / ドラ%s%s / 赤%s / 縛り%s%s%s%s",
+                 "%s%s / %s / 飛び%s / 鳴き%s / ドラ%s%s / 赤%s / 縛り%s%s%s%s",
                  g_honors_mode ? "字牌だけ"
                                : suit_name_jp((MjSuit)g_suit_sel),
+                 (!g_honors_mode && g_copies_suit == 4) ? ""
+                                                        : copies_buf,
                  g_rule_defs[7].opts[g_rule_length],
                  g_rule_defs[8].opts[g_rule_tobi_nashi],
                  g_rule_defs[1].opts[g_rule_naki],
@@ -2802,11 +2832,12 @@ static void draw_rules_bottom(void)
         if (row >= RULE_COUNT) break;
         d = &g_rule_defs[row];
         val = rule_value(row);
+        {
+            int row_disabled = (g_honors_mode && row == 3);
         draw_plate(RULE_ROW_X, y, RULE_ROW_W, RULE_ROW_H,
                    g_rules_focus == i && g_rules_sel == row);
         draw_head(RULE_ROW_X + 14, y + 10, 0.6f,
-                  (g_honors_mode && row == 3)
-                      ? COL_DIM_TEXT : COL_WHITE,
+                  row_disabled ? COL_DIM_TEXT : COL_WHITE,
                   "%s", d->name);
         if (row == 6) {
             /* ローカル役は使用中の種類数と個別設定への入口を出す */
@@ -2821,11 +2852,33 @@ static void draw_rules_bottom(void)
                              local_inuse_count(), local_total_count());
             continue;
         }
+        if (row == 11) {
+            /* 各種の最大枚数: [-] [N枚] [+] ステッパー */
+            float bw = (float)RULE_SEG_W / 3.0f;
+            int k2;
+            for (k2 = 0; k2 < 3; k2++) {
+                float x = RULE_SEG_X + k2 * bw;
+                if (k2 == 1) {
+                    C2D_DrawRectSolid(x, y + 7, 0.5f, bw - 2, 24,
+                                      COL_PLATE_TEAL_DIM);
+                    C2D_DrawRectSolid(x, y + 7, 0.5f, bw - 2, 1,
+                                      COL_PLATE_TEAL);
+                    C2D_DrawRectSolid(x, y + 30, 0.5f, bw - 2, 1,
+                                      COL_PLATE_TEAL);
+                }
+            }
+            draw_text_center(RULE_SEG_X + bw / 2.0f, y + 11, 0.48f,
+                             COL_WHITE, "−");
+            draw_text_center(RULE_SEG_X + bw * 1.5f, y + 11, 0.48f,
+                             COL_ACCENT, "%d枚", val);
+            draw_text_center(RULE_SEG_X + bw * 2.5f, y + 11, 0.48f,
+                             COL_WHITE, "＋");
+            continue;
+        }
         seg_w = (float)RULE_SEG_W / d->opt_count;
         for (k = 0; k < d->opt_count; k++) {
             float x = RULE_SEG_X + k * seg_w;
-            int sel = (val == k) &&
-                      !(g_honors_mode && row == 3);
+            int sel = (val == k) && !row_disabled;
             if (sel) {
                 C2D_DrawRectSolid(x, y + 7, 0.5f, seg_w - 2, 24,
                                   COL_PLATE_TEAL_DIM);
@@ -2836,9 +2889,10 @@ static void draw_rules_bottom(void)
             }
             draw_text_center(x + (seg_w - 2) / 2.0f, y + 11, 0.48f,
                              sel ? COL_ACCENT
-                                 : (g_honors_mode && row == 3)
+                                 : row_disabled
                                        ? COL_DIM_TEXT : COL_WHITE,
                              "%s", d->opts[k]);
+        }
         }
     }
     /* フッタ: ◀ 対局開始 ▶ (カーソルはこの順にページ内をループ) */
@@ -4472,8 +4526,27 @@ static float seat_base_angle(int seat_from_self)
 static void draw_river(const MjGame *g, int player)
 {
     int i, discard_n;
+    /* 各種枚数が多い対局では捨て牌が増えるため、3行目が画面内に
+     * 収まるよう牌を縮める (両者で同じ大きさにする) */
+    float tile_w = RIVER_TILE_W;
+    float tile_h = RIVER_TILE_H;
     if (!g || (player != 0 && player != 1)) return;
     discard_n = clamp_count(g->discard_count[player], MJG_MAX_DISCARDS);
+    {
+        int max_n = discard_n;
+        int other = clamp_count(g->discard_count[1 - player],
+                                MJG_MAX_DISCARDS);
+        int row3;
+        if (other > max_n) max_n = other;
+        row3 = max_n - 12;
+        if (row3 > 16) {
+            float avail = 400.0f - RIVER_X - 2.0f;
+            tile_w = avail / row3 - 1.0f;
+            if (tile_w > RIVER_TILE_W) tile_w = RIVER_TILE_W;
+            if (tile_w < 4.0f) tile_w = 4.0f;
+            tile_h = tile_w * TILE_IMG_H / TILE_IMG_W;
+        }
+    }
     /* 行ごとの横カーソル。自分は左端から、相手は右端から進む */
     float cursor[3];
     float right_edge = RIVER_X + 5 * RIVER_PITCH + RIVER_TILE_W;
@@ -4484,7 +4557,7 @@ static void draw_river(const MjGame *g, int player)
         int last = (g->phase != MJG_PHASE_OVER && g->last_discarder == player &&
                     i == discard_n - 1);
         int sideways = (i == g->riichi_discard_index[player]);
-        float slot_w = sideways ? RIVER_TILE_H : RIVER_TILE_W;
+        float slot_w = sideways ? tile_h : tile_w;
         /* player=0 は自分、player=1 は対面 (席2)。4人化時は席番号を渡す */
         float base_angle = seat_base_angle(player == 0 ? 0 : 2);
         float x, y;
@@ -4498,25 +4571,25 @@ static void draw_river(const MjGame *g, int player)
             cursor[row] -= slot_w;
             x = cursor[row];
             cursor[row] -= 1;
-            y = CENTER_Y - RIVER_TILE_H - row * RIVER_ROW_PITCH;
+            y = CENTER_Y - tile_h - row * RIVER_ROW_PITCH;
         }
         g_next_tile_red = g->red_discard[player][i];
         if (sideways) {
             /* draw_tile_tex は矩形 (W x H) の中心で回転するので、
                横向きの占有矩形 (H x W) の中心に合わせる */
             /* 占有矩形 (H x W) が x..x+H、行の上下中央に来る原点 */
-            draw_tile_tex(x + (RIVER_TILE_H - RIVER_TILE_W) / 2.0f,
+            draw_tile_tex(x + (tile_h - tile_w) / 2.0f,
                           y,
-                          RIVER_TILE_W, g->discards[player][i], g->suit,
+                          tile_w, g->discards[player][i], g->suit,
                           1, angle, COL_ACCENT, last ? 0.45f : 0.0f);
         } else {
-            draw_tile_tex(x, y, RIVER_TILE_W, g->discards[player][i], g->suit,
+            draw_tile_tex(x, y, tile_w, g->discards[player][i], g->suit,
                           1, angle, COL_ACCENT, last ? 0.45f : 0.0f);
         }
         if (last)
             C2D_DrawCircleSolid(x + slot_w / 2.0f,
                                 (player == 0) ? y - 3
-                                              : y + RIVER_TILE_H + 3,
+                                              : y + tile_h + 3,
                                 0.6f, 2.5f, COL_ACCENT);
     }
 }
@@ -4786,22 +4859,24 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
         int ok[MJ_RANKS] = {0};
         if (g->drawn_tile >= 0 && g->drawn_tile < MJ_RANKS)
             ok[g->drawn_tile] = 1;
-        mj_assist_best_discard(g->hands[0], g->melds[0], meld_n,
-                               g->suit, dora_ranks, dora_n,
-                               g->red_in_hand[0],
-                               mjg_aka_meld_count(g, 0),
-                               g->forbidden_discard, ok,
-                               g_assist_mode, visible,
-                               &best_rank, &best_eval);
+        mj_assist_best_discard_ex(g->hands[0], g->melds[0], meld_n,
+                                  g->suit, dora_ranks, dora_n,
+                                  g->red_in_hand[0],
+                                  mjg_aka_meld_count(g, 0),
+                                  g->forbidden_discard, ok,
+                                  g_assist_mode, visible,
+                                  mjg_max_copies(g),
+                                  &best_rank, &best_eval);
     } else {
-        mj_assist_best_discard(g->hands[0], g->melds[0], meld_n,
-                               g->suit, dora_ranks, dora_n,
-                               g->red_in_hand[0],
-                               mjg_aka_meld_count(g, 0),
-                               g->forbidden_discard,
-                               g_riichi_select ? riichi_ok : NULL,
-                               g_assist_mode, visible,
-                               &best_rank, &best_eval);
+        mj_assist_best_discard_ex(g->hands[0], g->melds[0], meld_n,
+                                  g->suit, dora_ranks, dora_n,
+                                  g->red_in_hand[0],
+                                  mjg_aka_meld_count(g, 0),
+                                  g->forbidden_discard,
+                                  g_riichi_select ? riichi_ok : NULL,
+                                  g_assist_mode, visible,
+                                  mjg_max_copies(g),
+                                  &best_rank, &best_eval);
     }
 
     selected = (g_selected >= 0 && g_selected < n);
@@ -4811,15 +4886,15 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     memcpy(counts, g->hands[0], sizeof(counts));
     counts[rank]--;
     sh_after = mj_shanten(counts, meld_n);
-    mj_assist_evaluate(counts, g->melds[0], meld_n, g->suit,
-                       dora_ranks, dora_n,
-                       mjg_aka_meld_count(g, 0) + g->red_in_hand[0] -
-                       ((rank == 4 && g->red_in_hand[0] > 0) ? 1 : 0),
-                       visible, &sel_eval);
+    mj_assist_evaluate_ex(counts, g->melds[0], meld_n, g->suit,
+                          dora_ranks, dora_n,
+                          mjg_aka_meld_count(g, 0) + g->red_in_hand[0] -
+                          ((rank == 4 && g->red_in_hand[0] > 0) ? 1 : 0),
+                          visible, mjg_max_copies(g), &sel_eval);
 
     memset(tiles, 0, sizeof(tiles));
     if (sh_after == 0) {
-        mj_waits(counts, meld_n, tiles);
+        mj_waits_ex(counts, meld_n, mjg_max_copies(g), tiles);
         furiten = g->furiten_riichi[0] || g->furiten_same_turn[0];
         for (r = 0; r < MJ_RANKS; r++) {
             if (!tiles[r]) continue;
@@ -4830,7 +4905,7 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
         }
     } else {
         for (r = 0; r < MJ_RANKS; r++) {
-            if (counts[r] >= 4) continue;
+            if (counts[r] >= mjg_max_copies(g)) continue;
             counts[r]++;
             if (mj_shanten(counts, meld_n) < sh_after)
                 tiles[r] = 1;
@@ -4840,7 +4915,8 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     for (r = 0; r < MJ_RANKS; r++) {
         if (!tiles[r]) continue;
         tile_kinds++;
-        tile_total += mj_remaining_count(visible, r);
+        tile_total += mj_remaining_count_ex(visible, r,
+                                            mjg_max_copies(g));
     }
 
     /* 漆黒プレート x92..312, y54..166 */
@@ -4889,7 +4965,8 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
         draw_tile_tex(fx, 80, tw, r, g->suit, 1, 0.0f,
                       C2D_Color32(0xFF, 0xF0, 0x90, 0xFF), 0.0f);
         draw_text(fx, 108, tile_kinds > 9 ? 0.34f : 0.42f, COL_WHITE,
-                  "残%d", mj_remaining_count(visible, r));
+                  "残%d", mj_remaining_count_ex(visible, r,
+                                                mjg_max_copies(g)));
         if (sh_after == 0) {
             MjHand hand;
             MjEvalContext ctx;
@@ -4906,6 +4983,7 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
             ctx.local_yaku_mask = g->local_yaku_mask;
             ctx.custom = g_custom_yaku;
             ctx.custom_count = g_custom_count;
+            ctx.max_copies = mjg_max_copies(g);
             ctx.round_wind = (g->round_index / 4) % 4;
             ctx.seat_wind = g->dealer == 0 ? 0 : 1;
             if (mj_evaluate(&hand, &ctx, &res) && res.yaku_mask == 0 &&
@@ -5953,17 +6031,18 @@ static void draw_result_top(void)
                 }
                 for (r2 = 0; r2 < MJ_RANKS; r2++)
                     visible[r2] += clamp_count(g->hands[player][r2],
-                                               MJ_MAX_COPIES);
+                                               MJ_COPIES_MAX);
                 /* ドラ表示牌は山の牌を消費しない別デッキ抽選 (SPEC)
                  * なので、待ち牌の残り枚数からは引かない */
-                mj_waits(g->hands[player],
-                         clamp_count(g->meld_count[player], 4), waits);
+                mj_waits_ex(g->hands[player],
+                            clamp_count(g->meld_count[player], 4),
+                            mjg_max_copies(g), waits);
                 draw_text(18, block_y + 34, 0.48f, COL_DIM_TEXT, "待ち");
                 wx = 76;  /* 手牌エリアの左端に揃える */
                 for (r2 = 0; r2 < MJ_RANKS; r2++) {
                     int remain;
                     if (!waits[r2]) continue;
-                    remain = 4 - visible[r2];
+                    remain = mjg_max_copies(g) - visible[r2];
                     draw_tile_tex(wx, block_y + 32, 14, r2, g->suit, 1,
                                   0.0f, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
                                   remain <= 0 ? 0.65f : 0.0f);
@@ -11065,6 +11144,11 @@ int main(int argc, char *argv[])
                         start_game();
                     } else if (g_rules_sel == 6) {
                         enter_local_rules();
+                    } else if (g_rules_sel == 11) {
+                        /* ステッパー: Aで+1、上限で下限へ戻る */
+                        int lo = g_honors_mode ? 4 : 3;
+                        int v = rule_value(11) + 1;
+                        rule_set_value(11, v > 16 ? lo : v);
                     } else {
                         rule_set_value(g_rules_sel,
                                        (rule_value(g_rules_sel) + 1) %
@@ -11129,6 +11213,19 @@ int main(int argc, char *argv[])
                             g_rules_focus = i;
                             if (row == 6) {
                                 enter_local_rules();
+                                break;
+                            }
+                            if (row == 11) {
+                                /* [-] [N枚] [+] のタップ */
+                                float bw = (float)RULE_SEG_W / 3.0f;
+                                if (tx >= RULE_SEG_X &&
+                                    tx < RULE_SEG_X + bw)
+                                    rule_set_value(11,
+                                                   rule_value(11) - 1);
+                                else if (tx >= RULE_SEG_X + bw * 2 &&
+                                         tx < RULE_SEG_X + RULE_SEG_W)
+                                    rule_set_value(11,
+                                                   rule_value(11) + 1);
                                 break;
                             }
                             for (k = 0; k < g_rule_defs[row].opt_count; k++)

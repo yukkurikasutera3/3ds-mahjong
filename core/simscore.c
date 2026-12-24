@@ -1460,6 +1460,7 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
 {
     int i, concealed_n = 0, shape_n;
     int counts[SIM_TILE_TYPES];
+    int max_copies;
 
     if (!out) return SIM_INVALID;
     memset(out, 0, sizeof(*out));
@@ -1495,11 +1496,14 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
         return out->status;
     }
 
+    /* 同種の最大枚数。通常4枚、各種枚数指定の対局では3..16枚 */
+    max_copies = in->max_copies;
+    if (max_copies <= 0) max_copies = 4;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
     memset(g_all, 0, sizeof(g_all));
     for (i = 0; i < SIM_TILE_TYPES; i++) {
-        /* 加算前に上限を確認する (巨大値での concealed_n 溢れ防止)。
-         * 同種は物理的に4枚までなので、それ以上は入力不正。 */
-        if (in->concealed[i] < 0 || in->concealed[i] > 4) {
+        /* 加算前に上限を確認する (巨大値での concealed_n 溢れ防止) */
+        if (in->concealed[i] < 0 || in->concealed[i] > max_copies) {
             out->status = SIM_INVALID; return out->status;
         }
         concealed_n += in->concealed[i];
@@ -1547,9 +1551,9 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
     if (in->win_tile >= 0) g_all[in->win_tile]++;
 
     for (i = 0; i < SIM_TILE_TYPES; i++)
-        if (g_all[i] > 4) { out->status = SIM_INVALID; return out->status; }
+        if (g_all[i] > max_copies) { out->status = SIM_INVALID; return out->status; }
 
-    /* ドラ表示・裏ドラ表示も物理牌: 手牌等と通算して同種4枚まで */
+    /* ドラ表示・裏ドラ表示も物理牌: 手牌等と通算して同種 max_copies まで */
     {
         int ind_count[SIM_TILE_TYPES];
         memset(ind_count, 0, sizeof(ind_count));
@@ -1566,7 +1570,7 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
             ind_count[in->ura_ind[i]]++;
         }
         for (i = 0; i < SIM_TILE_TYPES; i++)
-            if (g_all[i] + ind_count[i] > 4) {
+            if (g_all[i] + ind_count[i] > max_copies) {
                 out->status = SIM_INVALID; return out->status;
             }
     }

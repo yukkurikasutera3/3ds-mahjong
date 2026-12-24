@@ -25,7 +25,8 @@ static int tile_conservation(const MjGame *g)
 {
     /* 生牌 + 王牌 (数牌4枚 / 字牌0枚) + 手牌 + 副露 + 河
        = 山の総枚数 (嶺上は生牌末尾から取る) */
-    int total = mjg_wall_remaining(g) + (g->honors ? 0 : MJG_DEAD_WALL);
+    int total = mjg_wall_remaining(g) +
+                ((g->honors || g->wall_total < 36) ? 0 : MJG_DEAD_WALL);
     int p, r, m;
     for (p = 0; p < MJG_PLAYERS; p++) {
         for (r = 0; r < MJ_RANKS; r++) total += g->hands[p][r];
@@ -98,15 +99,16 @@ static int autoplay(MjGame *g, int *riichi_seen)
                 int d, sh, uk;
                 if (kan_rank >= 0) {
                     kan_seen++;
-                    if (g->hands[me][kan_rank] == 4) {
+                    if (g->hands[me][kan_rank] >= 4) {
                         if (!mjg_do_kan_closed(g, kan_rank)) return 0;
                     } else {
                         if (!mjg_do_kan_added(g, kan_rank)) return 0;
                     }
                     continue;
                 }
-                if (!mj_best_discard(g->hands[me], g->meld_count[me],
-                                     &d, &sh, &uk)) return 0;
+                if (!mj_best_discard_ex(g->hands[me], g->meld_count[me],
+                                        mjg_max_copies(g),
+                                        &d, &sh, &uk)) return 0;
                 if (d == g->forbidden_discard) {
                     int r;
                     for (r = 0; r < MJ_RANKS; r++)
@@ -250,6 +252,7 @@ int main(void)
         rules.shibari = MJG_SHIBARI_1HAN;
         rules.match_length = MJG_LENGTH_TONPU;
         rules.honors = 1;
+        rules.copies = 4;
         for (seed = 0; seed < 100; seed++) {
             int p, r;
             mjg_setup_rules(&g, MJ_SUIT_SOU, seed % 2,
@@ -279,6 +282,95 @@ int main(void)
         /* 次局でも字牌選択を保持する */
         mjg_next_round(&g, 1, 12799u);
         CHECK(g.honors && g.wall_total == 28);
+
+        /* 各種8枚: 全56枚で長く打てる (すぐ流局しない) */
+        rules.copies = 8;
+        wins = 0;
+        for (seed = 0; seed < 100; seed++) {
+            int p, r, cnt[MJ_RANKS];
+            mjg_setup_rules(&g, MJ_SUIT_SOU, seed % 2,
+                            12690u + (unsigned)seed, &rules);
+            CHECK(g.honors && g.copies == 8 && g.wall_total == 56);
+            CHECK(mjg_max_copies(&g) == 8);
+            CHECK(mjg_wall_remaining(&g) == 29);
+            memset(cnt, 0, sizeof(cnt));
+            for (r = 0; r < g.wall_total; r++) {
+                CHECK(g.wall[r] >= MJ_SUIT_RANKS && g.wall[r] < MJ_RANKS);
+                cnt[g.wall[r]]++;
+            }
+            for (r = MJ_SUIT_RANKS; r < MJ_RANKS; r++)
+                CHECK(cnt[r] == 8);
+            for (p = 0; p < 2; p++)
+                for (r = 0; r < MJ_SUIT_RANKS; r++)
+                    CHECK(g.hands[p][r] == 0);
+            CHECK(autoplay(&g, &riichi_seen));
+            if (g.winner >= 0) wins++;
+            if (failures > 20) break;
+        }
+        printf("honors-only x8 wins=%d/100\n", wins);
+        CHECK(wins > 0);
+        mjg_next_round(&g, 1, 12798u);
+        CHECK(g.honors && g.wall_total == 56);
+        /* core の既定 (copies 未指定) は4枚。字牌の既定8枚は
+           UI 側が copies=8 を渡す */
+        rules.copies = 0;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12797u, &rules);
+        CHECK(g.copies == 4 && g.wall_total == 28);
+        /* 字牌12枚も指定できる */
+        rules.copies = 12;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12796u, &rules);
+        CHECK(g.copies == 12 && g.wall_total == 84);
+        CHECK(autoplay(&g, &riichi_seen));
+    }
+
+    /* 各種の最大枚数は数牌でも指定できる (3..16枚) */
+    {
+        MjgRules rules;
+        MjGame g;
+        int riichi_seen = 0, seed, wins;
+        static const struct { int copies; int wall; int games; } cases[] = {
+            { 3, 27, 20 }, { 6, 54, 50 }, { 8, 72, 50 }, { 16, 144, 10 }
+        };
+        int ci;
+        memset(&rules, 0, sizeof(rules));
+        rules.naki = MJG_NAKI_ARI;
+        rules.dora_display = 1;
+        rules.aka_total = 1;
+        rules.shibari = MJG_SHIBARI_1HAN;
+        rules.match_length = MJG_LENGTH_TONPU;
+        rules.honors = 0;
+        for (ci = 0; ci < 4; ci++) {
+            wins = 0;
+            rules.copies = cases[ci].copies;
+            for (seed = 0; seed < cases[ci].games; seed++) {
+                int r, cnt[MJ_RANKS];
+                mjg_setup_rules(&g, MJ_SUIT_PIN, seed % 2,
+                                12800u + (unsigned)(ci * 100 + seed),
+                                &rules);
+                CHECK(!g.honors && g.copies == cases[ci].copies &&
+                      g.wall_total == cases[ci].wall);
+                CHECK(mjg_max_copies(&g) == cases[ci].copies);
+                memset(cnt, 0, sizeof(cnt));
+                for (r = 0; r < g.wall_total; r++) {
+                    CHECK(g.wall[r] >= 0 && g.wall[r] < MJ_SUIT_RANKS);
+                    cnt[g.wall[r]]++;
+                }
+                for (r = 0; r < MJ_SUIT_RANKS; r++)
+                    CHECK(cnt[r] == cases[ci].copies);
+                CHECK(autoplay(&g, &riichi_seen));
+                if (g.winner >= 0) wins++;
+                if (failures > 20) break;
+            }
+            printf("suit copies=%d wins=%d/%d\n", cases[ci].copies,
+                   wins, cases[ci].games);
+        }
+        /* 範囲外は丸める */
+        rules.copies = 99;
+        mjg_setup_rules(&g, MJ_SUIT_PIN, 0, 12999u, &rules);
+        CHECK(g.copies == 16 && g.wall_total == 144);
+        rules.copies = 1;
+        mjg_setup_rules(&g, MJ_SUIT_PIN, 0, 12998u, &rules);
+        CHECK(g.copies == 3 && g.wall_total == 27);
     }
 
     printf("games=%d wins=%d (tsumo=%d ron=%d) ryuukyoku=%d riichi_games=%d\n",

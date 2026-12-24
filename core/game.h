@@ -76,7 +76,8 @@ typedef struct {
     int tobi_nashi;     /* 1なら持ち点がマイナスでも終局しない */
     int dora_growth;    /* 1なら局が進むごとに開始時ドラ表示+1 (最大4枚) */
     int shugi;          /* 1なら祝儀 (1枚2000点) を精算に合算 */
-    int honors;         /* 1なら使用色=字牌 (字牌7種28枚だけ) */
+    int honors;         /* 1なら使用色=字牌 (字牌7種だけ) */
+    int copies;  /* 各種の最大枚数 3..16 (0=4枚。字牌は4..16) */
     MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は UI 側が
                                  対局中保持する) */
@@ -111,7 +112,8 @@ typedef struct {
     int dealer;
     int turn;
     int honors;                 /* 使用色=字牌なら 1 */
-    int wall_total;             /* 山の総枚数 (36 or 28) */
+    int copies;          /* 各種の最大枚数 3..16 (字牌は4..16) */
+    int wall_total;             /* 山の総枚数 (種類数 x copies) */
     int wall[MJ_WALL_TILES];
     int wall_pos;               /* 次にツモる位置 (生牌) */
     int live_end;               /* 生牌の終端 (王牌の先頭)。通常 32 */
@@ -203,6 +205,8 @@ typedef struct {
 
 /* 生牌の残り枚数 (王牌は含まない) */
 int mjg_wall_remaining(const MjGame *g);
+/* 同種の最大枚数 (通常4、各種枚数指定の対局ではその値) */
+int mjg_max_copies(const MjGame *g);
 
 /* ドラ表示牌 rank からドラ rank */
 int mjg_dora_rank(int indicator_rank);

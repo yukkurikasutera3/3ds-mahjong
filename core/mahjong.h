@@ -34,8 +34,9 @@ extern "C" {
 #define MJ_RANKS 16         /* 数牌9種 + 字牌7種 (rank 9=東 10=南 11=西
                                12=北 13=白 14=發 15=中)。
                                数牌選択時は字牌を使わない */
-#define MJ_MAX_COPIES 4     /* 各種 4枚 */
-#define MJ_WALL_TILES 64    /* 山配列の容量。数牌36枚 / 字牌28枚 */
+#define MJ_MAX_COPIES 4     /* 各種 4枚 (通常) */
+#define MJ_COPIES_MAX 16 /* 各種の最大枚数の上限 (指定は3..16枚) */
+#define MJ_WALL_TILES 144   /* 山配列の容量。1色9種x16枚が最大 */
 
 /* 点数用の符号付き128bit整数 (hi:lo の2の補数)。
  * 青天井の理論値 (本作71翻90符で約5.1x10^24、一般ルール102翻で
@@ -233,6 +234,7 @@ typedef struct {
     int dora_ind_count;
     int ura_ind[5];     /* 裏ドラ表示牌 rank (リーチ和了時のみ有効) */
     int ura_ind_count;
+    int max_copies;     /* 同種の最大枚数 (0=4枚、指定時は3..16) */
 } MjEvalContext;
 
 /* 和了評価の結果 */
@@ -305,6 +307,10 @@ int mj_is_win(const int counts[MJ_RANKS], int meld_count);
  */
 int mj_waits(const int counts[MJ_RANKS], int meld_count,
              int out_waits[MJ_RANKS]);
+/* max_copies は同種の最大枚数 (3..16)。既に max_copies 枚ある牌は
+ * 待ちにしない。字牌各種8枚の対局用。 */
+int mj_waits_ex(const int counts[MJ_RANKS], int meld_count, int max_copies,
+                int out_waits[MJ_RANKS]);
 
 /*
  * 待ち牌の残り枚数。visible は見えている枚数
@@ -312,6 +318,8 @@ int mj_waits(const int counts[MJ_RANKS], int meld_count,
  * 含めない。戻り値は 4 - visible[rank] (0未満にはしない)。
  */
 int mj_remaining_count(const int visible[MJ_RANKS], int rank);
+int mj_remaining_count_ex(const int visible[MJ_RANKS], int rank,
+                          int max_copies);
 
 /* 九蓮宝燈形かどうか (門前部分14枚、meld_count==0 前提) */
 int mj_is_chuuren_form(const int counts[MJ_RANKS]);
@@ -363,6 +371,9 @@ MjPoints mj_total_points_ex(int han, int fu, int yakuman_count,
  */
 int mj_best_discard(const int counts[MJ_RANKS], int meld_count,
                     int *out_rank, int *out_shanten, int *out_ukeire);
+int mj_best_discard_ex(const int counts[MJ_RANKS], int meld_count,
+                       int max_copies,
+                       int *out_rank, int *out_shanten, int *out_ukeire);
 
 /*
  * 点数の表示整形。絶対値 100万未満は3桁区切り (例: 25,000)。

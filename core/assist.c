@@ -86,13 +86,14 @@ static int clamp_meld_count(const MjMeld melds[4], int meld_count)
     return meld_count > 4 ? 4 : meld_count;
 }
 
-void mj_assist_evaluate(const int counts13[MJ_RANKS],
-                        const MjMeld melds[4], int meld_count,
-                        MjSuit suit,
-                        const int *dora_ranks, int dora_rank_count,
-                        int aka_held,
-                        const int visible[MJ_RANKS],
-                        MjAssistEval *out)
+void mj_assist_evaluate_ex(const int counts13[MJ_RANKS],
+                           const MjMeld melds[4], int meld_count,
+                           MjSuit suit,
+                           const int *dora_ranks, int dora_rank_count,
+                           int aka_held,
+                           const int visible[MJ_RANKS],
+                           int max_copies,
+                           MjAssistEval *out)
 {
     int all[MJ_RANKS];
     int counts[MJ_RANKS];
@@ -106,10 +107,12 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     if (!out) return;
     memset(out, 0, sizeof(*out));
     if (!counts13) { out->shanten = 8; return; }
-    /* 枚数は0..4へ丸めてから使う (巨大値の演算増幅防止) */
+    if (max_copies <= 0) max_copies = MJ_MAX_COPIES;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
+    /* 枚数は0..max_copiesへ丸めてから使う (巨大値の演算増幅防止) */
     for (r = 0; r < MJ_RANKS; r++) {
         int v = counts13[r];
-        counts[r] = v < 0 ? 0 : (v > MJ_MAX_COPIES ? MJ_MAX_COPIES : v);
+        counts[r] = v < 0 ? 0 : (v > max_copies ? max_copies : v);
     }
     counts13 = counts;
     meld_count = clamp_meld_count(melds, meld_count);
@@ -133,13 +136,13 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
         int c[MJ_RANKS];
         memcpy(c, counts13, sizeof(c));
         for (r = 0; r < MJ_RANKS; r++) {
-            if (c[r] >= MJ_MAX_COPIES) continue;
+            if (c[r] >= max_copies) continue;
             c[r]++;
             if (mj_shanten(c, meld_count) < out->shanten) {
                 out->ukeire_kinds++;
                 out->ukeire_tiles += visible
-                    ? mj_remaining_count(visible, r)
-                    : MJ_MAX_COPIES - counts13[r];
+                    ? mj_remaining_count_ex(visible, r, max_copies)
+                    : max_copies - counts13[r];
             }
             c[r]--;
         }
@@ -321,24 +324,40 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     out->score = score;
 }
 
-int mj_assist_best_discard(const int counts14[MJ_RANKS],
-                           const MjMeld melds[4], int meld_count,
-                           MjSuit suit,
-                           const int *dora_ranks, int dora_rank_count,
-                           int aka_in_hand, int aka_in_meld,
-                           int forbidden_rank,
-                           const int riichi_ok[MJ_RANKS],
-                           MjAssistMode mode,
-                           const int visible[MJ_RANKS],
-                           int *out_rank, MjAssistEval *out_eval)
+void mj_assist_evaluate(const int counts13[MJ_RANKS],
+                        const MjMeld melds[4], int meld_count,
+                        MjSuit suit,
+                        const int *dora_ranks, int dora_rank_count,
+                        int aka_held,
+                        const int visible[MJ_RANKS],
+                        MjAssistEval *out)
+{
+    mj_assist_evaluate_ex(counts13, melds, meld_count, suit,
+                          dora_ranks, dora_rank_count, aka_held,
+                          visible, MJ_MAX_COPIES, out);
+}
+
+int mj_assist_best_discard_ex(const int counts14[MJ_RANKS],
+                              const MjMeld melds[4], int meld_count,
+                              MjSuit suit,
+                              const int *dora_ranks, int dora_rank_count,
+                              int aka_in_hand, int aka_in_meld,
+                              int forbidden_rank,
+                              const int riichi_ok[MJ_RANKS],
+                              MjAssistMode mode,
+                              const int visible[MJ_RANKS],
+                              int max_copies,
+                              int *out_rank, MjAssistEval *out_eval)
 {
     int r, best_rank = -1, best_sh = 99;
     MjAssistEval evals[MJ_RANKS];
     int valid[MJ_RANKS];
 
     if (!counts14) return 0;
+    if (max_copies <= 0) max_copies = MJ_MAX_COPIES;
+    if (max_copies > MJ_COPIES_MAX) max_copies = MJ_COPIES_MAX;
     for (r = 0; r < MJ_RANKS; r++)
-        if (counts14[r] < 0 || counts14[r] > MJ_MAX_COPIES) return 0;
+        if (counts14[r] < 0 || counts14[r] > max_copies) return 0;
     meld_count = clamp_meld_count(melds, meld_count);
     if (!dora_ranks || dora_rank_count < 0) dora_rank_count = 0;
     if (dora_rank_count > 5) dora_rank_count = 5;
@@ -360,9 +379,9 @@ int mj_assist_best_discard(const int counts14[MJ_RANKS],
         /* 赤5は5を切ると先に切れる扱い (既存仕様)。複数枚でも1枚だけ失う */
         aka = aka_in_meld + aka_in_hand;
         if (r == 4 && aka_in_hand > 0) aka--;
-        mj_assist_evaluate(c, melds, meld_count, suit,
-                           dora_ranks, dora_rank_count, aka,
-                           visible, &evals[r]);
+        mj_assist_evaluate_ex(c, melds, meld_count, suit,
+                              dora_ranks, dora_rank_count, aka,
+                              visible, max_copies, &evals[r]);
         valid[r] = 1;
         if (evals[r].shanten < best_sh) best_sh = evals[r].shanten;
     }
@@ -406,4 +425,23 @@ int mj_assist_best_discard(const int counts14[MJ_RANKS],
     if (out_rank) *out_rank = best_rank;
     if (out_eval) *out_eval = evals[best_rank];
     return 1;
+}
+
+int mj_assist_best_discard(const int counts14[MJ_RANKS],
+                           const MjMeld melds[4], int meld_count,
+                           MjSuit suit,
+                           const int *dora_ranks, int dora_rank_count,
+                           int aka_in_hand, int aka_in_meld,
+                           int forbidden_rank,
+                           const int riichi_ok[MJ_RANKS],
+                           MjAssistMode mode,
+                           const int visible[MJ_RANKS],
+                           int *out_rank, MjAssistEval *out_eval)
+{
+    return mj_assist_best_discard_ex(counts14, melds, meld_count, suit,
+                                     dora_ranks, dora_rank_count,
+                                     aka_in_hand, aka_in_meld,
+                                     forbidden_rank, riichi_ok, mode,
+                                     visible, MJ_MAX_COPIES,
+                                     out_rank, out_eval);
 }

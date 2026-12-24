@@ -749,8 +749,8 @@ int main(void)
         parse("1234567891233", c);
         check("shanten meld_count 99 -> 8", mj_shanten(c, 99) == 8);
         check("shanten meld_count -1 -> 8", mj_shanten(c, -1) == 8);
-        c[0] = 5;
-        check("shanten count 5 -> 8", mj_shanten(c, 0) == 8);
+        c[0] = 17;
+        check("shanten count 17 -> 8", mj_shanten(c, 0) == 8);
         c[0] = -1;
         check("shanten count -1 -> 8", mj_shanten(c, 0) == 8);
         check("shanten NULL -> 8", mj_shanten(NULL, 0) == 8);
@@ -1287,6 +1287,27 @@ int main(void)
         check("honors shanten tenpai", mj_shanten(c, 0) == 0);
         check("honors waits haku",
               mj_waits(c, 0, waits) >= 1 && waits[13] == 1);
+        /* 各種8枚: 同種6枚を含む字一色も和了判定できる
+           (東x6 南x3 西x3 北x2、ロン北) */
+        memset(&hand, 0, sizeof(hand)); memset(&ctx, 0, sizeof(ctx));
+        hand.counts[9] = 6; hand.counts[10] = 3;
+        hand.counts[11] = 3; hand.counts[12] = 2;
+        ctx.suit = MJ_SUIT_SOU; ctx.win_tile = 12;
+        ctx.max_copies = 8;
+        check("honors x8 tsuuiisou with 6 same",
+              mj_evaluate(&hand, &ctx, &r) && r.is_yakuman);
+        /* 4枚上限では同種6枚は入力不正で和了にならない */
+        ctx.max_copies = 4;
+        check("honors x4 rejects 6 same",
+              !mj_evaluate(&hand, &ctx, &r));
+        /* 待ち: 東を4枚持つ単騎は4枚上限では待ちなし、8枚では待ち */
+        memset(c, 0, sizeof(c));
+        c[9] = 4; c[10] = 3; c[11] = 3; c[13] = 3;
+        check("waits x4 excludes 4-held tanki",
+              mj_waits(c, 0, waits) == 0);
+        check("waits x8 includes 4-held tanki",
+              mj_waits_ex(c, 0, 8, waits) == 1 && waits[9] == 1);
+        check("remaining x8", mj_remaining_count_ex(c, 9, 8) == 4);
         /* 字牌は順子にならない: 東南西 + ... は面子にならない */
         memset(c, 0, sizeof(c));
         parse("234234567", c);

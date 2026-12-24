@@ -60,6 +60,15 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
                         int aka_held,
                         const int visible[MJ_RANKS],
                         MjAssistEval *out);
+/* max_copies は同種の最大枚数 (4 or 8、字牌各種8枚の対局用) */
+void mj_assist_evaluate_ex(const int counts13[MJ_RANKS],
+                           const MjMeld melds[4], int meld_count,
+                           MjSuit suit,
+                           const int *dora_ranks, int dora_rank_count,
+                           int aka_held,
+                           const int visible[MJ_RANKS],
+                           int max_copies,
+                           MjAssistEval *out);
 
 /*
  * おすすめ切りを選ぶ。counts14 は門前部分 (14-3*meld_count 枚)。
@@ -79,6 +88,17 @@ int mj_assist_best_discard(const int counts14[MJ_RANKS],
                            MjAssistMode mode,
                            const int visible[MJ_RANKS],
                            int *out_rank, MjAssistEval *out_eval);
+int mj_assist_best_discard_ex(const int counts14[MJ_RANKS],
+                              const MjMeld melds[4], int meld_count,
+                              MjSuit suit,
+                              const int *dora_ranks, int dora_rank_count,
+                              int aka_in_hand, int aka_in_meld,
+                              int forbidden_rank,
+                              const int riichi_ok[MJ_RANKS],
+                              MjAssistMode mode,
+                              const int visible[MJ_RANKS],
+                              int max_copies,
+                              int *out_rank, MjAssistEval *out_eval);
 
 #ifdef __cplusplus
 }

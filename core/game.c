@@ -151,6 +151,24 @@ static void reveal_pending_kan_dora(MjGame *g)
         g->pending_kan_dora = 0;
 }
 
+/* 各種の最大枚数を成立範囲へ丸める。配牌26枚+ツモが要るため
+ * 数牌 (9種) は3枚 (27枚)、字牌 (7種) は4枚 (28枚) が下限。
+ * 0以下は既定の4枚。 */
+static int clamp_copies(int honors, int copies)
+{
+    int lo = honors ? 4 : 3;
+    if (copies <= 0) copies = MJ_MAX_COPIES;
+    if (copies < lo) copies = lo;
+    if (copies > MJ_COPIES_MAX) copies = MJ_COPIES_MAX;
+    return copies;
+}
+
+int mjg_max_copies(const MjGame *g)
+{
+    if (!g) return MJ_MAX_COPIES;
+    return clamp_copies(g->honors, g->copies);
+}
+
 static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
                      int win_tile, int is_tsumo, MjEvalResult *out)
 {
@@ -236,6 +254,7 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     ctx.local_yaku_mask = g->local_yaku_mask;
     ctx.custom = g->custom;
     ctx.custom_count = g->custom_count;
+    ctx.max_copies = mjg_max_copies(g);
     /* ローカル状況役はロン牌 (直近の捨て牌) に対してだけ立つ */
     ctx.tsubame_gaeshi = (!is_tsumo && !g->pending_chankan &&
                           g->last_discard_riichi_declaration &&
@@ -270,7 +289,8 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
         }
         for (ii = 0; ii < dn; ii++)
             if (g->dora_indicators[ii] == win_tile) visible++;
-        visible += clamp_count(g->hands[player][win_tile], MJ_MAX_COPIES);
+        visible += clamp_count(g->hands[player][win_tile],
+                               MJ_COPIES_MAX);
         if (is_tsumo || !g->pending_chankan) visible--;
         ctx.keppai_visible = visible < 0 ? 0 : visible;
     }
@@ -340,7 +360,8 @@ static int discard_furiten(const MjGame *g, int player)
     if (g->meld_count[player] < 0 || g->meld_count[player] > 4) return 0;
     if (mj_tile_total(g->hands[player]) != 13 - 3 * g->meld_count[player])
         return 0;
-    if (mj_waits(g->hands[player], g->meld_count[player], waits) == 0)
+    if (mj_waits_ex(g->hands[player], g->meld_count[player],
+                    mjg_max_copies(g), waits) == 0)
         return 0;
     memset(seen, 0, sizeof(seen));
     n = clamp_count(g->discard_count[player], MJG_MAX_DISCARDS);
@@ -582,14 +603,19 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->dealer = dealer;
     g->turn = dealer;
     rng_state = seed ? seed : 1;
-    /* 使用色=字牌は字牌7種x4枚=28枚だけ (数牌なし)。
-       それ以外は従来どおり1色36枚だけ */
+    /* 1色の試練: 萬・筒・索は9種、字は字牌7種だけ。
+       各種の最大枚数はルールで指定できる (2026-12-25 本人指示
+       「すぐ流局するので最大4枚と8枚切替」「字牌以外も対象」
+       「最大枚数は自分で好きな数を指定可能に」)。
+       既定は数牌4枚 (36枚)・字牌8枚 (56枚) で、指定は3..16枚
+       (字牌は配牌の都合で4..16枚)。 */
+    g->copies = clamp_copies(g->honors, g->copies);
     g->wall_total = (g->honors ? (MJ_RANKS - MJ_SUIT_RANKS)
-                               : MJ_SUIT_RANKS) * MJ_MAX_COPIES;
+                               : MJ_SUIT_RANKS) * g->copies;
     for (i = g->honors ? MJ_SUIT_RANKS : 0;
          i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++) {
         int k;
-        for (k = 0; k < MJ_MAX_COPIES; k++) wall[n++] = i;
+        for (k = 0; k < g->copies; k++) wall[n++] = i;
     }
     for (i = n - 1; i > 0; i--) {
         int j = (int)(rng_next() % (unsigned)(i + 1));
@@ -660,10 +686,13 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
-    /* 字牌28枚では配牌26枚の残り2枚がそのまま生牌。王牌は置かない
-       (嶺上は生牌末尾から取る既存処理で足りる) */
-    g->live_end = g->honors ? g->wall_total
-                            : g->wall_total - MJG_DEAD_WALL;
+    /* 字牌では配牌26枚の残りがそのまま生牌。王牌は置かない
+       (嶺上は生牌末尾から取る既存処理で足りる)。
+       数牌は王牌4枚を残すが、各種3枚 (27枚) では配牌+ツモで
+       使い切るため王牌なしにする。 */
+    g->live_end = (g->honors || g->wall_total < 36)
+                ? g->wall_total
+                : g->wall_total - MJG_DEAD_WALL;
     g->dead_pos = g->wall_total - 1;
     /* ドラ表示5組 (初回1組+カン4回分) は山を消費せず別デッキ
        (9種x4枚) から表裏合わせて10枚を抽選する。デッキ自体が
@@ -675,7 +704,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
         int deck[MJ_WALL_TILES], dn = 0, k;
         for (i = g->honors ? MJ_SUIT_RANKS : 0;
              i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++)
-            for (k = 0; k < MJ_MAX_COPIES; k++) deck[dn++] = i;
+            for (k = 0; k < g->copies; k++) deck[dn++] = i;
         for (i = dn - 1; i > 0; i--) {
             int j = (int)(rng_next() % (unsigned)(i + 1));
             int tmp = deck[i]; deck[i] = deck[j]; deck[j] = tmp;
@@ -699,7 +728,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     /* 赤5は山の中の5 (4枚) のうち aka_total 枚 (位置で同定する)。
        候補位置をシャッフルして先頭から設定枚数ぶんを赤にする。 */
     {
-        int red_candidates[MJ_MAX_COPIES], nc = 0, k;
+        int red_candidates[MJ_COPIES_MAX], nc = 0, k;
         for (i = 0; i < g->wall_total; i++)
             if (g->wall[i] == 4) red_candidates[nc++] = i;
         for (i = nc - 1; i > 0; i--) {
@@ -736,6 +765,7 @@ static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
     g->tobi_nashi = 0;
     g->dora_growth = 0;
     g->shugi = 0;
+    g->copies = MJ_MAX_COPIES;
     g->round_index = 0;
     g->shugi_chips[0] = g->shugi_chips[1] = 0;
     g->local_yaku_mask = 0;
@@ -760,7 +790,8 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
 {
     static const MjgRules defaults = {
         MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE,
-        MJG_LENGTH_TONPU, 0, 0, 0, 0, 0, NULL, 0
+        MJG_LENGTH_TONPU, 0, 0, 0, 0, MJ_MAX_COPIES,
+        0, NULL, 0
     };
     if (!g) return;
     if (!rules) rules = &defaults;
@@ -780,6 +811,7 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->dora_growth = !!rules->dora_growth;
     g->shugi = !!rules->shugi;
     g->honors = !!rules->honors;
+    g->copies = clamp_copies(g->honors, rules->copies);
     g->round_index = 0;
     g->shugi_chips[0] = g->shugi_chips[1] = 0;
     g->local_yaku_mask = rules->local_yaku_mask & MJ_LOCAL_ALL;
@@ -1015,7 +1047,8 @@ int mjg_declare_riichi(MjGame *g, int *out_rank)
     if (!g || !valid_player(g->turn)) return 0;
     me = g->turn;
     if (!mjg_can_riichi(g)) return 0;
-    if (!mj_best_discard(g->hands[me], g->meld_count[me], &discard, &sh, &uk))
+    if (!mj_best_discard_ex(g->hands[me], g->meld_count[me],
+                            mjg_max_copies(g), &discard, &sh, &uk))
         return 0;
     if (sh != 0) return 0;
     g->scores[me] = mj_points_add_ll(g->scores[me], -1000);
@@ -1384,7 +1417,7 @@ int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS])
     if (g->naki_rule == MJG_NAKI_NASHI) return 0;  /* カンも不可 */
     for (r = 0; r < MJ_RANKS; r++) {
         int added = 0, i;
-        if (g->hands[me][r] == 4 && g->meld_count[me] < 4) {
+        if (g->hands[me][r] >= 4 && g->meld_count[me] < 4) {
             /* 暗槓。リーチ中は待ちが変わらない場合のみ */
             if (g->riichi[me]) {
                 int before[MJ_RANKS], after_counts[MJ_RANKS], after[MJ_RANKS];
@@ -1392,10 +1425,12 @@ int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS])
                 memcpy(after_counts, g->hands[me], sizeof(after_counts));
                 /* 待ちは13枚形で比較: ツモ牌を除いた形と、カン後の形 */
                 after_counts[g->drawn_tile]--;
-                wb = mj_waits(after_counts, g->meld_count[me], before);
+                wb = mj_waits_ex(after_counts, g->meld_count[me],
+                                 mjg_max_copies(g), before);
                 memcpy(after_counts, g->hands[me], sizeof(after_counts));
                 after_counts[r] -= 4;
-                wa = mj_waits(after_counts, g->meld_count[me] + 1, after);
+                wa = mj_waits_ex(after_counts, g->meld_count[me] + 1,
+                                 mjg_max_copies(g), after);
                 if (wb != wa) same = 0;
                 for (i = 0; i < MJ_RANKS; i++)
                     if (before[i] != after[i]) same = 0;
@@ -1423,7 +1458,7 @@ int mjg_do_kan_closed(MjGame *g, int rank)
     if (g->meld_count[me] < 0 || g->meld_count[me] >= 4) return 0;
     n = mjg_kan_options(g, opts);
     for (i = 0; i < n; i++) if (opts[i] == rank) ok = 1;
-    if (!ok || g->hands[me][rank] != 4) return 0;
+    if (!ok || g->hands[me][rank] < 4) return 0;
     note_first_turn_kan(g, me);
     g->hands[me][rank] -= 4;
     add_meld(g, me, MJ_MELD_KAN_CLOSED, rank);
@@ -1591,8 +1626,9 @@ int mjg_cpu_discard_decision(const MjGame *g)
     if (!g || !valid_player(g->turn)) return -1;
     me = g->turn;
     opp = 1 - me;
-    if (!mj_best_discard(g->hands[me], g->meld_count[me],
-                         &best_rank, &best_sh, &best_uk))
+    if (!mj_best_discard_ex(g->hands[me], g->meld_count[me],
+                            mjg_max_copies(g),
+                            &best_rank, &best_sh, &best_uk))
         return -1;
     if (best_rank == g->forbidden_discard) {
         for (r = 0; r < MJ_RANKS; r++)
@@ -1755,7 +1791,7 @@ int mjg_cpu_kan_decision(const MjGame *g)
     for (i = 0; i < n; i++) {
         int counts[MJ_RANKS];
         memcpy(counts, g->hands[me], sizeof(counts));
-        if (counts[opts[i]] == 4) counts[opts[i]] -= 4;
+        if (counts[opts[i]] >= 4) counts[opts[i]] -= 4;
         else counts[opts[i]] -= 1;
         if (mj_shanten(counts, g->meld_count[me] + 1) <= cur_sh)
             return opts[i];
