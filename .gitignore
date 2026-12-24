@@ -10,3 +10,7 @@ app-3ds/cia/*.cxi
 /sim_cpu
 *.o
 *.map
+# OpenTracks SE素材は再配布禁止のため公開リポジトリに入れない
+# (変換済み se_*.bin は手元/PCビルド側だけに置く。se/make_se.py 参照)
+app-3ds/romfs/se_*.bin
+*.mp3

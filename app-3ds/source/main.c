@@ -54,6 +54,7 @@
 #include "machiate.h"
 #include "updater.h"
 #include "bgm.h"
+#include "se.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -329,6 +330,67 @@ static float text_width(float scale, const char *str)
     C2D_TextOptimize(&t);
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     return w;
+}
+
+/* 実測幅で末尾を "..." に省略して描く。バージョン一覧のように
+ * 外部データ (versions.json の note) が長くても、行やタグへ
+ * はみ出さないための描画。省略結果はキャッシュし、毎フレーム
+ * 全文字を測り直さない。 */
+static void draw_text_ellipsis_fit(float x, float y, float max_w,
+                                   float scale, u32 color, const char *str)
+{
+    static struct {
+        char src[256];
+        char out[256];
+        float max_w;
+        float scale;
+    } cache[8];
+    static int cache_next = 0;
+    int i;
+    if (!str) return;
+    if (max_w <= 0) return;
+    for (i = 0; i < 8; i++) {
+        if (cache[i].src[0] && strcmp(cache[i].src, str) == 0 &&
+            cache[i].max_w == max_w && cache[i].scale == scale) {
+            draw_text(x, y, scale, color, "%s", cache[i].out);
+            return;
+        }
+    }
+    {
+        char out[256];
+        if (text_width(scale, str) <= max_w) {
+            snprintf(out, sizeof(out), "%s", str);
+        } else {
+            int pos = 0, len = (int)strlen(str), best = 0;
+            while (pos < len) {
+                unsigned char c = (unsigned char)str[pos];
+                int cl = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2
+                       : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+                char tmp[256];
+                int tl = pos + cl;
+                if (tl + 4 >= (int)sizeof(tmp)) break;
+                memcpy(tmp, str, (size_t)tl);
+                memcpy(tmp + tl, "...", 4);
+                if (text_width(scale, tmp) > max_w) break;
+                best = tl;
+                pos += cl;
+            }
+            if (best <= 0) {
+                snprintf(out, sizeof(out), "...");
+                if (text_width(scale, out) > max_w) out[0] = '\0';
+            } else {
+                memcpy(out, str, (size_t)best);
+                memcpy(out + best, "...", 4);
+            }
+        }
+        i = cache_next;
+        cache_next = (cache_next + 1) & 7;
+        snprintf(cache[i].src, sizeof(cache[i].src), "%s", str);
+        snprintf(cache[i].out, sizeof(cache[i].out), "%s", out);
+        cache[i].max_w = max_w;
+        cache[i].scale = scale;
+        draw_text(x, y, scale, color, "%s", out);
+    }
 }
 
 /* 自作役名の描画 (システムフォント優先)。名前を出す場所は
@@ -677,8 +739,15 @@ static int g_naki_nashi = 0;    /* 鳴きなしトグル */
 static int g_auto_win = 0;      /* 自動和了トグル */
 static int g_aotenjou = 0;      /* 青天井トグル (満貫打ち切りなし) */
 static int g_bgm_on = 1;        /* メニューBGM (v1.24.0、既定ON) */
+static int g_se_on = 1;         /* 効果音 (既定ON) */
 static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既定1枚) */
 static void set_msg(const char *fmt, ...);
+/* 効果音は設定OFFなら鳴らさない。素材が無いビルドでも無音で通る */
+static void play_se(SeId id) { if (g_se_on) se_play(id); }
+static void play_se_delayed(SeId id, int frames)
+{
+    if (g_se_on) se_play_delayed(id, frames);
+}
 static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
 
 /* 何切る (1人モード)。問題は core/nanikiru.c の生成方式で
@@ -772,6 +841,7 @@ static void settings_save(void)
     fprintf(f, "aotenjou=%d\n", g_aotenjou);
     fprintf(f, "aka_count=%d\n", g_aka_count);
     fprintf(f, "bgm_on=%d\n", g_bgm_on);
+    fprintf(f, "se_on=%d\n", g_se_on);
     fprintf(f, "notice_seen=%d\n", g_notice_seen);
     fprintf(f, "last_players=%d\n", g_last_players);
     fprintf(f, "suit=%d\n", g_suit_sel);
@@ -887,6 +957,8 @@ static void settings_load(void)
             g_aka_count = v < 0 ? 0 : (v > MJG_MAX_AKA ? MJG_MAX_AKA : v);
         else if (settings_parse_int(line, "bgm_on", &v))
             g_bgm_on = !!v;
+        else if (settings_parse_int(line, "se_on", &v))
+            g_se_on = !!v;
         else if (settings_parse_int(line, "notice_seen", &v))
             g_notice_seen = !!v;
         else if (settings_parse_int(line, "last_players", &v))
@@ -981,7 +1053,7 @@ static void assist_mode_set(MjAssistMode m)
     settings_save();
     set_msg("アシスト: %s", assist_mode_name(m));
 }
-static int g_settings_sel = 0;  /* 設定画面の選択行 (0..5 設定, 6 もどる) */
+static int g_settings_sel = 0;  /* 設定画面の選択行 (0..6 設定, 7 もどる) */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 static int g_open_riichi_select = 0; /* リーチ宣言モード中のオープン切替 (宣言のたびOFFから) */
@@ -1035,6 +1107,7 @@ static void start_game(void)
     g_result_timer = 0;
     g_fx_frame = g_fx_total = 0;
     g_last_phase = -1;
+    play_se(SE_WASH);
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
 }
 
@@ -1062,6 +1135,7 @@ static void rematch(void)
     g_result_timer = 0;
     g_fx_frame = g_fx_total = 0;
     g_last_phase = -1;
+    play_se(SE_WASH);
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
 }
 
@@ -1075,13 +1149,17 @@ static void cpu_act(void)
         MjgCallAction act = mjg_cpu_call_decision(g, &chi_start);
         switch (act) {
         case MJG_ACT_RON:
-            mjg_do_ron(g); set_msg("CPU のロン！"); break;
+            mjg_do_ron(g); play_se(SE_DAHAI_STRONG);
+            set_msg("CPU のロン！"); break;
         case MJG_ACT_PON:
-            mjg_do_pon(g); set_msg("CPU がポン！"); break;
+            mjg_do_pon(g); play_se(SE_DAHAI);
+            set_msg("CPU がポン！"); break;
         case MJG_ACT_CHI:
-            mjg_do_chi(g, chi_start); set_msg("CPU がチー！"); break;
+            mjg_do_chi(g, chi_start); play_se(SE_DAHAI);
+            set_msg("CPU がチー！"); break;
         case MJG_ACT_KAN:
-            mjg_do_kan_open(g); set_msg("CPU がカン！"); break;
+            mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG);
+            set_msg("CPU がカン！"); break;
         default:
             mjg_decline_call(g); break;
         }
@@ -1090,12 +1168,15 @@ static void cpu_act(void)
     if (g->phase != MJG_PHASE_DISCARD || g->turn != 1) return;
     if (mjg_can_tsumo(g, &r)) {
         mjg_do_tsumo(g);
+        play_se(SE_DAHAI_STRONG);
         set_msg("CPU のツモ！");
         return;
     }
     if (mjg_can_riichi(g)) {
         int d = -1;
         if (mjg_declare_riichi(g, &d)) {
+            play_se(SE_DAHAI);
+            play_se_delayed(SE_RIICHI, 12);
             set_msg(g->double_riichi[1] ? "CPU がダブルリーチ！ %d%s を捨てた"
                                     : "CPU がリーチ！ %d%s を捨てた",
                     d + 1, suit_kanji(g->suit));
@@ -1106,13 +1187,16 @@ static void cpu_act(void)
         int kan_rank = mjg_cpu_kan_decision(g);
         if (kan_rank >= 0 && g->hands[1][kan_rank] == 4 &&
             mjg_do_kan_closed(g, kan_rank)) {
+            play_se(SE_DAHAI_STRONG);
             set_msg("CPU がカン！");
             return;
         }
         {
             int d = g->drawn_tile;
-            if (mjg_discard(g, d))
+            if (mjg_discard(g, d)) {
+                play_se(SE_DAHAI);
                 set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+            }
         }
         return;
     }
@@ -1123,7 +1207,11 @@ static void cpu_act(void)
             int ok = (g->hands[1][kan_rank] == 4)
                 ? mjg_do_kan_closed(g, kan_rank)
                 : mjg_do_kan_added(g, kan_rank);
-            if (ok) { set_msg("CPU がカン！"); return; }
+            if (ok) {
+                play_se(SE_DAHAI_STRONG);
+                set_msg("CPU がカン！");
+                return;
+            }
         }
         if (mj_best_discard(g->hands[1], g->meld_count[1], &d, &sh, &uk)) {
             if (d == g->forbidden_discard) {
@@ -1131,8 +1219,10 @@ static void cpu_act(void)
                 for (rr = 0; rr < MJ_RANKS; rr++)
                     if (rr != d && g->hands[1][rr] > 0) { d = rr; break; }
             }
-            if (mjg_discard(g, d))
+            if (mjg_discard(g, d)) {
+                play_se(SE_DAHAI);
                 set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
+            }
         }
     }
 }
@@ -1166,6 +1256,8 @@ static void player_discard_selected(void)
         if (mjg_declare_riichi_with_open(
                 g, rank,
                 open_riichi_enabled() && g_open_riichi_select)) {
+            play_se(SE_DAHAI);
+            play_se_delayed(SE_RIICHI, 12);
             set_msg(g->open_riichi[0]
                         ? (g->double_riichi[0]
                                ? "オープンダブルリーチ！ %d%s を捨てた"
@@ -1185,6 +1277,7 @@ static void player_discard_selected(void)
         return;
     }
     if (mjg_discard(g, rank)) {
+        play_se(SE_DAHAI);
         set_msg("%d%s を捨てた", rank + 1, suit_kanji(g->suit));
         g_selected = -1;
     }
@@ -1254,6 +1347,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         /* 自動和了: ロンできるなら即ロン */
         if (g_auto_win && (g->call_options & MJG_CALL_RON)) {
             mjg_do_ron(g);
+            play_se(SE_DAHAI_STRONG);
             set_msg("ロン！ (自動和了)");
             return;
         }
@@ -1270,10 +1364,10 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 if (tx >= btns[idx].x && tx < btns[idx].x + btns[idx].w &&
                     ty >= btns[idx].y && ty < btns[idx].y + btns[idx].h) {
                     int opt = btns[idx].opt;
-                    if (opt == MJG_CALL_RON) { mjg_do_ron(g); set_msg("ロン！"); }
-                    else if (opt == MJG_CALL_PON) { mjg_do_pon(g); set_msg("ポン！ 捨ててください"); g_selected = -1; }
-                    else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
-                    else if (opt >= 100) { mjg_do_chi(g, opt - 100); set_msg("チー！ 捨ててください"); g_selected = -1; }
+                    if (opt == MJG_CALL_RON) { mjg_do_ron(g); play_se(SE_DAHAI_STRONG); set_msg("ロン！"); }
+                    else if (opt == MJG_CALL_PON) { mjg_do_pon(g); play_se(SE_DAHAI); set_msg("ポン！ 捨ててください"); g_selected = -1; }
+                    else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                    else if (opt >= 100) { mjg_do_chi(g, opt - 100); play_se(SE_DAHAI); set_msg("チー！ 捨ててください"); g_selected = -1; }
                     else { mjg_decline_call(g); set_msg("見送った"); }
                     return;
                 }
@@ -1288,6 +1382,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         /* 自動和了 */
         if (g_auto_win && mjg_can_tsumo(g, NULL)) {
             mjg_do_tsumo(g);
+            play_se(SE_DAHAI_STRONG);
             set_msg("ツモ！ (自動和了)");
             return;
         }
@@ -1298,8 +1393,10 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 if (++g_auto_timer > 40) {
                     int d = g->drawn_tile;
                     g_auto_timer = 0;
-                    if (mjg_discard(g, d))
+                    if (mjg_discard(g, d)) {
+                        play_se(SE_DAHAI);
                         set_msg("ツモ切り: %d%s", d + 1, suit_kanji(g->suit));
+                    }
                     return;
                 }
             }
@@ -1311,6 +1408,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
         if (down & KEY_A) { player_discard_selected(); return; }
         if ((down & KEY_X) && mjg_can_tsumo(g, NULL)) {
             mjg_do_tsumo(g);
+            play_se(SE_DAHAI_STRONG);
             set_msg("ツモ！");
             return;
         }
@@ -1320,7 +1418,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 int r = kan_opts[0];
                 int ok = (g->hands[0][r] == 4) ? mjg_do_kan_closed(g, r)
                                                : mjg_do_kan_added(g, r);
-                if (ok) { set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
                 return;
             }
         }
@@ -1343,6 +1441,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
             if (ty >= 8 && ty < 50) {
                 if (tx >= 8 && tx < 94 && mjg_can_tsumo(g, NULL)) {
                     mjg_do_tsumo(g);
+                    play_se(SE_DAHAI_STRONG);
                     set_msg("ツモ！");
                     return;
                 }
@@ -1357,7 +1456,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                         int ok = (g->hands[0][r] == 4)
                             ? mjg_do_kan_closed(g, r)
                             : mjg_do_kan_added(g, r);
-                        if (ok) { set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+                        if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
                         return;
                     }
                 }
@@ -3781,9 +3880,9 @@ static void local_activate_entry(int idx)
  */
 #define SET_ROW_X 24
 #define SET_ROW_W 272
-#define SET_ROW_H 26
-#define SET_ROW_Y0 30
-#define SET_ROW_PITCH 29
+#define SET_ROW_H 23
+#define SET_ROW_Y0 28
+#define SET_ROW_PITCH 25
 #define SET_SEG_L_X 156
 #define SET_SEG_R_X 224
 #define SET_SEG_W 64
@@ -3793,9 +3892,9 @@ static void local_activate_entry(int idx)
 static void draw_segment(float x, float y, const char *label, int sel)
 {
     if (sel) {
-        C2D_DrawRectSolid(x, y, 0.5f, SET_SEG_W, 24, COL_PLATE_TEAL_DIM);
+        C2D_DrawRectSolid(x, y, 0.5f, SET_SEG_W, 21, COL_PLATE_TEAL_DIM);
         C2D_DrawRectSolid(x, y, 0.5f, SET_SEG_W, 1, COL_PLATE_TEAL);
-        C2D_DrawRectSolid(x, y + 23, 0.5f, SET_SEG_W, 1, COL_PLATE_TEAL);
+        C2D_DrawRectSolid(x, y + 20, 0.5f, SET_SEG_W, 1, COL_PLATE_TEAL);
     }
     draw_text_center(x + SET_SEG_W / 2.0f, y + 4, 0.52f,
                      sel ? COL_ACCENT : COL_WHITE, "%s", label);
@@ -3817,31 +3916,33 @@ static void draw_settings_top(void)
                      g_aotenjou ? "ON" : "OFF", g_aka_count,
                      local_inuse_count(), local_total_count());
     draw_text_center(200, 184, 0.5f, COL_WHITE,
-                     "BGM: %s (メニュー画面)", g_bgm_on ? "ON" : "OFF");
+                     "BGM: %s / 効果音: %s", g_bgm_on ? "ON" : "OFF",
+                     g_se_on ? "ON" : "OFF");
     draw_text_center(200, 202, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
     draw_text_center(200, 222, 0.45f, COL_WHITE, "B でもどる");
 }
 
 static void draw_settings_bottom(void)
 {
-    static const char *labels[6] = { "アシスト", "鳴きなし", "自動和了",
-                                     "青天井", "赤ドラ", "BGM" };
-    static const char *descs[6] = {
+    static const char *labels[7] = { "アシスト", "鳴きなし", "自動和了",
+                                     "青天井", "赤ドラ", "BGM", "効果音" };
+    static const char *descs[7] = {
         "おすすめ切りの基準", "鳴きボタンを出さない",
         "和了できたら自動で和了", "初期100万点・倍々",
-        "赤5の枚数", "メニューと対局で流れる"
+        "赤5の枚数", "メニューと対局で流れる", "打牌やリーチの音"
     };
     int i;
     C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, COL_BG_BOT);
     draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 7; i++) {
         float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
         int val = i == 0 ? (int)g_assist_mode
                 : i == 1 ? g_naki_nashi
                 : i == 2 ? g_auto_win
                 : i == 3 ? g_aotenjou
-                : i == 4 ? g_aka_count : g_bgm_on;
+                : i == 4 ? g_aka_count
+                : i == 5 ? g_bgm_on : g_se_on;
         draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
                    g_settings_sel == i);
         draw_text(38, y + 1, 0.5f, COL_WHITE, "%s", labels[i]);
@@ -3853,11 +3954,11 @@ static void draw_settings_bottom(void)
             for (k = 0; k <= MJG_MAX_AKA; k++) {
                 float x = 152 + k * 27;
                 if (val == k) {
-                    C2D_DrawRectSolid(x, y + 1, 0.5f, 26, 24,
+                    C2D_DrawRectSolid(x, y + 1, 0.5f, 26, 21,
                                       COL_PLATE_TEAL_DIM);
                     C2D_DrawRectSolid(x, y + 1, 0.5f, 26, 1,
                                       COL_PLATE_TEAL);
-                    C2D_DrawRectSolid(x, y + 24, 0.5f, 26, 1,
+                    C2D_DrawRectSolid(x, y + 21, 0.5f, 26, 1,
                                       COL_PLATE_TEAL);
                 }
                 draw_text_center(x + 13, y + 5, 0.52f,
@@ -3873,7 +3974,7 @@ static void draw_settings_bottom(void)
         }
     }
     draw_plate(SET_ROW_X, SET_BACK_Y, SET_ROW_W, SET_BACK_H,
-               g_settings_sel == 6);
+               g_settings_sel == 7);
     draw_text_center(160, SET_BACK_Y + 5, 0.55f, COL_WHITE, "もどる");
 }
 
@@ -3911,6 +4012,13 @@ static void settings_set_value(int row, int val)
             g_bgm_on = !!val;
             settings_save();
             set_msg("BGM %s", g_bgm_on ? "ON" : "OFF");
+        }
+    } else if (row == 6) {
+        if (g_se_on != !!val) {
+            g_se_on = !!val;
+            settings_save();
+            set_msg("効果音 %s", g_se_on ? "ON" : "OFF");
+            play_se(SE_HYOSHIGI);   /* ONにした時だけ鳴る */
         }
     }
 }
@@ -4768,6 +4876,12 @@ static int result_fx_total_calc(void)
 
 static void enter_result(void)
 {
+    /* 手牌オープン -> 呑太鼓 -> 点棒の支払い、の順に鳴らす */
+    play_se(SE_OPEN);
+    if (g_game.winner >= 0) {
+        play_se_delayed(SE_TAIKO, 24);
+        play_se_delayed(SE_PAY, 72);
+    }
     g_ui = UI_RESULT;
     g_fx_frame = 0;
     g_fx_yaku_n = result_yaku_count();
@@ -5649,10 +5763,16 @@ static void draw_update_top(void)
     UpdaterState st = updaterGetState();
     C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, COL_BG_TOP);
     draw_head_center(200, 18, 1.0f, COL_WHITE, "アップデート");
-    draw_text_center(200, 62, 0.55f, COL_WHITE, "現在の版: v%s", APP_VERSION);
-    if (strcmp(updaterGetRemoteVersion(), "-") != 0)
-        draw_text_center(200, 86, 0.55f, COL_WHITE, "最新の版: v%s",
-                         updaterGetRemoteVersion());
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "現在の版: v%s", APP_VERSION);
+        draw_text_center_fit(200, 62, 384, 0.55f, COL_WHITE, buf);
+        if (strcmp(updaterGetRemoteVersion(), "-") != 0) {
+            snprintf(buf, sizeof(buf), "最新の版: v%s",
+                     updaterGetRemoteVersion());
+            draw_text_center_fit(200, 86, 384, 0.55f, COL_WHITE, buf);
+        }
+    }
     /* 入れ直し失敗時の復旧文面 (CIAパス入り) が見切れないよう縮小する */
     draw_text_center_fit(200, 112, 384, 0.55f, COL_ACCENT,
                          updaterGetMessage());
@@ -5660,33 +5780,42 @@ static void draw_update_top(void)
         const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
         if (e) {
             if (g_ver_confirm) {
-                draw_text_center(200, 142, 0.6f, COL_WHITE,
-                                 "v%s を入れますか？", e->version);
+                char buf[64];
+                snprintf(buf, sizeof(buf), "v%s を入れますか？", e->version);
+                draw_text_center_fit(200, 138, 384, 0.6f, COL_WHITE, buf);
+                /* 選択版の説明も確認画面で読めるよう折り返す */
+                draw_wrapped_text(24, 164, 352, 0.44f, COL_DIM_TEXT,
+                                  e->blocked ? e->reason : e->note,
+                                  2, 19);
                 if (e->version_code < APP_VERSION_CODE)
-                    draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
-                                     "現在より古い版です。入れ直しになります");
+                    draw_text_center_fit(200, 206, 384, 0.46f, COL_DIM_TEXT,
+                        "現在より古い版です。入れ直しになります");
                 else if (e->version_code == APP_VERSION_CODE)
-                    draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
-                                     "現在と同じ版です。入れ直しになります");
-                draw_text_center(200, 194, 0.5f, COL_WHITE,
-                                 "A: 入れる / B: やめる");
+                    draw_text_center_fit(200, 206, 384, 0.46f, COL_DIM_TEXT,
+                        "現在と同じ版です。入れ直しになります");
+                else
+                    draw_text_center_fit(200, 206, 384, 0.48f, COL_WHITE,
+                                         "A: 入れる / B: やめる");
             } else if (e->blocked) {
-                draw_text_center(200, 142, 0.55f,
-                                 C2D_Color32(0xE8, 0x8A, 0x8A, 0xFF),
-                                 "v%s は取得できません", e->version);
-                draw_text_center_fit(200, 168, 384, 0.48f, COL_DIM_TEXT,
-                                     e->reason);
+                char buf[64];
+                snprintf(buf, sizeof(buf), "v%s は取得できません", e->version);
+                draw_text_center_fit(200, 138, 384, 0.55f,
+                                     C2D_Color32(0xE8, 0x8A, 0x8A, 0xFF),
+                                     buf);
+                draw_wrapped_text(24, 166, 352, 0.48f, COL_DIM_TEXT,
+                                  e->reason, 3, 21);
             } else {
-                {
-                    char buf[160];
-                    snprintf(buf, sizeof(buf), "v%s  %s",
-                             e->version, e->note);
-                    draw_text_center_fit(200, 142, 384, 0.55f, COL_WHITE,
-                                         buf);
-                }
-                draw_text_center(200, 168, 0.48f, COL_DIM_TEXT,
-                                 "%llu KB / A: この版を入れる",
-                                 e->cia_size / 1024ULL);
+                char buf[64];
+                snprintf(buf, sizeof(buf), "v%s", e->version);
+                draw_text_center_fit(200, 134, 384, 0.55f, COL_WHITE, buf);
+                /* note は過去版も含め長さがまちまちなので、1行へ
+                 * 無理に縮めず実測幅で最大3行に折り返す。 */
+                draw_wrapped_text(24, 158, 352, 0.46f, COL_WHITE,
+                                  e->note, 3, 20);
+                snprintf(buf, sizeof(buf), "%llu KB / A: この版を入れる",
+                         e->cia_size / 1024ULL);
+                draw_text_center_fit(200, 216, 384, 0.44f, COL_DIM_TEXT,
+                                     buf);
             }
         }
     }
@@ -5721,9 +5850,11 @@ static void draw_update_bottom(void)
     }
     if (g_ver_confirm) {
         const UpdaterVersionEntry *e = updaterVersionAt(g_ver_sel);
-        if (e)
-            draw_text_center(160, 60, 0.6f, COL_WHITE,
-                             "v%s を入れますか？", e->version);
+        if (e) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "v%s を入れますか？", e->version);
+            draw_text_center_fit(160, 60, 304, 0.6f, COL_WHITE, buf);
+        }
         draw_plate(VER_BTN_X0, VER_BTN_Y, VER_BTN_W, VER_BTN_H, 1);
         draw_text_center(VER_BTN_X0 + VER_BTN_W / 2.0f, VER_BTN_Y + 12,
                          0.55f, COL_ACCENT, "入れる (A)");
@@ -5750,14 +5881,17 @@ static void draw_update_bottom(void)
         draw_button(100, 90, 120, 44, "もどる (B)", 1, COL_BTN);
         return;
     }
-    draw_text(VER_ROW_X, 10, 0.48f, COL_WHITE, "バージョンを選ぶ");
+    draw_text_fit(VER_ROW_X, 10, 190, 0.48f, COL_WHITE,
+                  "バージョンを選ぶ");
     {
         int count = updaterVersionCount();
         int sel_disp = count <= 0 ? 0
                      : (g_ver_sel < 0 ? 1
                      : (g_ver_sel >= count ? count : g_ver_sel + 1));
-        draw_text(238, 10, 0.42f, COL_DIM_TEXT, "%d / %d",
-                  sel_disp, count < 0 ? 0 : count);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d / %d",
+                 sel_disp, count < 0 ? 0 : count);
+        draw_text_ellipsis_fit(238, 10, 66, 0.42f, COL_DIM_TEXT, buf);
     }
     int i;
     if (g_ver_scroll < 0) g_ver_scroll = 0;
@@ -5768,17 +5902,28 @@ static void draw_update_bottom(void)
         int y = VER_ROW_Y0 + i * VER_ROW_PITCH;
         draw_plate(VER_ROW_X, y, VER_ROW_W, VER_ROW_H, idx == g_ver_sel);
         u32 col = e->blocked ? C2D_Color32(0x77, 0x77, 0x77, 0xFF) : COL_WHITE;
-        draw_text(VER_ROW_X + 12, y + 6, 0.5f, col, "v%s", e->version);
-        draw_text(VER_ROW_X + 92, y + 8, 0.42f,
-                  e->blocked ? col : COL_DIM_TEXT, "%s",
-                  e->blocked ? "取得不可" : e->note);
-        if (e->version_code == APP_VERSION_CODE)
-            draw_text(VER_ROW_X + 246, y + 8, 0.42f, COL_ACCENT, "現在");
-        else if (idx == 0)
-            draw_text(VER_ROW_X + 246, y + 8, 0.42f, COL_ACCENT, "最新");
+        {
+            char buf[32];
+            const char *tag = e->version_code == APP_VERSION_CODE ? "現在"
+                            : idx == 0 ? "最新" : NULL;
+            float note_right = tag ? VER_ROW_X + VER_ROW_W - 42
+                                   : VER_ROW_X + VER_ROW_W - 12;
+            snprintf(buf, sizeof(buf), "v%s", e->version);
+            draw_text_ellipsis_fit(VER_ROW_X + 12, y + 6, 72, 0.5f,
+                                   col, buf);
+            /* 過去版の長い note も、タグと行の右端を侵さないよう
+             * 実測幅で省略する (全文は上画面で折り返して表示)。 */
+            draw_text_ellipsis_fit(VER_ROW_X + 92, y + 8,
+                                   note_right - (VER_ROW_X + 92), 0.42f,
+                                   e->blocked ? col : COL_DIM_TEXT,
+                                   e->blocked ? "取得不可" : e->note);
+            if (tag)
+                draw_text_ellipsis_fit(VER_ROW_X + VER_ROW_W - 36, y + 8,
+                                       30, 0.42f, COL_ACCENT, tag);
+        }
     }
-    draw_text_center(160, 218, 0.42f, COL_DIM_TEXT,
-                     "上下: 選択 / A: 決定 / B: もどる");
+    draw_text_center_fit(160, 218, 304, 0.42f, COL_DIM_TEXT,
+                         "上下: 選択 / A: 決定 / B: もどる");
 }
 
 static void enter_update(void)
@@ -8583,6 +8728,7 @@ int main(int argc, char *argv[])
     romfsInit();
     settings_load();
     bgm_init();
+    se_init();
     custom_yaku_load_file();
     if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
@@ -8615,6 +8761,7 @@ int main(int argc, char *argv[])
         down = hidKeysDown();
         /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
          * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
+        se_update();
         bgm_update(!g_bgm_on ? BGM_OFF
                    : g_ui == UI_GAME
                        ? ((g_game.riichi[0] || g_game.riichi[1])
@@ -9005,10 +9152,10 @@ int main(int argc, char *argv[])
                 g_ui = UI_PLAYERS;
             } else {
                 if (down & KEY_DUP)
-                    g_settings_sel = (g_settings_sel + 6) % 7;
+                    g_settings_sel = (g_settings_sel + 7) % 8;
                 if (down & KEY_DDOWN)
-                    g_settings_sel = (g_settings_sel + 1) % 7;
-                if (g_settings_sel < 6) {
+                    g_settings_sel = (g_settings_sel + 1) % 8;
+                if (g_settings_sel < 7) {
                     if (g_settings_sel == 4) {
                         /* 赤ドラ枚数: 左右で増減、A で次の枚数へ循環 */
                         if (down & KEY_DLEFT)
@@ -9029,7 +9176,8 @@ int main(int argc, char *argv[])
                                 : g_settings_sel == 1 ? g_naki_nashi
                                 : g_settings_sel == 2 ? g_auto_win
                                 : g_settings_sel == 3 ? g_aotenjou
-                                                      : g_bgm_on;
+                                : g_settings_sel == 5 ? g_bgm_on
+                                                      : g_se_on;
                             settings_set_value(g_settings_sel, !val);
                         }
                     }
@@ -9041,7 +9189,7 @@ int main(int argc, char *argv[])
                     if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
                         ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
                         g_ui = UI_PLAYERS;
-                    } else for (i = 0; i < 6; i++) {
+                    } else for (i = 0; i < 7; i++) {
                         int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
                         if (ty >= y && ty < y + SET_ROW_H &&
                             tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W) {
@@ -9233,6 +9381,7 @@ int main(int argc, char *argv[])
     if (g_font_head && g_font_head != g_font_body)
         C2D_FontFree(g_font_head);
     if (g_font_body) C2D_FontFree(g_font_body);
+    se_exit();
     bgm_exit();
     romfsExit();
     C2D_TextBufDelete(g_textbuf);

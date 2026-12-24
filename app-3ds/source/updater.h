@@ -5,8 +5,8 @@
  * CIA の TitleVersion もこの版に合わせて単調増加させること
  * (同版数以下だと AM が上書きインストールを拒否する。
  *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
-#define APP_VERSION "1.24.1"
-#define APP_VERSION_CODE 12401
+#define APP_VERSION "1.24.2"
+#define APP_VERSION_CODE 12402
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
@@ -60,8 +60,8 @@ typedef struct {
     unsigned long long cia_size;
     char cia_sha256[65];
     bool blocked;      /* 致命的な不具合のため取得不可 */
-    char reason[128];  /* 取得不可の理由 */
-    char note[96];     /* 版の内容メモ */
+    char reason[256];  /* 取得不可の理由 */
+    char note[256];    /* 版の内容メモ (長い文も途中で切らない) */
 } UpdaterVersionEntry;
 
 void updaterStartVersionList(void);
