@@ -974,6 +974,50 @@ static int mask_bits64(uint64_t mask)
     return n;
 }
 
+/*
+ * 自明な浮き牌か (2026-12-24 本人報告「中級でも1mが浮いてるので
+ * バカ簡単」への対応)。1枚だけあって面子・搭子に絡んでいない牌、
+ * および端の余り牌 (122…の1、…889の9、112…の2、…899の8) を指す。
+ * これを切るだけの問題は中級・上級では出さない。
+ */
+static int obvious_floating(const MjNanikiruQuestion *q, int t)
+{
+    int r, left, right;
+    if (q->counts[t] != 1) return 0;
+    if (t >= 27) return 1;              /* 字牌の単騎 */
+    r = t % 9;
+    left = r > 0 ? q->counts[t - 1] : 0;
+    right = r < 8 ? q->counts[t + 1] : 0;
+    if (left == 0 && right == 0) return 1;  /* 両隣なし (嵌張のみ含む) */
+    /* 端の余り: 122 / 889 (端牌が対子の隣で余っている) */
+    if (r == 0 && right >= 2 && q->counts[t + 2] == 0) return 1;
+    if (r == 8 && left >= 2 && q->counts[t - 2] == 0) return 1;
+    /* 端の対子の余り: 112 / 899 (2・8が端の対子に付いて余っている) */
+    if (r == 1 && left >= 2 && right == 0 && q->counts[t + 2] == 0)
+        return 1;
+    if (r == 7 && right >= 2 && left == 0 && q->counts[t - 2] == 0)
+        return 1;
+    return 0;
+}
+
+/*
+ * 中級・上級として自明すぎないか。
+ * 清一色 (現行の中級・上級) は浮き牌のある手自体を出さない。
+ * 通常34種・三麻は字牌単騎などが普通に混ざるため、
+ * 「浮き牌が1種だけで、それを切るのが正解」の形だけを外す。
+ */
+static int not_trivial(const MjNanikiruQuestion *q)
+{
+    int t, floating = 0, floating_correct = 0;
+    for (t = 0; t < MJ_NANIKIRU_TILES; t++) {
+        if (!q->valid[t] || !obvious_floating(q, t)) continue;
+        floating++;
+        if (q->correct_mask & (1ULL << t)) floating_correct = 1;
+    }
+    if (q->mode == MJ_NANIKIRU_MODE_CHINITSU) return floating == 0;
+    return !(floating == 1 && floating_correct);
+}
+
 int mj_nanikiru_fits(const MjNanikiruQuestion *q)
 {
     int t, distinct = 0;
@@ -1008,12 +1052,15 @@ int mj_nanikiru_fits(const MjNanikiruQuestion *q)
     }
     case MJ_NANIKIRU_NORMAL:
         if (q->best_shanten < 1 || q->best_shanten > 2) return 0;
-        if (q->gap < 1 || q->gap > 7) return 0;
+        /* 受け入れ差1枚は残り枚数の噪声で、正解の根拠にならない */
+        if (q->gap < 2 || q->gap > 7) return 0;
         if (q->ukeire_tiles[q->ukeire_best_rank] < 6) return 0;
+        if (!not_trivial(q)) return 0;
         return 1;
     default: { /* 上級: 受け入れ最大と高打点が食い違う */
         int u = q->ukeire_best_rank, h = q->high_best_rank;
         if (u < 0 || h < 0 || u == h) return 0;
+        if (!not_trivial(q)) return 0;
         if (q->ukeire_best_mask & q->high_best_mask) return 0;
         if (q->best_shanten > 2) return 0;
         if (q->shanten[h] > q->best_shanten + 1) return 0;
@@ -1050,11 +1097,12 @@ static int fits_relaxed(const MjNanikiruQuestion *q)
     case MJ_NANIKIRU_EASY:
         return q->best_shanten <= 1 && q->gap >= 4;
     case MJ_NANIKIRU_NORMAL:
+        /* 緩めても浮き牌切りだけの自明問題は戻さない */
         return q->best_shanten >= 1 && q->best_shanten <= 2 &&
-               q->gap >= 1 && q->gap <= 10;
+               q->gap >= 1 && q->gap <= 10 && not_trivial(q);
     default:
         return q->ukeire_best_rank != q->high_best_rank &&
-               q->best_shanten <= 2;
+               q->best_shanten <= 2 && not_trivial(q);
     }
 }
 
@@ -1109,6 +1157,7 @@ int mj_nanikiru_generate_ex(MjNanikiruRng *rng, int difficulty,
         }
         if (!have_fallback && q.best_shanten >= 0 &&
             q.best_shanten <= 2 && q.correct_rank >= 0 &&
+            (difficulty == MJ_NANIKIRU_EASY || not_trivial(&q)) &&
             mj_shanten34(q.counts, 0) >= 0) {
             fallback = q;
             have_fallback = 1;
