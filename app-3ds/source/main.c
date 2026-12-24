@@ -4,7 +4,7 @@
  * 選択フロー (v1.14): 初回注意書き -> 人数選択 -> モード選択
  * (◀▶ページ送り) -> ルール設定 (プリセット標準/硬派/インフレ/カスタム)
  * -> 対局 -> 結果。歯車は共通設定 (アシスト等)、SELECT は自己更新。
- * 実働モードは2人「清一色 36枚」と1人「何切る」「待ち牌あて」「点数
+ * 実働モードは2人「1色の試練」と1人「何切る」「待ち牌あて」「点数
  * シミュレーション」で、他は準備中表示。
  * 対局進行は core/game.c (MjGame)、役・点数は core/mahjong.c に任せる。
  * プレイヤーは下画面タッチで捨て牌を選ぶ (十字キー+A でも可)。
@@ -817,7 +817,7 @@ static int g_rule_length = MJG_LENGTH_TONPU; /* 対局の長さ (既定は東風
 static int g_rule_tobi_nashi = 0;       /* 飛びなし */
 static int g_rule_dora_growth = 0;      /* ドラ増殖 */
 static int g_rule_shugi = 0;            /* 祝儀 */
-static int g_honors_mode = 0;           /* 字牌入り (清一色の試練) */
+static int g_honors_mode = 0;           /* 1色の試練で使用色=字牌 */
 static MjLocalMask g_local_yaku_mask = 0; /* 使用するローカル役56種 (役ごとにON/OFF) */
 static int g_local_sel = 0;             /* ローカル役一覧の選択 (0..55=既存、
                                          * 56..=自作、末尾=「作る」行) */
@@ -1922,7 +1922,7 @@ static void draw_notice_bottom(void)
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
-    "何切る・点数申告・役あて", "清一色36枚・17歩", "通常ルール", "通常ルール"
+    "何切る・点数申告・役あて", "1色の試練・17歩", "通常ルール", "通常ルール"
 };
 
 static void draw_players_bottom(void)
@@ -1998,15 +1998,12 @@ static const ModeDef g_modes[] = {
       "全部選ぶ一人用です。", 1, 8 },
     { 1, "上海ミニ", "牌を消す一人用",
       "同じ牌を消していく一人用です。", "相手はいません。", 0, 0 },
-    { 2, "清一色 36枚", "1色だけ・短期決戦",
-      "1色9種36枚だけの二人打ち短期決戦です。",
-      "相手はCPUです。色はルール設定で選べます。", 1, 0 },
+    { 2, "1色の試練", "萬・筒・索・字牌から選ぶ",
+      "1種類だけの牌で戦う二人打ち短期決戦です。",
+      "使用色で字牌も選べます。相手はCPUです。", 1, 0 },
     { 2, "17歩", "満貫テンパイを作って捨て合い",
       "34枚から満貫以上のテンパイを作り、",
       "残りから17巡捨て合う二人打ちです。", 1, 5 },
-    { 2, "清一色の試練", "1色と字牌・短期決戦",
-      "1色9種と字牌7種の二人打ちです。",
-      "混一色・役牌も狙えます。相手はCPUです。", 1, 3 },
     { 2, "索發", "索子と發だけの小型麻雀",
       "索子と發だけを使う小型の二人打ちです。", "", 0, 0 },
     { 2, "すずめ雀", "5枚手の小型麻雀",
@@ -2120,12 +2117,14 @@ static void draw_modes_bottom(void)
         draw_text(MODE_ROW_X + 16, y + 27, 0.42f, COL_DIM_TEXT, "%s",
                   m->desc);
         if (m->ready && m->action == 0) {
-            /* 象徴牌 (使用色の1・3・5・7・9)。対局モードだけに出す
-             * (点数シミュレーションは名前が長く重なるため) */
+            /* 象徴牌 (使用色の1・3・5・7・9、字牌なら東南白發中)。
+             * 対局モードだけに出す */
             static const int ranks[5] = { 0, 2, 4, 6, 8 };
+            static const int honor_ranks[5] = { 9, 10, 13, 14, 15 };
             int k;
             for (k = 0; k < 5; k++)
-                draw_tile_tex(150 + k * 23, y + 7, 20, ranks[k],
+                draw_tile_tex(150 + k * 23, y + 7, 20,
+                              g_honors_mode ? honor_ranks[k] : ranks[k],
                               (MjSuit)g_suit_sel, 1, 0.0f, COL_WHITE, 0.0f);
             if (sel)
                 draw_text(MODE_ROW_X + 262, y + 12, 0.6f, COL_PLATE_TEAL,
@@ -2578,8 +2577,10 @@ typedef struct {
 } RuleDef;
 
 static const RuleDef g_rule_defs[RULE_COUNT] = {
-    { "使用色", 3, { "萬", "筒", "索" },
-      "使う牌の色です。", "索子では緑一色も狙えます。", "" },
+    { "使用色", 4, { "萬", "筒", "索", "字" },
+      "使う牌の種類です。萬・筒・索は1色36枚、",
+      "字は字牌7種28枚だけになります。",
+      "索子では緑一色も狙えます。" },
     { "鳴き", 3, { "あり", "暗槓のみ", "なし" },
       "全員対象です。暗槓のみはポン・チー・",
       "大明槓・加槓ができず、なしはカンも",
@@ -2595,7 +2596,7 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "倍々になります。初期点は100万点です。", "" },
     { "和了縛り", 5, { "なし", "1翻", "2翻", "満貫", "役満" },
       "役の翻数（ドラを除く）が足りないと",
-      "和了できません。清一色36枚では通常の",
+      "和了できません。1色の試練では通常の",
       "和了は満貫以上で、主に効くのは役満縛りです。" },
     { "ローカル役", 1, { "個別設定" },
       "ローカル役を役ごとに切り替えます。",
@@ -2640,7 +2641,7 @@ static const char *const g_preset_names[4] = {
 static int rule_value(int row)
 {
     switch (row) {
-    case 0: return g_suit_sel;
+    case 0: return g_honors_mode ? 3 : g_suit_sel;
     case 1: return g_rule_naki;
     case 2: return g_rule_dora;
     case 3: return g_aka_count;
@@ -2657,10 +2658,15 @@ static int rule_value(int row)
 static void rule_set_value(int row, int val)
 {
     int count = g_rule_defs[row].opt_count;
+    /* 字牌選択時は赤ドラが無関係なので変更させない */
+    if (g_honors_mode && row == 3) return;
     if (val < 0) val = 0;
     if (val >= count) val = count - 1;
     switch (row) {
-    case 0: g_suit_sel = val; break;
+    case 0:
+        if (val == 3) g_honors_mode = 1;
+        else { g_honors_mode = 0; g_suit_sel = val; }
+        break;
     case 1: g_rule_naki = val; break;
     case 2: g_rule_dora = val; break;
     case 3: g_aka_count = val; break;
@@ -2715,14 +2721,21 @@ static void draw_rules_top(void)
 {
     const RuleDef *d = &g_rule_defs[g_rules_sel];
     draw_background(400);
-    draw_head(24, 16, 0.65f, COL_ACCENT, "清一色 36枚");
+    draw_head(24, 16, 0.65f, COL_ACCENT, "1色の試練");
     draw_text(196, 18, 0.55f, COL_PLATE_TEAL, "%s",
               g_preset_names[preset_current()]);
     draw_plate(24, 48, 352, 104, 0);
     draw_head(40, 58, 0.6f, COL_ACCENT, "%s", d->name);
-    draw_text(40, 86, 0.55f, COL_WHITE, "%s", d->desc1);
-    if (d->desc2[0]) draw_text(40, 110, 0.55f, COL_WHITE, "%s", d->desc2);
-    if (d->desc3[0]) draw_text(40, 134, 0.55f, COL_WHITE, "%s", d->desc3);
+    if (g_honors_mode && g_rules_sel == 3) {
+        draw_text(40, 86, 0.55f, COL_WHITE,
+                  "字牌だけのため、赤ドラはありません。");
+    } else {
+        draw_text(40, 86, 0.55f, COL_WHITE, "%s", d->desc1);
+        if (d->desc2[0])
+            draw_text(40, 110, 0.55f, COL_WHITE, "%s", d->desc2);
+        if (d->desc3[0])
+            draw_text(40, 134, 0.55f, COL_WHITE, "%s", d->desc3);
+    }
     draw_text_fit(24, 166, 352, 0.5f, COL_DIM_TEXT,
                   "適用中のルールは下画面で変更できます");
     {
@@ -2735,13 +2748,15 @@ static void draw_rules_top(void)
             local_buf[0] = '\0';
         snprintf(buf, sizeof(buf),
                  "%s / %s / 飛び%s / 鳴き%s / ドラ%s%s / 赤%s / 縛り%s%s%s%s",
-                 suit_name_jp((MjSuit)g_suit_sel),
+                 g_honors_mode ? "字牌だけ"
+                               : suit_name_jp((MjSuit)g_suit_sel),
                  g_rule_defs[7].opts[g_rule_length],
                  g_rule_defs[8].opts[g_rule_tobi_nashi],
                  g_rule_defs[1].opts[g_rule_naki],
                  g_rule_defs[2].opts[g_rule_dora],
                  g_rule_dora_growth ? "+増殖" : "",
-                 g_rule_defs[3].opts[g_aka_count],
+                 g_honors_mode ? "なし"
+                               : g_rule_defs[3].opts[g_aka_count],
                  g_rule_defs[5].opts[g_rule_shibari],
                  g_aotenjou ? " / 青天井" : "",
                  g_rule_shugi ? " / 祝儀" : "",
@@ -2789,7 +2804,10 @@ static void draw_rules_bottom(void)
         val = rule_value(row);
         draw_plate(RULE_ROW_X, y, RULE_ROW_W, RULE_ROW_H,
                    g_rules_focus == i && g_rules_sel == row);
-        draw_head(RULE_ROW_X + 14, y + 10, 0.6f, COL_WHITE, "%s", d->name);
+        draw_head(RULE_ROW_X + 14, y + 10, 0.6f,
+                  (g_honors_mode && row == 3)
+                      ? COL_DIM_TEXT : COL_WHITE,
+                  "%s", d->name);
         if (row == 6) {
             /* ローカル役は使用中の種類数と個別設定への入口を出す */
             C2D_DrawRectSolid(RULE_SEG_X, y + 7, 0.5f, RULE_SEG_W - 2, 24,
@@ -2806,7 +2824,8 @@ static void draw_rules_bottom(void)
         seg_w = (float)RULE_SEG_W / d->opt_count;
         for (k = 0; k < d->opt_count; k++) {
             float x = RULE_SEG_X + k * seg_w;
-            int sel = (val == k);
+            int sel = (val == k) &&
+                      !(g_honors_mode && row == 3);
             if (sel) {
                 C2D_DrawRectSolid(x, y + 7, 0.5f, seg_w - 2, 24,
                                   COL_PLATE_TEAL_DIM);
@@ -2816,7 +2835,10 @@ static void draw_rules_bottom(void)
                                   COL_PLATE_TEAL);
             }
             draw_text_center(x + (seg_w - 2) / 2.0f, y + 11, 0.48f,
-                             sel ? COL_ACCENT : COL_WHITE, "%s", d->opts[k]);
+                             sel ? COL_ACCENT
+                                 : (g_honors_mode && row == 3)
+                                       ? COL_DIM_TEXT : COL_WHITE,
+                             "%s", d->opts[k]);
         }
     }
     /* フッタ: ◀ 対局開始 ▶ (カーソルはこの順にページ内をループ) */
@@ -4593,7 +4615,7 @@ static void draw_game_top(void)
 
     /* 名前・点数は隅に小さく */
     if (g->honors) {
-        /* 字牌入りでは役牌の判定どおり親=東・子=南で出す */
+        /* 字牌選択時は役牌の判定どおり親=東・子=南で出す */
         draw_text(6, 2, 0.5f, COL_WHITE, "%s CPU %s%s",
                   g->dealer == 1 ? "東" : "南", fmt_points(g->scores[1]),
                   g->riichi[1] ? " [リーチ]" : "");
@@ -4701,7 +4723,7 @@ static void draw_button(float x, float y, float w, float h, const char *label,
  * 狙いやすい役は ★確定役を先に、可能性順に ＞／＝ で並べる
  * (左ほど可能性が高い。モック確定形)。
  */
-static const char *assist_yaku_name(unsigned bit)
+static const char *assist_yaku_name(unsigned bit, int han)
 {
     switch (bit) {
         case MJ_YAKU_RIICHI:     return "リーチ";
@@ -4714,7 +4736,7 @@ static const char *assist_yaku_name(unsigned bit)
         case MJ_YAKU_SANANKOU:   return "三暗刻";
         case MJ_YAKU_JUNCHAN:    return "純チャン";
         case MJ_YAKU_CHINITSU:   return "清一色";
-        case MJ_YAKU_HONITSU:    return "混一色";
+        case MJ_YAKU_HONITSU:    return han >= 13 ? "字一色" : "混一色";
         case MJ_YAKU_YAKUHAI:    return "役牌";
         case MJ_YAKU_SUUANKOU:   return "四暗刻";
         case MJ_YAKU_CHUUREN:    return "九蓮宝燈";
@@ -4854,7 +4876,7 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     /* 見出し下の金ライン */
     C2D_DrawRectSolid(102, 76, 0.5f, 200, 1, COL_PLATE_GOLD_DIM);
 
-    /* 待ち／受け入れ牌: 9種までは幅20・間隔22。字牌入りで
+    /* 待ち／受け入れ牌: 9種までは幅20・間隔22。
      * 種類が多い時は幅11・間隔12.5に縮めて16種収める */
     {
         float tw = tile_kinds > 9 ? 11.0f : 20.0f;
@@ -4915,7 +4937,7 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
                 strcat(yaku_line, " ＝ ");
         }
         if (y->confirmed) strcat(yaku_line, "★");
-        strcat(yaku_line, assist_yaku_name(y->yaku_bit));
+        strcat(yaku_line, assist_yaku_name(y->yaku_bit, y->han));
     }
     draw_text_fit(102, 134, 200, 0.45f,
                   C2D_Color32(0xBF, 0xE8, 0xC8, 0xFF), yaku_line);
@@ -5176,7 +5198,7 @@ static int build_result_rows(ResultRow *rows, int max_rows)
     memset(rows, 0, sizeof(ResultRow) * (size_t)max_rows);
     menzen = mjg_is_menzen(g, g->winner);
     if (r->yaku_name_count > 0) {
-        /* 字牌入り和了: simscore の役名一覧が正本 (混一色・役牌等)。
+        /* 字牌和了: simscore の役名一覧が正本 (字一色・役牌等)。
          * 役満を先に、一般役は通常時の役満では出さない既存方針に従う。 */
         for (pass = 0; pass < 2; pass++) {
             int i;
@@ -8111,7 +8133,8 @@ static void nani_build_aim(void)
                        g_nani_q.aka_held[g_nani_q.correct_rank],
                        visible, &ev);
     for (i = 0; i < ev.yaku_count && i < 4; i++) {
-        const char *name = assist_yaku_name(ev.yaku[i].yaku_bit);
+        const char *name = assist_yaku_name(ev.yaku[i].yaku_bit,
+                                                ev.yaku[i].han);
         int w;
         if (!name[0]) continue;
         w = snprintf(g_nani_aim + used, sizeof(g_nani_aim) - used,
@@ -10933,8 +10956,6 @@ int main(int argc, char *argv[])
                 } else if (g_modes[idx[g_mode_sel]].action >= 6) {
                     enter_solo(g_modes[idx[g_mode_sel]].action - 6);
                 } else {
-                    g_honors_mode =
-                        g_modes[idx[g_mode_sel]].action == 3;
                     g_rules_sel = 0;
                     g_rules_page = 0;
                     g_rules_focus = 0;
@@ -10976,8 +10997,6 @@ int main(int argc, char *argv[])
                                 } else if (g_modes[idx[pos]].action >= 6) {
                                     enter_solo(g_modes[idx[pos]].action - 6);
                                 } else {
-                                    g_honors_mode =
-                                        g_modes[idx[pos]].action == 3;
                                     g_rules_sel = 0;
                                     g_rules_page = 0;
                                     g_rules_focus = 0;

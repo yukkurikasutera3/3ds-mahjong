@@ -76,7 +76,7 @@ typedef struct {
     int tobi_nashi;     /* 1なら持ち点がマイナスでも終局しない */
     int dora_growth;    /* 1なら局が進むごとに開始時ドラ表示+1 (最大4枚) */
     int shugi;          /* 1なら祝儀 (1枚2000点) を精算に合算 */
-    int honors;         /* 1なら字牌入り (清一色の試練: 1色36枚+字牌28枚) */
+    int honors;         /* 1なら使用色=字牌 (字牌7種28枚だけ) */
     MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は UI 側が
                                  対局中保持する) */
@@ -110,8 +110,8 @@ typedef struct {
     MjSuit suit;
     int dealer;
     int turn;
-    int honors;                 /* 字牌入り (清一色の試練) なら 1 */
-    int wall_total;             /* 山の総枚数 (36 or 64) */
+    int honors;                 /* 使用色=字牌なら 1 */
+    int wall_total;             /* 山の総枚数 (36 or 28) */
     int wall[MJ_WALL_TILES];
     int wall_pos;               /* 次にツモる位置 (生牌) */
     int live_end;               /* 生牌の終端 (王牌の先頭)。通常 32 */

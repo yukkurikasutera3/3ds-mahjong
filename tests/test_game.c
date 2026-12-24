@@ -23,8 +23,9 @@ static int checks = 0;
 
 static int tile_conservation(const MjGame *g)
 {
-    /* 生牌 + 王牌4枚 + 手牌 + 副露 + 河 = 36 (嶺上は生牌末尾から取る) */
-    int total = mjg_wall_remaining(g) + MJG_DEAD_WALL;
+    /* 生牌 + 王牌 (数牌4枚 / 字牌0枚) + 手牌 + 副露 + 河
+       = 山の総枚数 (嶺上は生牌末尾から取る) */
+    int total = mjg_wall_remaining(g) + (g->honors ? 0 : MJG_DEAD_WALL);
     int p, r, m;
     for (p = 0; p < MJG_PLAYERS; p++) {
         for (r = 0; r < MJ_RANKS; r++) total += g->hands[p][r];
@@ -232,7 +233,7 @@ int main(void)
         }
     }
 
-    /* 字牌入り (清一色の試練): 山64枚・ドラ循環・自動対局 */
+    /* 使用色=字牌: 字牌7種28枚だけ・ドラ循環・自動対局 */
     {
         MjgRules rules;
         MjGame g;
@@ -253,19 +254,31 @@ int main(void)
             int p, r;
             mjg_setup_rules(&g, MJ_SUIT_SOU, seed % 2,
                             12680u + (unsigned)seed, &rules);
-            CHECK(g.honors && g.wall_total == 64);
-            for (p = 0; p < 2; p++)
+            CHECK(g.honors && g.wall_total == 28);
+            CHECK(g.aka_total == 0);
+            CHECK(mjg_wall_remaining(&g) == 1);
+            for (r = 0; r < g.wall_total; r++)
+                CHECK(g.wall[r] >= MJ_SUIT_RANKS && g.wall[r] < MJ_RANKS);
+            for (r = 0; r < MJG_MAX_DORA_INDICATORS; r++) {
+                CHECK(g.dora_indicators[r] >= MJ_SUIT_RANKS);
+                CHECK(g.ura_indicators[r] >= MJ_SUIT_RANKS);
+            }
+            for (p = 0; p < 2; p++) {
+                for (r = 0; r < MJ_SUIT_RANKS; r++)
+                    CHECK(g.hands[p][r] == 0);
                 for (r = MJ_SUIT_RANKS; r < MJ_RANKS; r++)
                     if (g.hands[p][r] > 0) honors_seen = 1;
+            }
             CHECK(autoplay(&g, &riichi_seen));
             if (g.winner >= 0) wins++;
             if (failures > 20) break;
         }
         CHECK(honors_seen);
-        CHECK(wins > 50);
-        /* 次局でも字牌入りを保持する */
+        printf("honors-only wins=%d/100\n", wins);
+        CHECK(wins > 0);
+        /* 次局でも字牌選択を保持する */
         mjg_next_round(&g, 1, 12799u);
-        CHECK(g.honors && g.wall_total == 64);
+        CHECK(g.honors && g.wall_total == 28);
     }
 
     printf("games=%d wins=%d (tsumo=%d ron=%d) ryuukyoku=%d riichi_games=%d\n",

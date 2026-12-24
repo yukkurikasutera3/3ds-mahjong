@@ -100,6 +100,7 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     int r, i, pairs = 0, triplets = 0, quads = 0;
     int terminals, seq_dup = 0, seq_starts = 0;
     int honors = 0, honor_pairs = 0, honor_triplets = 0;
+    int suited = 0;
     int score = 0;
 
     if (!out) return;
@@ -149,6 +150,7 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
         if (all[r] >= 3) triplets++;
         if (all[r] >= 4) quads++;
     }
+    for (r = 0; r < MJ_SUIT_RANKS; r++) suited += all[r];
     terminals = all[0] + all[8];
     for (r = MJ_SUIT_RANKS; r < MJ_RANKS; r++) {
         honors += all[r];
@@ -166,9 +168,12 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
 
     /* --- 役の可能性 --- */
     /* 清一色: 字牌が無ければ和了すれば必ず付く。
-       字牌入り (清一色の試練) では混一色の可能性として出す */
+       数牌が無ければ字牌だけなので字一色 (役満) が確定。
+       混ざっている時だけ混一色の可能性として出す */
     if (honors == 0)
         add_yaku(out, MJ_YAKU_CHINITSU, menzen ? 6 : 5, 100, 1);
+    else if (suited == 0)
+        add_yaku(out, MJ_YAKU_HONITSU, 13, 100, 1);
     else
         add_yaku(out, MJ_YAKU_HONITSU, menzen ? 3 : 2,
                  honors >= 6 ? 90 : 55 + honors * 6, 0);
@@ -187,8 +192,8 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
     /* リーチ／ダブルリーチは出さない (2026-12-23 本人指示:
      * 「リーチは出さんでもいい、だって本人が決めるもん」) */
 
-    /* 平和 (門前・順子寄り・刻子が少ない) */
-    if (menzen && meld_count == 0) {
+    /* 平和 (門前・順子寄り・刻子が少ない。字牌だけでは付かない) */
+    if (menzen && meld_count == 0 && suited > 0) {
         int poss = 16 + seq_starts * 7 - triplets * 14 - quads * 10;
         if (poss > 85) poss = 85;
         if (all[0] >= 2 || all[8] >= 2) poss -= 6; /* 雀頭が端だと不利 */
@@ -197,9 +202,9 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
 
     /* 一盃口 / 二盃口 (門前のみ) */
     if (menzen && meld_count == 0) {
-        if (seq_dup >= 1)
+        if (suited > 0 && seq_dup >= 1)
             add_yaku(out, MJ_YAKU_IIPEIKOU, 1, 38 + seq_dup * 16, 0);
-        if (seq_dup >= 2 || (seq_dup >= 1 && pairs >= 5))
+        if (suited > 0 && (seq_dup >= 2 || (seq_dup >= 1 && pairs >= 5)))
             add_yaku(out, MJ_YAKU_RYANPEIKOU, 3, 30 + seq_dup * 16, 0);
         /* 七対子 */
         if (pairs >= 4)
@@ -237,7 +242,7 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
             if (melds[i].kind == MJ_MELD_CHI &&
                 melds[i].rank != 0 && melds[i].rank != 6)
                 meld_bad = 1;
-        if (!meld_bad && terminals >= 4) {
+        if (suited > 0 && !meld_bad && terminals >= 4) {
             if (honors > 0)
                 add_yaku(out, MJ_YAKU_HONCHAN, menzen ? 2 : 1,
                          58 - bad * 7 + terminals * 2, 0);
@@ -274,8 +279,8 @@ void mj_assist_evaluate(const int counts13[MJ_RANKS],
             add_yaku(out, MJ_YAKU_CHUUREN, 13, 10 + (match - 10) * 20 - lack * 6, 0);
     }
 
-    /* 緑一色 (索子のみ) */
-    if (suit == MJ_SUIT_SOU) {
+    /* 緑一色 (索子のみ。字牌だけでは付かない) */
+    if (suit == MJ_SUIT_SOU && suited > 0) {
         int non_green = all[0] + all[4] + all[6] + all[8]
                       + honors - all[14];   /* 發は緑牌 */
         if (non_green <= 3)

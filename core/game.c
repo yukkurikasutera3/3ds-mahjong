@@ -216,7 +216,7 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
                 ctx.aka_count++;
         }
     }
-    /* 字牌入り評価 (simscore 委譲) 用の場風・自風・ドラ表示牌。
+    /* 字牌評価 (simscore 委譲) 用の場風・自風・ドラ表示牌。
        自風は親=東・子=南、場風は局の進行 (東場/南場/...) で決める */
     ctx.round_wind = (g->round_index < 0 ? 0 : g->round_index / 4) % 4;
     ctx.seat_wind = (player == g->dealer) ? 0 : 1;
@@ -582,10 +582,12 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->dealer = dealer;
     g->turn = dealer;
     rng_state = seed ? seed : 1;
-    /* 字牌入り (清一色の試練) は1色36枚+字牌28枚=64枚。
+    /* 使用色=字牌は字牌7種x4枚=28枚だけ (数牌なし)。
        それ以外は従来どおり1色36枚だけ */
-    g->wall_total = (g->honors ? MJ_RANKS : MJ_SUIT_RANKS) * MJ_MAX_COPIES;
-    for (i = 0; i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++) {
+    g->wall_total = (g->honors ? (MJ_RANKS - MJ_SUIT_RANKS)
+                               : MJ_SUIT_RANKS) * MJ_MAX_COPIES;
+    for (i = g->honors ? MJ_SUIT_RANKS : 0;
+         i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++) {
         int k;
         for (k = 0; k < MJ_MAX_COPIES; k++) wall[n++] = i;
     }
@@ -617,6 +619,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(g->red_wall, 0, sizeof(g->red_wall));
     if (g->aka_total < 0) g->aka_total = 0;
     if (g->aka_total > MJG_MAX_AKA) g->aka_total = MJG_MAX_AKA;
+    if (g->honors) g->aka_total = 0;   /* 字牌に赤5はない */
     g->red_added_kan = 0;
     g->pending_kan_dora = 0;
     g->furiten_same_turn[0] = g->furiten_same_turn[1] = 0;
@@ -657,7 +660,10 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     memset(&g->win_result, 0, sizeof(g->win_result));
     g->tenpai[0] = g->tenpai[1] = 0;
     g->wall_pos = 0;
-    g->live_end = g->wall_total - MJG_DEAD_WALL;
+    /* 字牌28枚では配牌26枚の残り2枚がそのまま生牌。王牌は置かない
+       (嶺上は生牌末尾から取る既存処理で足りる) */
+    g->live_end = g->honors ? g->wall_total
+                            : g->wall_total - MJG_DEAD_WALL;
     g->dead_pos = g->wall_total - 1;
     /* ドラ表示5組 (初回1組+カン4回分) は山を消費せず別デッキ
        (9種x4枚) から表裏合わせて10枚を抽選する。デッキ自体が
@@ -667,7 +673,8 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
        維持する。 */
     {
         int deck[MJ_WALL_TILES], dn = 0, k;
-        for (i = 0; i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++)
+        for (i = g->honors ? MJ_SUIT_RANKS : 0;
+             i < (g->honors ? MJ_RANKS : MJ_SUIT_RANKS); i++)
             for (k = 0; k < MJ_MAX_COPIES; k++) deck[dn++] = i;
         for (i = dn - 1; i > 0; i--) {
             int j = (int)(rng_next() % (unsigned)(i + 1));
@@ -1529,7 +1536,7 @@ void mjg_match_next(const MjGame *g, int *out_round_index, int *out_dealer)
 }
 
 /* 相手リーチに対する牌の危険度 (小さいほど安全)。
- * 0=現物、1=筋、2=壁、3=端、4=中張。清一色36枚では字牌が無いため、
+ * 0=現物、1=筋、2=壁、3=端、4=中張。数牌選択時は字牌が無いため、
  * 筋 (r-3/r+3 が相手の河) と壁 (隣牌が4枚見えている) で見る。 */
 static int cpu_tile_danger(const MjGame *g, int me, int rank)
 {

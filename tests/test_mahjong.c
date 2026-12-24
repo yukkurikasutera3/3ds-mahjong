@@ -500,6 +500,20 @@ int main(void)
                                NULL, &r_high, &ev);
         check("assist high shanten within +1", ev.shanten <= 1);
 
+        /* 字牌だけ: 字一色が確定役として先頭に来る */
+        {
+            int i;
+            memset(c, 0, sizeof(c));
+            for (i = 9; i < MJ_RANKS; i++) c[i] = 2;
+            c[15] = 1;   /* 東東南南西西北北白白發發中 13枚 */
+            mj_assist_evaluate(c, NULL, 0, MJ_SUIT_SOU, dora5, 1,
+                               0, NULL, &ev);
+            check("assist honors-only tsuuiisou confirmed",
+                  ev.yaku_count >= 1 &&
+                  ev.yaku[0].yaku_bit == MJ_YAKU_HONITSU &&
+                  ev.yaku[0].han == 13 && ev.yaku[0].confirmed == 1);
+        }
+
         /* 食い替え禁止・リーチ可否の候補制限 */
         parse("12345678912399", c);
         mj_assist_best_discard(c, NULL, 0, MJ_SUIT_MAN, dora9, 1,
@@ -1241,8 +1255,7 @@ int main(void)
         check("sideways meld tile origin aligns left and bottom", ok);
     }
 
-    /* 字牌入り (清一色の試練): rank 9=東..15=中。
-       混一色・役牌は simscore 委譲で判定する */
+    /* 字牌: rank 9=東..15=中。字一色・役牌は simscore 委譲で判定する */
     {
         MjHand hand; MjEvalContext ctx;
         int waits[MJ_RANKS];
