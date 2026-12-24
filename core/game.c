@@ -257,6 +257,8 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     }
     /* 役なし・合計0翻以下 (マイナス自作役込み) は han=0 で返る */
     if (!mj_evaluate(&h, &ctx, out) || out->han <= 0) return 0;
+    out->actual_uradora_count = ctx.uradora_count;
+    out->actual_aka_count = ctx.aka_count;
     /* オープンリーチへの振り込みは役満払い (2026-12-25 本人指示
        「オープンリーチにリーチしてないときに振ったら問題無用で
        役満」)。振り込んだ側がリーチしていないロンだけが対象で、
@@ -367,6 +369,10 @@ static void finish_ryuukyoku(MjGame *g)
     g->honba_points = 0;
     g->kyoutaku_before = g->kyoutaku;
     g->noten_penalty = 0;
+    g->shugi_gained = 0;
+    g->shugi_points = 0;
+    g->shugi_ippatsu = g->shugi_uradora = 0;
+    g->shugi_aka = g->shugi_yakuman = 0;
     g->nagashi_points[0] = g->nagashi_points[1] = 0;
     g->scores_before[0] = g->scores[0];
     g->scores_before[1] = g->scores[1];
@@ -505,6 +511,10 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->honba_points = 0;
     g->kyoutaku_before = g->kyoutaku;
     g->noten_penalty = 0;
+    g->shugi_gained = 0;
+    g->shugi_points = 0;
+    g->shugi_ippatsu = g->shugi_uradora = 0;
+    g->shugi_aka = g->shugi_yakuman = 0;
     g->nagashi_points[0] = g->nagashi_points[1] = 0;
     g->scores_before[0] = g->scores[0];
     g->scores_before[1] = g->scores[1];
@@ -533,10 +543,17 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
             g->ura_indicators[i] = deck[2 * i + 1];
         }
     }
-    /* 開始時のドラ表示枚数はルール設定 (なし/1枚/2枚) */
+    /* 開始時のドラ表示枚数はルール設定 (なし/1枚/2枚)。
+       ドラ増殖ONでは局が進むごとに+1し、開始時は最大4枚まで
+       (カンドラで最大5組)。ドラ表示なしでは増殖もしない。 */
     if (g->dora_display < 0) g->dora_display = 0;
     if (g->dora_display > 2) g->dora_display = 2;
+    if (g->round_index < 0) g->round_index = 0;
     g->dora_indicator_count = g->dora_display;
+    if (g->dora_growth && g->dora_display > 0) {
+        g->dora_indicator_count += g->round_index;
+        if (g->dora_indicator_count > 4) g->dora_indicator_count = 4;
+    }
     /* 赤5は山の中の5 (4枚) のうち aka_total 枚 (位置で同定する)。
        候補位置をシャッフルして先頭から設定枚数ぶんを赤にする。 */
     {
@@ -572,6 +589,12 @@ static void setup_common(MjGame *g, MjSuit suit, int aotenjou, int aka_total)
     g->naki_rule = MJG_NAKI_ARI;
     g->dora_display = 1;
     g->shibari = MJG_SHIBARI_NONE;
+    g->match_length = MJG_LENGTH_TONPU;
+    g->tobi_nashi = 0;
+    g->dora_growth = 0;
+    g->shugi = 0;
+    g->round_index = 0;
+    g->shugi_chips[0] = g->shugi_chips[1] = 0;
     g->local_yaku_mask = 0;
     g->scores[0] = g->scores[1] = mj_points_from_ll(
         aotenjou ? MJG_AOTENJOU_START_SCORE : MJG_START_SCORE);
@@ -593,8 +616,8 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
                      const MjgRules *rules)
 {
     static const MjgRules defaults = {
-        MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE, 0,
-        NULL, 0
+        MJG_NAKI_ARI, 1, MJG_DEFAULT_AKA, 0, MJG_SHIBARI_NONE,
+        MJG_LENGTH_TONPU, 0, 0, 0, 0, NULL, 0
     };
     if (!g) return;
     if (!rules) rules = &defaults;
@@ -606,6 +629,15 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->shibari = rules->shibari < MJG_SHIBARI_NONE ? MJG_SHIBARI_NONE
                : rules->shibari > MJG_SHIBARI_YAKUMAN ? MJG_SHIBARI_YAKUMAN
                : rules->shibari;
+    g->match_length = rules->match_length < MJG_LENGTH_ONE
+                    ? MJG_LENGTH_ONE
+                    : rules->match_length > MJG_LENGTH_ENDLESS
+                    ? MJG_LENGTH_ENDLESS : rules->match_length;
+    g->tobi_nashi = !!rules->tobi_nashi;
+    g->dora_growth = !!rules->dora_growth;
+    g->shugi = !!rules->shugi;
+    g->round_index = 0;
+    g->shugi_chips[0] = g->shugi_chips[1] = 0;
     g->local_yaku_mask = rules->local_yaku_mask & MJ_LOCAL_ALL;
     /* 自作役はポインタ+件数だけ保持する (一覧の寿命は UI 側。
        次局でも start_round は触らないので保持される) */
@@ -872,12 +904,35 @@ static void apply_win(MjGame *g, int winner, int is_tsumo, int win_tile,
     g->kyoutaku_before = g->kyoutaku;
     g->noten_penalty = 0;
     g->nagashi_points[0] = g->nagashi_points[1] = 0;
+    /* 祝儀: 一発・裏ドラ・赤ドラ各1枚、役満は倍数x10枚。
+       1枚2000点を相手から受け取り、点数へ合算する (別建てにしない)。
+       青天井でも祝儀は固定2000点/枚。 */
+    g->shugi_ippatsu = (r->yaku_mask & MJ_YAKU_IPPATSU) ? 1 : 0;
+    g->shugi_uradora = r->actual_uradora_count > 0
+                     ? r->actual_uradora_count : 0;
+    g->shugi_aka = r->actual_aka_count > 0 ? r->actual_aka_count : 0;
+    g->shugi_yakuman = r->is_yakuman && r->yakuman_count > 0
+                     ? 10 * r->yakuman_count : 0;
+    g->shugi_gained = g->shugi ? g->shugi_ippatsu + g->shugi_uradora
+                               + g->shugi_aka + g->shugi_yakuman : 0;
+    if (!g->shugi) {
+        g->shugi_ippatsu = g->shugi_uradora = 0;
+        g->shugi_aka = g->shugi_yakuman = 0;
+    }
+    g->shugi_points = g->shugi_gained * 2000;
+    g->shugi_chips[winner] += g->shugi_gained;
     g->scores[winner] = mj_points_add(g->scores[winner], pay);
     g->scores[loser] = mj_points_sub(g->scores[loser], pay);
     g->scores[winner] = mj_points_add_ll(g->scores[winner],
                                          g->honba_points);
     g->scores[loser] = mj_points_add_ll(g->scores[loser],
                                         -g->honba_points);
+    if (g->shugi_points > 0) {
+        g->scores[winner] = mj_points_add_ll(g->scores[winner],
+                                             g->shugi_points);
+        g->scores[loser] = mj_points_add_ll(g->scores[loser],
+                                            -g->shugi_points);
+    }
     g->win_points = pay;
     g->kyoutaku_gained = g->kyoutaku * 1000;
     g->scores[winner] = mj_points_add_ll(g->scores[winner],
@@ -1279,6 +1334,174 @@ int mjg_do_kan_added(MjGame *g, int rank)
     return 0;
 }
 
+
+int mjg_match_final_round(int match_length)
+{
+    switch (match_length) {
+    case MJG_LENGTH_ONE: return 0;
+    case MJG_LENGTH_TONPU: return 3;    /* 東4 */
+    case MJG_LENGTH_HANCHAN: return 7;  /* 南4 */
+    default: return -1;                 /* エンドレス */
+    }
+}
+
+int mjg_match_is_over(const MjGame *g)
+{
+    int final_round;
+    if (!g || g->phase != MJG_PHASE_OVER) return 0;
+    if (g->match_length == MJG_LENGTH_ENDLESS) return 0;
+    /* 飛び: どちらかがマイナスで終局。飛びなしでは続く */
+    if (!g->tobi_nashi &&
+        (mj_points_cmp(g->scores[0], mj_points_from_ll(0)) < 0 ||
+         mj_points_cmp(g->scores[1], mj_points_from_ll(0)) < 0))
+        return 1;
+    final_round = mjg_match_final_round(g->match_length);
+    if (final_round < 0 || g->round_index < final_round) return 0;
+    if (g->winner >= 0) {
+        if (g->winner != g->dealer) return 1;  /* 子和了で親交代=終局 */
+        /* あがりやめ: 親がトップで和了したら終局。
+           親が負けていれば連荘して逆転の機会を残す */
+        return mj_points_cmp(g->scores[g->dealer],
+                             g->scores[1 - g->dealer]) > 0;
+    }
+    /* 流局: 親が聴牌でトップなら聴牌やめ、それ以外は終局
+       (流局は親交代する現行仕様のため、親ノーテンは終局) */
+    if (g->tenpai[g->dealer] &&
+        mj_points_cmp(g->scores[g->dealer],
+                      g->scores[1 - g->dealer]) <= 0)
+        return 0;   /* 親聴牌だが負けている間は連荘扱いで続ける */
+    return 1;
+}
+
+void mjg_match_next(const MjGame *g, int *out_round_index, int *out_dealer)
+{
+    int round_index = 0, dealer = 0;
+    if (g) {
+        round_index = g->round_index < 0 ? 0 : g->round_index;
+        dealer = valid_player(g->dealer) ? g->dealer : 0;
+        if (g->winner >= 0 && g->winner == g->dealer) {
+            /* 連荘: 局は進まない */
+        } else {
+            /* 子和了・流局は親交代で次の局へ */
+            dealer = 1 - dealer;
+            round_index++;
+        }
+    }
+    if (out_round_index) *out_round_index = round_index;
+    if (out_dealer) *out_dealer = dealer;
+}
+
+/* 相手リーチに対する牌の危険度 (小さいほど安全)。
+ * 0=現物、1=筋、2=壁、3=端、4=中張。清一色36枚では字牌が無いため、
+ * 筋 (r-3/r+3 が相手の河) と壁 (隣牌が4枚見えている) で見る。 */
+static int cpu_tile_danger(const MjGame *g, int me, int rank)
+{
+    int opp = 1 - me;
+    int visible[MJ_RANKS];
+    int p, i, m;
+    if (g->discarded_mask[opp] & (1 << rank)) return 0;
+    for (i = 0; i < MJ_RANKS; i++) visible[i] = g->hands[me][i];
+    for (p = 0; p < MJG_PLAYERS; p++) {
+        int nd = clamp_count(g->discard_count[p], MJG_MAX_DISCARDS);
+        for (i = 0; i < nd; i++)
+            if (valid_rank(g->discards[p][i])) visible[g->discards[p][i]]++;
+        for (m = 0; m < clamp_count(g->meld_count[p], 4); m++) {
+            const MjMeld *meld = &g->melds[p][m];
+            if (meld->kind == MJ_MELD_CHI) {
+                for (i = 0; i < 3; i++)
+                    if (valid_rank(meld->rank + i))
+                        visible[meld->rank + i]++;
+            } else if (valid_rank(meld->rank)) {
+                visible[meld->rank] +=
+                    meld->kind == MJ_MELD_PON ? 3 : 4;
+            }
+        }
+    }
+    {
+        int dn = clamp_count(g->dora_indicator_count,
+                             MJG_MAX_DORA_INDICATORS);
+        for (i = 0; i < dn; i++)
+            if (valid_rank(g->dora_indicators[i]))
+                visible[g->dora_indicators[i]]++;
+    }
+    if ((rank >= 3 && (g->discarded_mask[opp] & (1 << (rank - 3)))) ||
+        (rank <= 5 && (g->discarded_mask[opp] & (1 << (rank + 3)))))
+        return 1;   /* 筋 */
+    if ((rank > 0 && visible[rank - 1] >= MJ_MAX_COPIES) ||
+        (rank < MJ_RANKS - 1 && visible[rank + 1] >= MJ_MAX_COPIES))
+        return 2;   /* 壁 */
+    if (rank == 0 || rank == MJ_RANKS - 1) return 3;
+    return 4;
+}
+
+int mjg_cpu_discard_decision(const MjGame *g)
+{
+    int me, opp, best_rank = -1, best_sh = 99, best_uk = -1;
+    int r, fold;
+    if (!g || !valid_player(g->turn)) return -1;
+    me = g->turn;
+    opp = 1 - me;
+    if (!mj_best_discard(g->hands[me], g->meld_count[me],
+                         &best_rank, &best_sh, &best_uk))
+        return -1;
+    if (best_rank == g->forbidden_discard) {
+        for (r = 0; r < MJ_RANKS; r++)
+            if (r != best_rank && g->hands[me][r] > 0) {
+                best_rank = r;
+                break;
+            }
+    }
+    /* 相手がリーチしていない、または自分もリーチ中なら通常どおり攻める */
+    if (!g->riichi[opp] || g->riichi[me]) return best_rank;
+    /* 降り判断: オープンリーチ (役満払い) は強く降りる。
+       2シャンテン以上は降り、テンパイは押す。
+       1シャンテンはドラ/赤があれば押す寄り、無ければ降りる。 */
+    if (g->open_riichi[opp]) fold = 1;
+    else if (best_sh >= 2) fold = 1;
+    else if (best_sh == 0) fold = 0;
+    else fold = !(mjg_dora_count(g, me) > 0 || mjg_aka_count(g, me) > 0);
+    if (!fold) {
+        /* 押す場合も、同じシャンテンで安全な牌があればそちらを選ぶ */
+        int chosen = best_rank, chosen_danger =
+            cpu_tile_danger(g, me, best_rank);
+        for (r = 0; r < MJ_RANKS; r++) {
+            int counts[MJ_RANKS], sh, danger;
+            if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            memcpy(counts, g->hands[me], sizeof(counts));
+            counts[r]--;
+            sh = mj_shanten(counts, g->meld_count[me]);
+            if (sh != best_sh) continue;
+            danger = cpu_tile_danger(g, me, r);
+            if (danger < chosen_danger) {
+                chosen = r;
+                chosen_danger = danger;
+            }
+        }
+        return chosen;
+    }
+    /* 降り: 危険度最優先、同危険度ではシャンテンが小さい牌 */
+    {
+        int chosen = -1, chosen_danger = 99, chosen_sh = 99;
+        for (r = 0; r < MJ_RANKS; r++) {
+            int counts[MJ_RANKS], sh, danger;
+            if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            memcpy(counts, g->hands[me], sizeof(counts));
+            counts[r]--;
+            sh = mj_shanten(counts, g->meld_count[me]);
+            danger = cpu_tile_danger(g, me, r);
+            if (danger < chosen_danger ||
+                (danger == chosen_danger && sh < chosen_sh)) {
+                chosen = r;
+                chosen_danger = danger;
+                chosen_sh = sh;
+            }
+        }
+        return chosen >= 0 ? chosen : best_rank;
+    }
+}
+
 /* 鳴いた後の最善シャンテン (鳴いて1枚切った後) */
 static int shanten_after_call(const MjGame *g, int me, int remove1, int remove2)
 {
@@ -1311,6 +1534,11 @@ MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
     if (!valid_player(me) || !valid_rank(g->last_discard))
         return MJG_ACT_PASS;
     cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);
+    /* 相手リーチ中は、テンパイでない限り鳴いて手を開かない。
+       オープンリーチ相手はテンパイでも鳴かない (役満払い回避)。 */
+    if (g->riichi[1 - me] && !g->riichi[me] &&
+        (g->open_riichi[1 - me] || cur_sh > 0))
+        return MJG_ACT_PASS;
     best_sh = cur_sh;
     if (g->call_options & MJG_CALL_KAN) {
         int counts[MJ_RANKS];
@@ -1367,6 +1595,10 @@ int mjg_cpu_kan_decision(const MjGame *g)
     int cur_sh;
     if (!g || !valid_player(g->turn)) return -1;
     me = g->turn;
+    /* 相手リーチ中はテンパイでない限りカンしない (ドラを増やさない) */
+    if (g->riichi[1 - me] && !g->riichi[me] &&
+        mj_shanten(g->hands[me], g->meld_count[me]) > 0)
+        return -1;
     n = mjg_kan_options(g, opts);
     if (n == 0) return -1;
     cur_sh = mj_shanten(g->hands[me], g->meld_count[me]);

@@ -233,6 +233,8 @@ typedef struct {
     int dora_count;     /* 翻に含めたドラ枚数 (役満時は 0) */
     int uradora_count;  /* 翻に含めた裏ドラ枚数 (役満時は 0) */
     int aka_count;      /* 翻に含めた赤ドラ枚数 (役満時は 0) */
+    int actual_uradora_count; /* 役満時も含めた実際の裏ドラ枚数 (祝儀用) */
+    int actual_aka_count;     /* 役満時も含めた実際の赤ドラ枚数 (祝儀用) */
     int aotenjou;       /* 青天井で計算したなら 1 (表示用) */
     uint32_t custom_mask; /* 成立した自作役 (custom の添字ビット)。
                              通常役満時はマイナス自作役も残る (無効表示用)。

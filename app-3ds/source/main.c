@@ -744,7 +744,8 @@ typedef enum {
     UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS, UI_SIM,
     UI_NANIKIRU, /* 何切る (1人モード) */
     UI_MACHIATE, /* 待ち牌あて (1人モード) */
-    UI_HO17     /* 17歩 (2人モード) */
+    UI_HO17,    /* 17歩 (2人モード) */
+    UI_MATCH_END /* 終局 (順位・最終点・通算成績) */
 } UiState;
 
 static UiState g_ui = UI_PLAYERS;
@@ -760,6 +761,10 @@ static int g_rules_focus = 0;           /* 0..2=行 3=◀ 4=対局開始 5=▶ (
 static int g_rule_naki = MJG_NAKI_ARI;  /* 鳴き (対局ルール) */
 static int g_rule_dora = 1;             /* ドラ表示 0/1/2 */
 static int g_rule_shibari = MJG_SHIBARI_1HAN; /* 和了縛り (標準プリセット) */
+static int g_rule_length = MJG_LENGTH_TONPU; /* 対局の長さ (既定は東風) */
+static int g_rule_tobi_nashi = 0;       /* 飛びなし */
+static int g_rule_dora_growth = 0;      /* ドラ増殖 */
+static int g_rule_shugi = 0;            /* 祝儀 */
 static MjLocalMask g_local_yaku_mask = 0; /* 使用するローカル役56種 (役ごとにON/OFF) */
 static int g_local_sel = 0;             /* ローカル役一覧の選択 (0..55=既存、
                                          * 56..=自作、末尾=「作る」行) */
@@ -788,6 +793,10 @@ static int g_fx_frame = 0;      /* 結果演出の経過フレーム */
 static int g_fx_total = 0;      /* 結果演出の総フレーム */
 static int g_fx_yaku_n = 0;     /* 役一覧の行数 (演出の時間配分用) */
 static void enter_result(void);
+static int g_match_wins[2] = {0, 0};    /* 通算成績: 和了回数 */
+static int g_match_rounds = 0;          /* 通算成績: 局数 */
+static MjPoints g_match_best_points;    /* 通算成績: 最高打点 */
+static int g_result_counted = 0;        /* この結果を成績へ反映済みか */
 static int g_last_phase = -1;
 static int g_last_turn = -1;
 static char g_msg[128] = "";
@@ -918,6 +927,10 @@ static void settings_save(void)
     fprintf(f, "rule_naki=%d\n", g_rule_naki);
     fprintf(f, "rule_dora=%d\n", g_rule_dora);
     fprintf(f, "rule_shibari=%d\n", g_rule_shibari);
+    fprintf(f, "rule_length=%d\n", g_rule_length);
+    fprintf(f, "rule_tobi_nashi=%d\n", g_rule_tobi_nashi);
+    fprintf(f, "rule_dora_growth=%d\n", g_rule_dora_growth);
+    fprintf(f, "rule_shugi=%d\n", g_rule_shugi);
     fprintf(f, "local_yaku_mask=%llu\n",
             (unsigned long long)g_local_yaku_mask);
     fprintf(f, "nanikiru_diff=%d\n", g_nani_diff_sel);
@@ -1057,6 +1070,16 @@ static void settings_load(void)
             g_rule_shibari = (v >= MJG_SHIBARI_NONE &&
                               v <= MJG_SHIBARI_YAKUMAN)
                            ? v : MJG_SHIBARI_1HAN;
+        else if (settings_parse_int(line, "rule_length", &v))
+            g_rule_length = (v >= MJG_LENGTH_ONE &&
+                             v <= MJG_LENGTH_ENDLESS)
+                          ? v : MJG_LENGTH_TONPU;
+        else if (settings_parse_int(line, "rule_tobi_nashi", &v))
+            g_rule_tobi_nashi = !!v;
+        else if (settings_parse_int(line, "rule_dora_growth", &v))
+            g_rule_dora_growth = !!v;
+        else if (settings_parse_int(line, "rule_shugi", &v))
+            g_rule_shugi = !!v;
         else if (settings_parse_int(line, "nanikiru_diff", &v))
             g_nani_diff_sel = (v >= 0 && v <= 2) ? v : MJ_NANIKIRU_NORMAL;
         else if (settings_parse_int(line, "nanikiru_best_score0", &v))
@@ -1176,9 +1199,18 @@ static void start_game(void)
     rules.aka_total = g_aka_count;
     rules.aotenjou = g_aotenjou;
     rules.shibari = g_rule_shibari;
+    rules.match_length = g_rule_length;
+    rules.tobi_nashi = g_rule_tobi_nashi;
+    rules.dora_growth = g_rule_dora_growth;
+    rules.shugi = g_rule_shugi;
     rules.local_yaku_mask = g_local_yaku_mask;
     rules.custom = g_custom_yaku;
     rules.custom_count = g_custom_count;
+    g_dealer = 0;   /* 東1局はプレイヤーが親 */
+    g_match_wins[0] = g_match_wins[1] = 0;
+    g_match_rounds = 0;
+    g_match_best_points = mj_points_from_ll(0);
+    g_result_counted = 0;
     mjg_setup_rules(&g_game, (MjSuit)g_suit_sel, g_dealer, next_seed(),
                     &rules);
     g_game.call_enabled[0] = !g_naki_nashi;
@@ -1196,17 +1228,23 @@ static void start_game(void)
 
 static void rematch(void)
 {
-    /* 勝者が親なら連荘、子が勝てば親交代。流局も親交代 (v1 の割り切り) */
-    if (g_game.winner >= 0 && g_game.winner != g_game.dealer)
-        g_dealer = 1 - g_game.dealer;
-    else if (g_game.winner < 0)
-        g_dealer = 1 - g_game.dealer;
+    /* 連荘では局が進まず、子和了・流局では親交代で次の局へ */
+    {
+        int next_round;
+        mjg_match_next(&g_game, &next_round, &g_dealer);
+        g_game.round_index = next_round;
+    }
+    g_result_counted = 0;
     /* 次局からルール設定の現在値を反映する */
     g_game.aka_total = g_aka_count;
     g_game.aotenjou = g_aotenjou;
     g_game.naki_rule = g_rule_naki;
     g_game.dora_display = g_rule_dora;
     g_game.shibari = g_rule_shibari;
+    g_game.match_length = g_rule_length;
+    g_game.tobi_nashi = g_rule_tobi_nashi;
+    g_game.dora_growth = g_rule_dora_growth;
+    g_game.shugi = g_rule_shugi;
     g_game.local_yaku_mask = g_local_yaku_mask;
     g_game.custom = g_custom_yaku;
     g_game.custom_count = g_custom_count;
@@ -1285,7 +1323,7 @@ static void cpu_act(void)
     }
     {
         int kan_rank = mjg_cpu_kan_decision(g);
-        int d, sh, uk;
+        int d;
         if (kan_rank >= 0) {
             int ok = (g->hands[1][kan_rank] == 4)
                 ? mjg_do_kan_closed(g, kan_rank)
@@ -1296,12 +1334,8 @@ static void cpu_act(void)
                 return;
             }
         }
-        if (mj_best_discard(g->hands[1], g->meld_count[1], &d, &sh, &uk)) {
-            if (d == g->forbidden_discard) {
-                int rr;
-                for (rr = 0; rr < MJ_RANKS; rr++)
-                    if (rr != d && g->hands[1][rr] > 0) { d = rr; break; }
-            }
+        d = mjg_cpu_discard_decision(g);
+        if (d >= 0) {
             if (mjg_discard(g, d)) {
                 play_se(SE_DAHAI);
                 set_msg("CPU: %d%s を捨てた", d + 1, suit_kanji(g->suit));
@@ -2347,7 +2381,7 @@ static void local_set_filtered(int on)
  * は使用色以外の6項目に効く。値を個別に変えると自動でカスタム表示。
  * 青天井・赤ドラは歯車設定と同じ変数を共有する。
  */
-#define RULE_COUNT 7
+#define RULE_COUNT 11
 #define RULE_PER_PAGE 3
 #define RULE_ROW_X 16
 #define RULE_ROW_W 288
@@ -2396,15 +2430,34 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "ローカル役を役ごとに切り替えます。",
       "自作役の作成と編集もここから行えます。",
       "点数計算にも同じ設定が効きます。" },
+    { "対局の長さ", 4, { "1局", "東風", "半荘", "エンドレス" },
+      "東風は東4まで、半荘は南4までです。",
+      "エンドレスは飛びなしで続き、",
+      "結果画面からいつでも終局できます。" },
+    { "飛び", 2, { "あり", "なし" },
+      "ありでは持ち点がマイナスになると",
+      "その時点で終局します。なしでは",
+      "マイナスのまま対局が続きます。" },
+    { "ドラ増殖", 2, { "OFF", "ON" },
+      "局が進むごとに開始時のドラ表示が",
+      "1枚ずつ増えます。開始時は最大4枚、",
+      "カンドラで最大5組まで増えます。" },
+    { "祝儀", 2, { "OFF", "ON" },
+      "一発・裏ドラ・赤ドラで各1枚、",
+      "役満で10枚の祝儀が付きます。",
+      "1枚2000点を点数に合算します。" },
 };
 
-/* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り)。
- * ローカル役は標準・硬派で全OFF、インフレで全ON。個別に変えると
- * カスタム表示になる。 */
-static const int g_presets[3][5] = {
-    { MJG_NAKI_ARI,       1, 1, 0, MJG_SHIBARI_1HAN },   /* 標準 */
-    { MJG_NAKI_ANKAN_ONLY, 0, 0, 0, MJG_SHIBARI_MANGAN }, /* 硬派 */
-    { MJG_NAKI_ARI,       2, 4, 1, MJG_SHIBARI_NONE },   /* インフレ */
+/* プリセット値 (鳴き/ドラ表示/赤ドラ/青天井/和了縛り/長さ/飛びなし/
+ * ドラ増殖/祝儀)。ローカル役は標準・硬派で全OFF、インフレで全ON。
+ * 個別に変えるとカスタム表示になる。 */
+static const int g_presets[3][9] = {
+    { MJG_NAKI_ARI, 1, 1, 0, MJG_SHIBARI_1HAN,
+      MJG_LENGTH_TONPU, 0, 0, 0 },                       /* 標準 */
+    { MJG_NAKI_ANKAN_ONLY, 0, 0, 0, MJG_SHIBARI_MANGAN,
+      MJG_LENGTH_HANCHAN, 0, 0, 0 },                     /* 硬派 */
+    { MJG_NAKI_ARI, 2, 4, 1, MJG_SHIBARI_NONE,
+      MJG_LENGTH_TONPU, 1, 1, 1 },                       /* インフレ */
 };
 static const MjLocalMask g_preset_local_masks[3] = {
     0, 0, MJ_LOCAL_ALL
@@ -2422,6 +2475,10 @@ static int rule_value(int row)
     case 3: return g_aka_count;
     case 4: return g_aotenjou;
     case 5: return g_rule_shibari;
+    case 7: return g_rule_length;
+    case 8: return g_rule_tobi_nashi;
+    case 9: return g_rule_dora_growth;
+    case 10: return g_rule_shugi;
     default: return 0;   /* ローカル役は個別設定画面で変更する */
     }
 }
@@ -2438,6 +2495,10 @@ static void rule_set_value(int row, int val)
     case 3: g_aka_count = val; break;
     case 4: g_aotenjou = val; break;
     case 5: g_rule_shibari = val; break;
+    case 7: g_rule_length = val; break;
+    case 8: g_rule_tobi_nashi = val; break;
+    case 9: g_rule_dora_growth = val; break;
+    case 10: g_rule_shugi = val; break;
     default: return;     /* ローカル役は個別設定画面で変更する */
     }
     settings_save();
@@ -2453,6 +2514,10 @@ static int preset_current(void)
             g_aka_count == g_presets[p][2] &&
             g_aotenjou == g_presets[p][3] &&
             g_rule_shibari == g_presets[p][4] &&
+            g_rule_length == g_presets[p][5] &&
+            g_rule_tobi_nashi == g_presets[p][6] &&
+            g_rule_dora_growth == g_presets[p][7] &&
+            g_rule_shugi == g_presets[p][8] &&
             g_local_yaku_mask == g_preset_local_masks[p])
             return p;
     }
@@ -2467,6 +2532,10 @@ static void preset_apply(int p)
     g_aka_count = g_presets[p][2];
     g_aotenjou = g_presets[p][3];
     g_rule_shibari = g_presets[p][4];
+    g_rule_length = g_presets[p][5];
+    g_rule_tobi_nashi = g_presets[p][6];
+    g_rule_dora_growth = g_presets[p][7];
+    g_rule_shugi = g_presets[p][8];
     g_local_yaku_mask = g_preset_local_masks[p];
     settings_save();
 }
@@ -2493,13 +2562,18 @@ static void draw_rules_top(void)
                      local_inuse_count(), local_total_count());
         else
             local_buf[0] = '\0';
-        snprintf(buf, sizeof(buf), "%s / 鳴き%s / ドラ%s / 赤ドラ%s / 縛り%s%s%s",
+        snprintf(buf, sizeof(buf),
+                 "%s / %s / 飛び%s / 鳴き%s / ドラ%s%s / 赤%s / 縛り%s%s%s%s",
                  suit_name_jp((MjSuit)g_suit_sel),
+                 g_rule_defs[7].opts[g_rule_length],
+                 g_rule_defs[8].opts[g_rule_tobi_nashi],
                  g_rule_defs[1].opts[g_rule_naki],
                  g_rule_defs[2].opts[g_rule_dora],
+                 g_rule_dora_growth ? "+増殖" : "",
                  g_rule_defs[3].opts[g_aka_count],
                  g_rule_defs[5].opts[g_rule_shibari],
                  g_aotenjou ? " / 青天井" : "",
+                 g_rule_shugi ? " / 祝儀" : "",
                  local_buf);
         draw_text_fit(24, 190, 352, 0.5f, COL_WHITE, buf);
     }
@@ -4315,6 +4389,23 @@ static void draw_melds(const MjGame *g, int player, float right_x, float y,
     }
 }
 
+/* 局表示 (東1局〜北4局を繰り返す。連荘では進まない) */
+static void round_label(char *buf, size_t size, int round_index)
+{
+    static const char *const winds[4] = { "東", "南", "西", "北" };
+    int idx = round_index < 0 ? 0 : round_index;
+    snprintf(buf, size, "%s%d局", winds[(idx / 4) % 4], idx % 4 + 1);
+}
+static const char *match_length_name(int length)
+{
+    switch (length) {
+    case MJG_LENGTH_ONE: return "1局";
+    case MJG_LENGTH_HANCHAN: return "半荘";
+    case MJG_LENGTH_ENDLESS: return "エンドレス";
+    default: return "東風";
+    }
+}
+
 static void draw_game_top(void)
 {
     MjGame *g = &g_game;
@@ -4335,6 +4426,12 @@ static void draw_game_top(void)
     draw_text(6, 196, 0.5f, COL_WHITE, "東 あなた %s%s", fmt_points(g->scores[0]),
               g->riichi[0] ? " [リーチ]" : "");
     draw_text(330, 2, 0.5f, COL_WHITE, "親: %s", g->dealer == 0 ? "あなた" : "CPU");
+    if (g->shugi) {
+        char sbuf[64];
+        snprintf(sbuf, sizeof(sbuf), "祝儀 あなた%d枚 CPU%d枚",
+                 g->shugi_chips[0], g->shugi_chips[1]);
+        draw_text_fit(252, 24, 142, 0.45f, COL_ACCENT, sbuf);
+    }
 
     /* ドラ表示牌 (左上)。ドラ表示なしのルールでは「ドラなし」 */
     if (g->dora_display > 0) {
@@ -4380,8 +4477,12 @@ static void draw_game_top(void)
                       CENTER_SIZE + 3, CENTER_SIZE + 3, 12, COL_ACCENT);
     draw_rounded_rect(CENTER_X, CENTER_Y, CENTER_SIZE, CENTER_SIZE, 11,
                       COL_PANEL);
-    draw_head_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%sの対局",
-                     suit_name_jp(g->suit));
+    {
+        char rbuf[32];
+        round_label(rbuf, sizeof(rbuf), g->round_index);
+        draw_head_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%s",
+                         rbuf);
+    }
     draw_text_center(200, CENTER_Y + 44, 0.55f, COL_WHITE, "山 残り %d",
                      mjg_wall_remaining(g));
     if (g->honba > 0)
@@ -5036,6 +5137,16 @@ static int result_fx_total_calc(void)
 
 static void enter_result(void)
 {
+    if (!g_result_counted) {
+        g_result_counted = 1;
+        g_match_rounds++;
+        if (g_game.winner >= 0) {
+            g_match_wins[g_game.winner]++;
+            if (mj_points_cmp(g_game.win_points,
+                              g_match_best_points) > 0)
+                g_match_best_points = g_game.win_points;
+        }
+    }
     /* 手牌オープン -> 呑太鼓 -> 点棒の支払い、の順に鳴らす */
     play_se(SE_OPEN);
     if (g_game.winner >= 0) {
@@ -5773,7 +5884,7 @@ static void draw_result_bottom(void)
     MjGame *g = &g_game;
     float move_alpha = fx_progress(fx_count_start() + 28, 18);
     float btn_alpha = fx_progress(fx_count_start() + 40, 16);
-    char buf[160];
+    char buf[256];
     int stacked = 0, p;
 
     draw_result_bg(320);
@@ -5843,7 +5954,32 @@ static void draw_result_bottom(void)
             snprintf(buf, sizeof(buf), "供託 0本 / 本場 0");
         draw_text_center_fit(160, 146, 292, 0.48f,
                              fx_col(0x9D, 0xB8, 0xAB, move_alpha), buf);
-        if (g->win_result.aotenjou)
+        if (g->shugi && g->shugi_gained > 0) {
+            /* 祝儀内訳 (一発・裏ドラ・赤ドラ・役満) */
+            char parts[160] = "";
+            if (g->shugi_ippatsu)
+                snprintf(parts + strlen(parts),
+                         sizeof(parts) - strlen(parts), "一発%d枚 ",
+                         g->shugi_ippatsu);
+            if (g->shugi_uradora)
+                snprintf(parts + strlen(parts),
+                         sizeof(parts) - strlen(parts), "裏ドラ%d枚 ",
+                         g->shugi_uradora);
+            if (g->shugi_aka)
+                snprintf(parts + strlen(parts),
+                         sizeof(parts) - strlen(parts), "赤ドラ%d枚 ",
+                         g->shugi_aka);
+            if (g->shugi_yakuman)
+                snprintf(parts + strlen(parts),
+                         sizeof(parts) - strlen(parts), "役満%d枚 ",
+                         g->shugi_yakuman);
+            snprintf(buf, sizeof(buf), "祝儀 %s= %d枚 +%s点",
+                     parts, g->shugi_gained,
+                     fmt_points(mj_points_from_ll(g->shugi_points)));
+            draw_text_center_fit(160, 164, 292, 0.44f,
+                                 fx_col(0xF6, 0xE3, 0xA1, move_alpha),
+                                 buf);
+        } else if (g->win_result.aotenjou)
             draw_text_center_fit(
                 160, 164, 292, 0.42f, fx_col(0x9D, 0xB8, 0xAB, move_alpha),
                 (g->win_result.yaku_mask & MJ_YAKU_KAZOE)
@@ -5868,23 +6004,86 @@ static void draw_result_bottom(void)
                          fx_col(0x9D, 0xB8, 0xAB, move_alpha), "%s", buf);
     }
 
-    /* 次局へ / 終了ボタン */
+    /* 次局へ / 終局へ / 終了ボタン。終局条件を満たしたら次局は出さない。
+       エンドレスは次局へと終局へを選べる。 */
     if (btn_alpha > 0.01f) {
+        int match_over = mjg_match_is_over(g);
+        const char *left_label = match_over ? "終局へ (A)" : "次局へ (A)";
+        const char *right_label =
+            (!match_over && g->match_length == MJG_LENGTH_ENDLESS)
+                ? "終局へ (B)" : "終了 (B)";
         float dy = (1.0f - btn_alpha) * 10.0f;
         draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 1);
         draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
-                         fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "次局へ (A)");
+                         fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "%s",
+                         left_label);
         draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 0);
         draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
-                         fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "終了 (B)");
+                         fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "%s",
+                         right_label);
     }
     if (g_fx_frame < g_fx_total)
         draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
                          "ボタンでスキップ");
+}
+
+
+/* ---------- 描画: 終局 ---------- */
+static void draw_match_end_top(void)
+{
+    MjGame *g = &g_game;
+    int player_first = mj_points_cmp(g->scores[0], g->scores[1]) >= 0;
+    char buf[160];
+    draw_result_bg(400);
+    draw_head_center(200, 18, 0.9f, COL_ACCENT, "終局");
+    draw_text_center_fit(200, 58, 352, 0.5f, COL_DIM_TEXT,
+                         match_length_name(g->match_length));
+    draw_plate(40, 84, 320, 104, 0);
+    snprintf(buf, sizeof(buf), "1位  %s  %s点",
+             player_first ? "あなた" : "CPU",
+             fmt_points(g->scores[player_first ? 0 : 1]));
+    draw_head_center(200, 100, 0.68f, COL_ACCENT, "%s", buf);
+    snprintf(buf, sizeof(buf), "2位  %s  %s点",
+             player_first ? "CPU" : "あなた",
+             fmt_points(g->scores[player_first ? 1 : 0]));
+    draw_text_center_fit(200, 140, 300, 0.58f, COL_WHITE, buf);
+    if (mj_points_cmp(g->scores[0], g->scores[1]) == 0)
+        draw_text_center(200, 166, 0.48f, COL_DIM_TEXT, "同点です");
+    draw_text_center_fit(200, 202, 352, 0.48f, COL_DIM_TEXT,
+                         g->match_length == MJG_LENGTH_ENDLESS
+                             ? "エンドレスを終了しました"
+                             : g->tobi_nashi ? "飛びなしで最後まで対局しました"
+                                             : "対局が終了しました");
+}
+
+static void draw_match_end_bottom(void)
+{
+    MjGame *g = &g_game;
+    char buf[192];
+    draw_result_bg(320);
+    draw_head_center(160, 14, 0.65f, COL_ACCENT, "通算成績");
+    draw_plate(24, 48, 272, 104, 0);
+    snprintf(buf, sizeof(buf), "局数 %d局 / 和了 あなた%d回 CPU%d回",
+             g_match_rounds, g_match_wins[0], g_match_wins[1]);
+    draw_text_center_fit(160, 62, 252, 0.5f, COL_WHITE, buf);
+    snprintf(buf, sizeof(buf), "最高打点 %s点",
+             fmt_points(g_match_best_points));
+    draw_text_center_fit(160, 90, 252, 0.5f, COL_WHITE, buf);
+    if (g->shugi) {
+        snprintf(buf, sizeof(buf), "祝儀通算 あなた%d枚 CPU%d枚",
+                 g->shugi_chips[0], g->shugi_chips[1]);
+        draw_text_center_fit(160, 118, 252, 0.5f, COL_ACCENT, buf);
+    }
+    draw_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 1);
+    draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
+                     RESULT_BTN_Y + 9, 0.62f, COL_WHITE, "もう一度 (A)");
+    draw_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 0);
+    draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
+                     RESULT_BTN_Y + 9, 0.62f, COL_ACCENT, "終了 (B)");
 }
 
 /* ---------- 描画: アップデート / 好きなバージョン取得 (v1.18) ---------- */
@@ -10006,6 +10205,20 @@ int main(int argc, char *argv[])
             } else {
                 update_game(down, touch_down, tx, ty);
             }
+        } else if (g_ui == UI_MATCH_END) {
+            if (down & KEY_A) start_game();
+            else if (down & KEY_B) g_ui = UI_PLAYERS;
+            else if (touch_down) {
+                if (tx >= RESULT_BTN_X0 &&
+                    tx < RESULT_BTN_X0 + RESULT_BTN_W &&
+                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H)
+                    start_game();
+                else if (tx >= RESULT_BTN_X1 &&
+                         tx < RESULT_BTN_X1 + RESULT_BTN_W &&
+                         ty >= RESULT_BTN_Y &&
+                         ty < RESULT_BTN_Y + RESULT_BTN_H)
+                    g_ui = UI_PLAYERS;
+            }
         } else if (g_ui == UI_RESULT) {
             if (g_fx_frame < g_fx_total) {
                 /* 演出中: 任意ボタン/タッチでスキップ (その入力では
@@ -10020,18 +10233,31 @@ int main(int argc, char *argv[])
                                               i * fx_yaku_interval())
                             play_se(SE_DAHAI);
                 }
-            } else if (down & KEY_A) rematch();
-            else if (down & KEY_B) g_ui = UI_PLAYERS;
-            else if (touch_down) {
+            } else if (down & KEY_A) {
+                if (mjg_match_is_over(&g_game)) g_ui = UI_MATCH_END;
+                else rematch();
+            } else if (down & KEY_B) {
+                if (!mjg_match_is_over(&g_game) &&
+                    g_game.match_length == MJG_LENGTH_ENDLESS)
+                    g_ui = UI_MATCH_END;
+                else
+                    g_ui = UI_PLAYERS;
+            } else if (touch_down) {
                 if (tx >= RESULT_BTN_X0 &&
                     tx < RESULT_BTN_X0 + RESULT_BTN_W &&
-                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H)
-                    rematch();
-                else if (tx >= RESULT_BTN_X1 &&
+                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H) {
+                    if (mjg_match_is_over(&g_game)) g_ui = UI_MATCH_END;
+                    else rematch();
+                } else if (tx >= RESULT_BTN_X1 &&
                          tx < RESULT_BTN_X1 + RESULT_BTN_W &&
                          ty >= RESULT_BTN_Y &&
-                         ty < RESULT_BTN_Y + RESULT_BTN_H)
-                    g_ui = UI_PLAYERS;
+                         ty < RESULT_BTN_Y + RESULT_BTN_H) {
+                    if (!mjg_match_is_over(&g_game) &&
+                        g_game.match_length == MJG_LENGTH_ENDLESS)
+                        g_ui = UI_MATCH_END;
+                    else
+                        g_ui = UI_PLAYERS;
+                }
             }
         }
 
@@ -10055,6 +10281,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_HO17) draw_ho17_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
+        else if (g_ui == UI_MATCH_END) draw_match_end_top();
         else draw_result_top();
 
         C2D_TargetClear(g_bottom, COL_BG_BOT);
@@ -10072,6 +10299,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_HO17) draw_ho17_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();
+        else if (g_ui == UI_MATCH_END) draw_match_end_bottom();
         else draw_result_bottom();
         C3D_FrameEnd(0);
     }

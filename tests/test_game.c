@@ -1357,6 +1357,116 @@ int main(void)
         CHECK((r.local_yaku_mask & MJ_LOCAL_KEPPAIHOU) != 0);
     }
 
+
+    {
+        MjgRules rules;
+        MjGame g;
+        int next_round, next_dealer;
+        /* 対局の長さ・飛びなし・ドラ増殖 (v1.26.5) */
+        memset(&rules, 0, sizeof(rules));
+        rules.naki = MJG_NAKI_ARI;
+        rules.dora_display = 1;
+        rules.aka_total = 1;
+        rules.shibari = MJG_SHIBARI_1HAN;
+        rules.match_length = MJG_LENGTH_TONPU;
+        rules.dora_growth = 1;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12650u, &rules);
+        CHECK(g.round_index == 0 && g.dora_indicator_count == 1);
+        g.round_index = 1; mjg_next_round(&g, 1, 12651u);
+        CHECK(g.dora_indicator_count == 2);
+        g.round_index = 9; mjg_next_round(&g, 0, 12652u);
+        CHECK(g.dora_indicator_count == 4);  /* 開始時は最大4枚 */
+        CHECK(mjg_match_final_round(MJG_LENGTH_ONE) == 0);
+        CHECK(mjg_match_final_round(MJG_LENGTH_TONPU) == 3);
+        CHECK(mjg_match_final_round(MJG_LENGTH_HANCHAN) == 7);
+        CHECK(mjg_match_final_round(MJG_LENGTH_ENDLESS) == -1);
+        /* 飛びありはマイナスで終局、飛びなし/エンドレスは続く */
+        g.phase = MJG_PHASE_OVER; g.winner = 0; g.dealer = 0;
+        g.round_index = 0;
+        g.scores[0] = mj_points_from_ll(60000);
+        g.scores[1] = mj_points_from_ll(-10000);
+        g.tobi_nashi = 0;
+        CHECK(mjg_match_is_over(&g));
+        g.tobi_nashi = 1;
+        CHECK(!mjg_match_is_over(&g));
+        g.tobi_nashi = 0; g.match_length = MJG_LENGTH_ENDLESS;
+        CHECK(!mjg_match_is_over(&g));
+        /* オーラス子和了は終局、親トップ和了はあがりやめ */
+        g.match_length = MJG_LENGTH_TONPU; g.round_index = 3;
+        g.scores[0] = mj_points_from_ll(20000);
+        g.scores[1] = mj_points_from_ll(30000);
+        g.dealer = 0; g.winner = 1;
+        CHECK(mjg_match_is_over(&g));
+        g.winner = 0;
+        CHECK(!mjg_match_is_over(&g));  /* 親が負けているので連荘 */
+        g.scores[0] = mj_points_from_ll(40000);
+        g.scores[1] = mj_points_from_ll(10000);
+        CHECK(mjg_match_is_over(&g));
+        /* 連荘では局が進まず、子和了/流局では進む */
+        g.round_index = 2; g.dealer = 1; g.winner = 1;
+        mjg_match_next(&g, &next_round, &next_dealer);
+        CHECK(next_round == 2 && next_dealer == 1);
+        g.winner = 0;
+        mjg_match_next(&g, &next_round, &next_dealer);
+        CHECK(next_round == 3 && next_dealer == 0);
+        g.winner = -1;
+        mjg_match_next(&g, &next_round, &next_dealer);
+        CHECK(next_round == 3 && next_dealer == 0);
+    }
+    {
+        MjGame g;
+        /* 祝儀: 役満10枚 + 裏ドラ/赤ドラも数えて2000点/枚を合算 */
+        setup_pay_case(&g, 0, 1, 1);
+        g.shugi = 1;
+        g.riichi[0] = 1; g.ippatsu[0] = 1;
+        g.ura_indicators[0] = 0;      /* 裏ドラ2 (手に2が1枚) */
+        g.red_in_hand[0] = 1;         /* 赤5が1枚 */
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.shugi_yakuman == 10);
+        CHECK(g.shugi_ippatsu == 1 && g.shugi_uradora == 1 &&
+              g.shugi_aka == 1);
+        CHECK(g.shugi_gained == 13 && g.shugi_points == 26000);
+        CHECK(g.shugi_chips[0] == 13);
+        /* 親役満48000 + 祝儀26000 (供託・本場なし) */
+        CHECK(mj_points_eq_ll(g.scores[0], MJG_START_SCORE + 74000));
+        CHECK(mj_points_eq_ll(g.scores[1], MJG_START_SCORE - 74000));
+        /* 祝儀OFFでは加算しない */
+        setup_pay_case(&g, 0, 1, 1);
+        g.shugi = 0;
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.shugi_gained == 0 && g.shugi_points == 0);
+        CHECK(mj_points_eq_ll(g.scores[0], MJG_START_SCORE + 48000));
+    }
+    {
+        MjGame g;
+        int d;
+        /* CPU降り: 相手リーチで遠い手は現物を切る */
+        mjg_setup(&g, MJ_SUIT_MAN, 0, 12653u);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        /* CPU: 1111444477779 + 5 (遠い手、現物は1) */
+        g.hands[1][0] = 4; g.hands[1][3] = 4; g.hands[1][6] = 4;
+        g.hands[1][8] = 1; g.hands[1][4] = 1;
+        g.discard_count[0] = 1; g.discards[0][0] = 0;
+        g.discarded_mask[0] = 1 << 0;
+        g.riichi[0] = 1;
+        g.turn = 1; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 4;
+        g.forbidden_discard = -1;
+        d = mjg_cpu_discard_decision(&g);
+        CHECK(d == 0);
+        /* 相手がリーチしていなければ通常の最善切り (現物に縛られない) */
+        g.riichi[0] = 0;
+        d = mjg_cpu_discard_decision(&g);
+        CHECK(d >= 0 && g.hands[1][d] > 0);
+        /* 相手リーチ中は遠い手で鳴かない */
+        g.riichi[0] = 1;
+        g.phase = MJG_PHASE_RON_CHECK;
+        g.call_candidate = 1; g.last_discarder = 0; g.last_discard = 0;
+        g.call_options = MJG_CALL_PON;
+        CHECK(mjg_cpu_call_decision(&g, NULL) == MJG_ACT_PASS);
+    }
+
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

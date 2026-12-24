@@ -53,6 +53,12 @@ enum {
     MJG_NAKI_NASHI = 2
 };
 enum {
+    MJG_LENGTH_ONE = 0,      /* 1局 */
+    MJG_LENGTH_TONPU = 1,    /* 東風 (東1〜東4) */
+    MJG_LENGTH_HANCHAN = 2,  /* 半荘 (東1〜南4) */
+    MJG_LENGTH_ENDLESS = 3   /* エンドレス (飛びなし) */
+};
+enum {
     MJG_SHIBARI_NONE = 0,
     MJG_SHIBARI_1HAN = 1,
     MJG_SHIBARI_2HAN = 2,
@@ -66,6 +72,10 @@ typedef struct {
     int aka_total;      /* 赤ドラ枚数 0〜4 */
     int aotenjou;       /* 青天井なら 1 */
     int shibari;        /* MJG_SHIBARI_* */
+    int match_length;   /* MJG_LENGTH_* */
+    int tobi_nashi;     /* 1なら持ち点がマイナスでも終局しない */
+    int dora_growth;    /* 1なら局が進むごとに開始時ドラ表示+1 (最大4枚) */
+    int shugi;          /* 1なら祝儀 (1枚2000点) を精算に合算 */
     MjLocalMask local_yaku_mask; /* 有効なローカル役 (MJ_LOCAL_*、役ごとに切り替え) */
     const CustomYaku *custom; /* 自作ローカル役の一覧 (寿命は UI 側が
                                  対局中保持する) */
@@ -148,6 +158,12 @@ typedef struct {
     int naki_rule;                  /* MJG_NAKI_* (対局ルール、全員対象) */
     int dora_display;               /* 開始時のドラ表示枚数 0/1/2 (0=ドラなし) */
     int shibari;                    /* MJG_SHIBARI_* (和了縛り) */
+    int match_length;               /* MJG_LENGTH_* (対局の長さ) */
+    int tobi_nashi;                 /* 飛びなしなら 1 */
+    int dora_growth;                /* ドラ増殖なら 1 */
+    int shugi;                      /* 祝儀なら 1 */
+    int round_index;                /* 対局開始からの局数 (0=東1、連荘では増えない) */
+    int shugi_chips[MJG_PLAYERS];   /* 祝儀チップ所持数 (通算) */
     MjLocalMask local_yaku_mask;       /* 有効なローカル役 (MJ_LOCAL_*) */
     const CustomYaku *custom;          /* 自作ローカル役 (寿命は UI 側) */
     int custom_count;                  /* custom の件数 */
@@ -170,6 +186,12 @@ typedef struct {
     int honba_points;           /* 本場ぶんの加算 (300 x 本場、二人打ちは全額) */
     int kyoutaku_before;        /* 精算前の供託本数 */
     int noten_penalty;          /* 流局のノーテン罰符 (片方だけ聴牌で3000) */
+    int shugi_gained;           /* この和了で得た祝儀チップ数 */
+    int shugi_points;           /* 祝儀ぶんの点数 (チップ数 x 2000) */
+    int shugi_ippatsu;          /* 祝儀内訳: 一発 */
+    int shugi_uradora;          /* 祝儀内訳: 裏ドラ枚数 */
+    int shugi_aka;              /* 祝儀内訳: 赤ドラ枚数 */
+    int shugi_yakuman;          /* 祝儀内訳: 役満ぶんチップ数 */
     int nagashi_points[MJG_PLAYERS]; /* 流し満貫で得た点数 (無ければ0) */
     MjPoints scores_before[MJG_PLAYERS]; /* 精算直前の持ち点 */
     MjPoints score_delta[MJG_PLAYERS];   /* 精算による増減 */
@@ -240,6 +262,19 @@ int mjg_decline_ron(MjGame *g);          /* 互換名 */
 int mjg_kan_options(const MjGame *g, int out_ranks[MJ_RANKS]);
 int mjg_do_kan_closed(MjGame *g, int rank);  /* 暗槓 */
 int mjg_do_kan_added(MjGame *g, int rank);   /* 加槓 (槍槓ロン判断あり) */
+
+/* 対局の長さに対する最終局の round_index。エンドレスは -1 */
+int mjg_match_final_round(int match_length);
+/* 結果確定後に終局か。飛び・オーラスのあがりやめ/聴牌やめを含む。
+ * エンドレスと飛びなしではマイナスでも続く。 */
+int mjg_match_is_over(const MjGame *g);
+/* 次局の round_index と親を結果から決める (連荘では局が進まない)。
+ * 流局は親交代で局が進む (現行の割り切りを維持)。 */
+void mjg_match_next(const MjGame *g, int *out_round_index, int *out_dealer);
+
+/* CPU の捨て牌判断。相手リーチ時は手の遠さ・打点・オープンリーチで
+ * 降り判断し、現物→筋→壁の順に安全牌を選ぶ。切る牌 rank を返す。 */
+int mjg_cpu_discard_decision(const MjGame *g);
 
 /* CPU の鳴き判断。CHI の時は *out_chi_start に順子の先頭を返す */
 MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start);
