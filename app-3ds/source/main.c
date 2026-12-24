@@ -52,6 +52,7 @@
 #include "custom_yaku.h"
 #include "nanikiru.h"
 #include "machiate.h"
+#include "ho17.h"
 #include "updater.h"
 #include "bgm.h"
 #include "se.h"
@@ -738,7 +739,8 @@ typedef enum {
     UI_CUSTOM_EDIT, /* 自作役の編集 (ローカル役一覧から開く) */
     UI_GAME, UI_RESULT, UI_UPDATE, UI_SETTINGS, UI_SIM,
     UI_NANIKIRU, /* 何切る (1人モード) */
-    UI_MACHIATE /* 待ち牌あて (1人モード) */
+    UI_MACHIATE, /* 待ち牌あて (1人モード) */
+    UI_HO17     /* 17歩 (2人モード) */
 } UiState;
 
 static UiState g_ui = UI_PLAYERS;
@@ -875,6 +877,16 @@ typedef struct {
 static MachiSignature g_machi_recent[40];
 static int g_machi_recent_n = 0;
 static int g_machi_recent_pos = 0;
+
+/* 17歩 (2人モード)。進行は core/ho17.c。 */
+static Ho17 g_ho17;
+static int g_ho17_cursor = 0;       /* 構築グリッド/候補の選択位置 */
+static int g_ho17_sel_cand = -1;    /* 捨て合い: 選択中の候補 */
+static int g_ho17_cpu_timer = 0;
+static int g_ho17_first = 0;        /* 先手 (もう1局で交替) */
+static int g_ho17_score_diff = 0;   /* 通算点差 (+がプレイヤー優勢) */
+static int g_ho17_scored = 0;       /* この局を点差に反映済みか */
+static void enter_ho17(void);
 
 /* 設定の保存 (SD)。次回起動でもアシスト/トグルを保持する。 */
 #define SETTINGS_DIR  "sdmc:/3ds/mahjong-3ds"
@@ -1759,7 +1771,7 @@ typedef struct {
     const char *long1;      /* 上画面の説明 (2行) */
     const char *long2;
     int ready;              /* 1=遊べる 0=準備中 */
-    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて */
+    int action;             /* 0=通常 1=点数計算 2=何切る 4=待ち牌あて 5=17歩 */
 } ModeDef;
 
 static const ModeDef g_modes[] = {
@@ -1782,7 +1794,8 @@ static const ModeDef g_modes[] = {
       "1色9種36枚だけの二人打ち短期決戦です。",
       "相手はCPUです。色はルール設定で選べます。", 1, 0 },
     { 2, "17歩", "満貫テンパイを作って捨て合い",
-      "満貫以上のテンパイを作ってから", "捨て合う二人打ちです。", 0, 0 },
+      "34枚から満貫以上のテンパイを作り、",
+      "残りから17巡捨て合う二人打ちです。", 1, 5 },
     { 2, "清一色の試練", "常時宣言・チョンボあり",
       "常時宣言とチョンボのある", "清一色36枚の試練型です。", 0, 0 },
     { 2, "索發", "索子と發だけの小型麻雀",
@@ -1981,7 +1994,7 @@ static const LocalYakuDef g_local_defs[MJ_LOCAL_COUNT] = {
       "点数計算のみ。2人清一色では成立しません。", "例: 東東・南南・西西・北北・白白・發發・中中", 13, 1 },
     { MJ_LOCAL_OPEN_RIICHI, "オープンリーチ", "2翻（ダブル3翻）", "2/3翻",
       "リーチ宣言時に手牌を公開します。",
-      "ダブルリーチを公開すると3翻です。", "例: 手牌を公開してリーチ宣言する場面", 2, 0 },
+      "ダブルは3翻。リーチしていない相手が振り込むと役満払いです。", "例: 手牌を公開してリーチ宣言する場面", 2, 0 },
     { MJ_LOCAL_RENKAIHOU, "連開花", "2翻", "2翻",
       "カンを2回以上連続して嶺上ツモで和了します。",
       "嶺上開花とは複合しません。", "例: 2回連続カンして嶺上ツモ和了", 2, 0 },
@@ -8841,6 +8854,498 @@ static void update_machiate(u32 down, int touch_down, int tx, int ty)
 }
 
 
+/* ---------- 17歩 ---------- */
+/* 構築グリッド: 12列x3行。捨て合い候補: 11列x2行。
+ * 描画とタッチ判定で同じ配置定数を共有する。 */
+#define HO17_GRID_X 10.0f
+#define HO17_GRID_Y 34.0f
+#define HO17_GRID_W 23.0f
+#define HO17_GRID_PX 25.0f
+#define HO17_GRID_PY 36.0f
+#define HO17_BTN_Y 150
+#define HO17_BTN_H 40
+
+static void ho17_new_game(void)
+{
+    unsigned seed = (unsigned)time(NULL) * 2654435761u +
+                    (++g_seed_counter) * 40503u;
+    ho17_init(&g_ho17, seed, g_ho17_first);
+    g_ho17_cursor = 0;
+    g_ho17_sel_cand = -1;
+    g_ho17_cpu_timer = 0;
+    g_ho17_scored = 0;
+    play_se(SE_WASH);
+}
+
+static void enter_ho17(void)
+{
+    g_ho17_first = 0;
+    g_ho17_score_diff = 0;
+    ho17_new_game();
+    g_ui = UI_HO17;
+}
+
+static void ho17_after_discard(int ev)
+{
+    play_se(SE_DAHAI);
+    g_ho17_sel_cand = -1;
+    if (ev == 2 && g_ho17.winner == 1) {
+        play_se(SE_DAHAI_STRONG);
+        play_se_delayed(SE_TAIKO, 24);
+    }
+    if (g_ho17.phase == HO17_DISCARD && g_ho17.turn == 1)
+        g_ho17_cpu_timer = 45;
+    if (g_ho17.phase == HO17_DONE && !g_ho17_scored) {
+        g_ho17_scored = 1;
+        if (g_ho17.winner == 0) g_ho17_score_diff += g_ho17.win_points;
+        else if (g_ho17.winner == 1)
+            g_ho17_score_diff -= g_ho17.win_points;
+    }
+}
+
+static void ho17_start_discard(void)
+{
+    if (!ho17_start(&g_ho17)) return;
+    play_se(SE_RIICHI);
+    g_ho17_sel_cand = -1;
+    g_ho17_cursor = 0;
+    if (g_ho17.turn == 1) g_ho17_cpu_timer = 60;
+}
+
+/* 選択中の13枚 (構築中) を手牌配列へ */
+static int ho17_selected_hand(Ho17Tile hand[HO17_HAND])
+{
+    int i, n = 0;
+    for (i = 0; i < HO17_POOL && n < HO17_HAND; i++)
+        if (g_ho17.selected[0][i]) hand[n++] = g_ho17.pool[0][i];
+    return n;
+}
+
+static void draw_ho17_top(void)
+{
+    int i;
+    draw_background(400);
+    if (g_ho17.phase == HO17_BUILD) {
+        Ho17Tile hand[HO17_HAND];
+        int n = ho17_selected_hand(hand);
+        draw_head(24, 10, 0.9f, COL_ACCENT, "17歩");
+        draw_text(110, 18, 0.52f, COL_WHITE,
+                  "場風：東 自風：西 先手：%s",
+                  g_ho17.first == 0 ? "あなた" : "CPU");
+        draw_text(24, 48, 0.55f, COL_WHITE, "ドラ表示");
+        nani_draw_tile(110, 42, 24, g_ho17.dora_ind, 0, COL_WHITE, 0.0f);
+        draw_text(150, 48, 0.55f, COL_WHITE, "選択 %d / 13枚", n);
+        if (g_ho17_score_diff != 0)
+            draw_text(260, 48, 0.55f, COL_PLATE_TEAL, "点差 %+d",
+                      g_ho17_score_diff);
+        draw_plate(24, 84, 352, 118, 0);
+        if (n < HO17_HAND) {
+            draw_text_center(200, 110, 0.58f, COL_WHITE,
+                             "13枚選んでテンパイを作ってください");
+            draw_text_center(200, 138, 0.5f, COL_DIM_TEXT,
+                             "満貫以上の待ちでないとロンできません");
+            draw_text_center(200, 162, 0.5f, COL_DIM_TEXT,
+                             "残り21枚から17巡切り合います");
+        } else {
+            int sh = ho17_shanten(hand);
+            if (sh > 0) {
+                draw_head_center(200, 104, 0.75f, COL_BTN_RON,
+                                 "%dシャンテン", sh);
+                draw_text_center(200, 146, 0.52f, COL_DIM_TEXT,
+                                 "このまま始めることもできます");
+            } else {
+                Ho17Wait waits[34];
+                int wn = ho17_waits(hand, g_ho17.dora_ind, waits);
+                int mg = 0;
+                float x = 44;
+                for (i = 0; i < wn; i++)
+                    if (waits[i].mangan) mg = 1;
+                draw_head_center(200, 92, 0.75f,
+                                 mg ? COL_PLATE_TEAL : COL_BTN_RON,
+                                 mg ? "聴牌・満貫以上" : "聴牌・満貫未満");
+                for (i = 0; i < wn && i < 9; i++) {
+                    nani_draw_tile(x, 128, 24, waits[i].tile, 0,
+                                   COL_WHITE, 0.0f);
+                    draw_text_center(x + 12, 162, 0.4f,
+                                     waits[i].mangan ? COL_PLATE_TEAL
+                                                     : COL_BTN_RON,
+                                     "%d翻", waits[i].han);
+                    draw_text_center(x + 12, 178, 0.4f, COL_DIM_TEXT,
+                                     "%d点", waits[i].points);
+                    x += 36;
+                }
+                if (wn > 9)
+                    draw_text(x, 140, 0.5f, COL_DIM_TEXT, "他%d種",
+                              wn - 9);
+            }
+        }
+        draw_text_center(200, 216, 0.44f, COL_DIM_TEXT,
+                         "タップで選択 / おすすめは自動で作ります");
+        return;
+    }
+    if (g_ho17.phase == HO17_DONE) {
+        int w = g_ho17.winner;
+        float x;
+        if (w == 2) {
+            draw_head_center(200, 16, 1.0f, COL_WHITE, "流局");
+            draw_text_center(200, 62, 0.55f, COL_DIM_TEXT,
+                             "17歩切り終えました");
+        } else {
+            draw_head_center(200, 12, 1.0f,
+                             w == 0 ? COL_PLATE_TEAL : COL_BTN_RON,
+                             w == 0 ? "ロン" : "CPU ロン");
+            draw_text_center(200, 54, 0.58f, COL_WHITE, "%d点",
+                             g_ho17.win_points);
+        }
+        /* 和了手牌 (流局時は自分の手牌) + 和了牌 */
+        {
+            int p = (w == 1) ? 1 : 0;
+            x = 34;
+            for (i = 0; i < HO17_HAND; i++) {
+                nani_draw_tile(x, 84, 21, g_ho17.hand[p][i].tile,
+                               g_ho17.hand[p][i].red, COL_WHITE, 0.0f);
+                x += 21;
+            }
+            if (w != 2) {
+                x += 8;
+                nani_draw_tile(x, 80, 24, g_ho17.win_tile.tile,
+                               g_ho17.win_tile.red, COL_ACCENT, 0.35f);
+            }
+        }
+        if (w != 2) {
+            /* 役一覧 (2列) */
+            int col, row;
+            for (i = 0; i < g_ho17.win_result.yaku_count && i < 12; i++) {
+                col = i / 6; row = i % 6;
+                draw_text_fit(40 + col * 190, 126 + row * 17, 150,
+                              0.46f, COL_WHITE,
+                              g_ho17.win_result.yaku[i].name);
+                draw_text(160 + col * 190, 126 + row * 17, 0.46f,
+                          COL_ACCENT, "%d翻",
+                          g_ho17.win_result.yaku[i].han);
+            }
+            draw_text(40, 126 + 6 * 17, 0.46f, COL_DIM_TEXT,
+                      "ドラ%d 裏ドラ%d 赤%d",
+                      g_ho17.win_result.dora_count,
+                      g_ho17.win_result.ura_count,
+                      g_ho17.win_result.aka_count);
+            draw_text(240, 126 + 6 * 17, 0.46f, COL_DIM_TEXT,
+                      "裏ドラ表示");
+            nani_draw_tile(330, 122 + 6 * 17, 18, g_ho17.ura_ind, 0,
+                           COL_WHITE, 0.0f);
+        } else {
+            /* 流局: 相手の手牌公開 */
+            draw_text(40, 126, 0.5f, COL_DIM_TEXT, "CPUの手牌");
+            x = 40;
+            for (i = 0; i < HO17_HAND; i++) {
+                nani_draw_tile(x, 150, 21, g_ho17.hand[1][i].tile,
+                               g_ho17.hand[1][i].red, COL_WHITE, 0.0f);
+                x += 21;
+            }
+            if (g_ho17.furiten[0])
+                draw_text(40, 192, 0.5f, COL_BTN_RON,
+                          "あなたはフリテンでした");
+            if (g_ho17.furiten[1])
+                draw_text(220, 192, 0.5f, COL_DIM_TEXT,
+                          "CPUはフリテンでした");
+        }
+        return;
+    }
+    /* 捨て合い */
+    {
+        int step = g_ho17.river_n[g_ho17.first] + 1;
+        float x, y;
+        if (step > HO17_STEPS) step = HO17_STEPS;
+        /* CPU 裏向き手牌 */
+        x = 62;
+        for (i = 0; i < HO17_HAND; i++) {
+            machi_draw_tile_rot(x, 4, 18, 0, 0, 3.14159265f);
+            x += 18;
+        }
+        draw_text(330, 8, 0.48f, COL_DIM_TEXT, "CPU");
+        if (g_ho17.furiten[1])
+            draw_text(330, 26, 0.44f, COL_BTN_RON, "フリテン");
+        /* CPU 河 (180度回転、6枚x3列) */
+        for (i = 0; i < g_ho17.river_n[1]; i++) {
+            int col = i % 6, row = i / 6;
+            float rx = 200 + (2.5f - col) * 22.0f - 10;
+            float ry = 34 + row * 28.0f;
+            machi_draw_tile_rot(rx, ry, 20, g_ho17.river[1][i].tile,
+                                1, 3.14159265f);
+            if (g_ho17.river[1][i].red)
+                draw_text_center(rx + 10, ry + 24, 0.34f, COL_BTN_RON,
+                                 "赤");
+        }
+        /* 中央 */
+        draw_plate(150, 122, 100, 40, 1);
+        draw_head_center(200, 128, 0.7f, COL_ACCENT, "%d / 17歩", step);
+        draw_text(24, 128, 0.5f, COL_WHITE, "ドラ");
+        nani_draw_tile(62, 122, 22, g_ho17.dora_ind, 0, COL_WHITE, 0.0f);
+        draw_text(292, 128, 0.5f,
+                  g_ho17.turn == 0 ? COL_PLATE_TEAL : COL_DIM_TEXT,
+                  g_ho17.phase == HO17_RON_PROMPT ? "ロンできます"
+                  : g_ho17.turn == 0 ? "あなたの番" : "CPUの番");
+        if (g_ho17.furiten[0])
+            draw_text(292, 146, 0.48f, COL_BTN_RON, "フリテン");
+        /* 自分の河 */
+        for (i = 0; i < g_ho17.river_n[0]; i++) {
+            int col = i % 6, row = i / 6;
+            x = 200 + (col - 2.5f) * 22.0f - 10;
+            y = 168 + row * 24.0f;
+            nani_draw_tile(x, y, 18, g_ho17.river[0][i].tile,
+                           g_ho17.river[0][i].red, COL_WHITE, 0.0f);
+        }
+        /* 自分の待ち */
+        {
+            Ho17Wait waits[34];
+            int wn = ho17_waits(g_ho17.hand[0], g_ho17.dora_ind, waits);
+            draw_text(16, 172, 0.48f, COL_DIM_TEXT, "待ち");
+            x = 16;
+            for (i = 0; i < wn && i < 6; i++) {
+                nani_draw_tile(x, 192, 18, waits[i].tile, 0,
+                               waits[i].mangan ? COL_WHITE
+                                               : C2D_Color32(0x40, 0x40,
+                                                             0x40, 0xFF),
+                               waits[i].mangan ? 0.0f : 0.6f);
+                x += 20;
+            }
+            if (wn == 0)
+                draw_text(16, 196, 0.46f, COL_BTN_RON, "ノーテン");
+        }
+        draw_text(330, 196, 0.46f, COL_DIM_TEXT, "点差 %+d",
+                  g_ho17_score_diff);
+    }
+}
+
+static void draw_ho17_bottom(void)
+{
+    int i;
+    draw_background(320);
+    if (g_ho17.phase == HO17_BUILD) {
+        int n = ho17_selected_count(&g_ho17, 0);
+        draw_head_center(160, 6, 0.65f, COL_ACCENT,
+                         "手牌を作る (%d/13)", n);
+        for (i = 0; i < HO17_POOL; i++) {
+            int col = i % 12, row = i / 12;
+            float x = HO17_GRID_X + col * HO17_GRID_PX;
+            float y = HO17_GRID_Y + row * HO17_GRID_PY;
+            int sel = g_ho17.selected[0][i];
+            if (sel) y -= 4;
+            nani_draw_tile(x, y, HO17_GRID_W, g_ho17.pool[0][i].tile,
+                           g_ho17.pool[0][i].red,
+                           sel ? COL_ACCENT
+                               : C2D_Color32(0x38, 0x38, 0x38, 0xFF),
+                           sel ? 0.3f : 0.55f);
+            if (sel)
+                machi_draw_check(x + HO17_GRID_W - 11, y + 1, 10,
+                                 COL_PLATE_TEAL);
+            if (i == g_ho17_cursor) {
+                C2D_DrawTriangle(x + HO17_GRID_W / 2.0f, y - 3,
+                                 COL_ACCENT, x + 4, y - 11, COL_ACCENT,
+                                 x + HO17_GRID_W - 4, y - 11,
+                                 COL_ACCENT, 0.5f);
+            }
+        }
+        draw_plate(16, HO17_BTN_Y, 140, HO17_BTN_H, 0);
+        draw_head_center(86, HO17_BTN_Y + 8, 0.62f, COL_WHITE,
+                         "おすすめ");
+        draw_plate(164, HO17_BTN_Y, 140, HO17_BTN_H, n == HO17_HAND);
+        draw_head_center(234, HO17_BTN_Y + 8, 0.62f,
+                         n == HO17_HAND ? COL_ACCENT : COL_DIM_TEXT,
+                         "この手で開始");
+        draw_text_center(160, 202, 0.44f, COL_DIM_TEXT,
+                         "タップで選択・解除 / B: 戻る");
+        return;
+    }
+    if (g_ho17.phase == HO17_DONE) {
+        draw_head_center(160, 30, 0.85f, COL_ACCENT,
+                         g_ho17.winner == 0 ? "勝ち" :
+                         g_ho17.winner == 1 ? "負け" : "引き分け");
+        draw_text_center(160, 72, 0.58f, COL_WHITE, "通算点差 %+d",
+                         g_ho17_score_diff);
+        draw_plate(16, 116, 140, 44, 1);
+        draw_head_center(86, 125, 0.65f, COL_ACCENT, "もう1局");
+        draw_plate(164, 116, 140, 44, 0);
+        draw_head_center(234, 125, 0.65f, COL_WHITE, "モード選択");
+        draw_text_center(160, 182, 0.44f, COL_DIM_TEXT,
+                         "A: もう1局 (先手交替) / B: 戻る");
+        return;
+    }
+    /* 捨て合い: 候補グリッド + 固定手牌 */
+    draw_head(12, 4, 0.6f, COL_ACCENT, "捨て牌候補");
+    draw_text(200, 8, 0.46f, COL_DIM_TEXT, "2回タップで切る");
+    for (i = 0; i < HO17_CAND; i++) {
+        int col = i % 11, row = i / 11;
+        float x = 14 + col * 27.0f;
+        float y = 30 + row * 38.0f;
+        int used = g_ho17.cand_used[0][i];
+        int sel = (i == g_ho17_sel_cand);
+        if (sel) y -= 5;
+        nani_draw_tile(x, y, 24, g_ho17.cand[0][i].tile,
+                       g_ho17.cand[0][i].red,
+                       used ? C2D_Color32(0x28, 0x28, 0x28, 0xFF)
+                            : sel ? COL_ACCENT : COL_WHITE,
+                       used ? 0.75f : sel ? 0.35f : 0.0f);
+        if (used)
+            machi_draw_cross(x + 6, y + 9, 12, COL_BTN_RON);
+        if (i == g_ho17_cursor && g_ho17.turn == 0 &&
+            g_ho17.phase == HO17_DISCARD) {
+            C2D_DrawTriangle(x + 12, y - 3, COL_ACCENT, x + 4, y - 11,
+                             COL_ACCENT, x + 20, y - 11, COL_ACCENT,
+                             0.5f);
+        }
+    }
+    /* 固定手牌 */
+    {
+        float x = 24;
+        draw_text(12, 112, 0.48f, COL_DIM_TEXT, "手牌 (固定)");
+        for (i = 0; i < HO17_HAND; i++) {
+            nani_draw_tile(x, 132, 20, g_ho17.hand[0][i].tile,
+                           g_ho17.hand[0][i].red, COL_WHITE, 0.0f);
+            x += 20;
+        }
+    }
+    if (g_ho17.phase == HO17_RON_PROMPT) {
+        draw_plate(30, 170, 260, 58, 1);
+        draw_head_center(160, 176, 0.7f, COL_BTN_RON, "ロンできます");
+        draw_plate(48, 200, 100, 24, 1);
+        draw_text_center(98, 203, 0.55f, COL_ACCENT, "ロン (A)");
+        draw_plate(172, 200, 100, 24, 0);
+        draw_text_center(222, 203, 0.55f, COL_WHITE, "見送り (B)");
+    } else {
+        draw_text_center(160, 172, 0.5f, COL_DIM_TEXT,
+                         g_ho17.turn == 0
+                             ? "切る牌を選んでください"
+                             : "CPUが考えています");
+        if (g_ho17.furiten[0])
+            draw_text_center(160, 194, 0.52f, COL_BTN_RON,
+                             "フリテン (ロンできません)");
+    }
+}
+
+static void update_ho17(u32 down, int touch_down, int tx, int ty)
+{
+    int i;
+    if (g_ho17.phase == HO17_BUILD) {
+        if (down & KEY_B) { g_ui = UI_MODES; return; }
+        if (down & KEY_DLEFT)
+            g_ho17_cursor = (g_ho17_cursor + HO17_POOL - 1) % HO17_POOL;
+        if (down & KEY_DRIGHT)
+            g_ho17_cursor = (g_ho17_cursor + 1) % HO17_POOL;
+        if (down & KEY_DUP)
+            g_ho17_cursor = (g_ho17_cursor + HO17_POOL - 12) % HO17_POOL;
+        if (down & KEY_DDOWN)
+            g_ho17_cursor = (g_ho17_cursor + 12) % HO17_POOL;
+        if (down & KEY_A) ho17_toggle(&g_ho17, g_ho17_cursor);
+        if (down & KEY_X) ho17_recommend(&g_ho17);
+        if (down & KEY_START) ho17_start_discard();
+        if (touch_down) {
+            if (tx >= 16 && tx < 156 && ty >= HO17_BTN_Y &&
+                ty < HO17_BTN_Y + HO17_BTN_H) {
+                ho17_recommend(&g_ho17);
+                play_se(SE_HYOSHIGI);
+            } else if (tx >= 164 && tx < 304 && ty >= HO17_BTN_Y &&
+                       ty < HO17_BTN_Y + HO17_BTN_H) {
+                ho17_start_discard();
+            } else {
+                for (i = 0; i < HO17_POOL; i++) {
+                    int col = i % 12, row = i / 12;
+                    float x = HO17_GRID_X + col * HO17_GRID_PX;
+                    float y = HO17_GRID_Y + row * HO17_GRID_PY;
+                    float h = HO17_GRID_W * TILE_IMG_H / TILE_IMG_W;
+                    if (tx >= x && tx < x + HO17_GRID_W &&
+                        ty >= y - 6 && ty < y + h) {
+                        g_ho17_cursor = i;
+                        ho17_toggle(&g_ho17, i);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (g_ho17.phase == HO17_DONE) {
+        if ((down & KEY_A) ||
+            (touch_down && tx >= 16 && tx < 156 &&
+             ty >= 116 && ty < 160)) {
+            g_ho17_first ^= 1;
+            ho17_new_game();
+        } else if ((down & KEY_B) ||
+                   (touch_down && tx >= 164 && tx < 304 &&
+                    ty >= 116 && ty < 160)) {
+            g_ui = UI_MODES;
+        }
+        return;
+    }
+    if (g_ho17.phase == HO17_RON_PROMPT) {
+        if ((down & KEY_A) ||
+            (touch_down && tx >= 48 && tx < 148 &&
+             ty >= 200 && ty < 224)) {
+            ho17_player_ron(&g_ho17);
+            play_se(SE_DAHAI_STRONG);
+            play_se_delayed(SE_TAIKO, 24);
+            if (!g_ho17_scored) {
+                g_ho17_scored = 1;
+                g_ho17_score_diff += g_ho17.win_points;
+            }
+        } else if ((down & KEY_B) ||
+                   (touch_down && tx >= 172 && tx < 272 &&
+                    ty >= 200 && ty < 224)) {
+            ho17_player_pass(&g_ho17);
+            if (g_ho17.phase == HO17_DISCARD && g_ho17.turn == 1)
+                g_ho17_cpu_timer = 45;
+            if (g_ho17.phase == HO17_DONE && !g_ho17_scored)
+                g_ho17_scored = 1;
+        }
+        return;
+    }
+    /* 捨て合い */
+    if (g_ho17.turn == 1) {
+        if (g_ho17_cpu_timer > 0) {
+            g_ho17_cpu_timer--;
+        } else {
+            int idx = ho17_cpu_choose(&g_ho17);
+            if (idx >= 0) ho17_after_discard(ho17_discard(&g_ho17, idx));
+        }
+        return;
+    }
+    if (down & KEY_DLEFT)
+        g_ho17_cursor = (g_ho17_cursor + HO17_CAND - 1) % HO17_CAND;
+    if (down & KEY_DRIGHT)
+        g_ho17_cursor = (g_ho17_cursor + 1) % HO17_CAND;
+    if (down & KEY_DUP)
+        g_ho17_cursor = (g_ho17_cursor + HO17_CAND - 11) % HO17_CAND;
+    if (down & KEY_DDOWN)
+        g_ho17_cursor = (g_ho17_cursor + 11) % HO17_CAND;
+    if (down & KEY_A) {
+        if (g_ho17.cand_used[0][g_ho17_cursor]) {
+            /* 使用済みは無反応 */
+        } else if (g_ho17_sel_cand == g_ho17_cursor) {
+            ho17_after_discard(ho17_discard(&g_ho17, g_ho17_cursor));
+        } else {
+            g_ho17_sel_cand = g_ho17_cursor;
+        }
+    }
+    if (touch_down) {
+        for (i = 0; i < HO17_CAND; i++) {
+            int col = i % 11, row = i / 11;
+            float x = 14 + col * 27.0f;
+            float y = 30 + row * 38.0f;
+            float h = 24 * TILE_IMG_H / TILE_IMG_W;
+            if (tx >= x && tx < x + 24 && ty >= y - 6 && ty < y + h) {
+                g_ho17_cursor = i;
+                if (g_ho17.cand_used[0][i]) {
+                    /* 使用済みは無反応 */
+                } else if (g_ho17_sel_cand == i) {
+                    ho17_after_discard(ho17_discard(&g_ho17, i));
+                } else {
+                    g_ho17_sel_cand = i;
+                }
+            }
+        }
+    }
+}
+
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -8901,6 +9406,12 @@ int main(int argc, char *argv[])
                    : g_ui == UI_GAME
                        ? ((g_game.riichi[0] || g_game.riichi[1])
                               ? BGM_RIICHI : BGM_GAME)
+                   : g_ui == UI_HO17
+                       ? (g_ho17.phase == HO17_DISCARD ||
+                          g_ho17.phase == HO17_RON_PROMPT
+                              ? BGM_RIICHI
+                          : g_ho17.phase == HO17_DONE ? BGM_OFF
+                                                      : BGM_MENU)
                    : g_ui == UI_RESULT ? BGM_OFF
                                        : BGM_MENU);
         if (down & KEY_TOUCH) {
@@ -9013,6 +9524,8 @@ int main(int argc, char *argv[])
                     enter_nanikiru();
                 } else if (g_modes[idx[g_mode_sel]].action == 4) {
                     enter_machiate();
+                } else if (g_modes[idx[g_mode_sel]].action == 5) {
+                    enter_ho17();
                 } else {
                     g_rules_sel = 0;
                     g_rules_page = 0;
@@ -9050,6 +9563,8 @@ int main(int argc, char *argv[])
                                     enter_nanikiru();
                                 } else if (g_modes[idx[pos]].action == 4) {
                                     enter_machiate();
+                                } else if (g_modes[idx[pos]].action == 5) {
+                                    enter_ho17();
                                 } else {
                                     g_rules_sel = 0;
                                     g_rules_page = 0;
@@ -9480,6 +9995,8 @@ int main(int argc, char *argv[])
             update_nanikiru(down, touch_down, tx, ty);
         } else if (g_ui == UI_MACHIATE) {
             update_machiate(down, touch_down, tx, ty);
+        } else if (g_ui == UI_HO17) {
+            update_ho17(down, touch_down, tx, ty);
         } else if (g_ui == UI_GAME) {
             if (down & KEY_START) {
                 g_ui = UI_PLAYERS;
@@ -9532,6 +10049,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SIM) draw_sim_top();
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_top();
         else if (g_ui == UI_MACHIATE) draw_machiate_top();
+        else if (g_ui == UI_HO17) draw_ho17_top();
         else if (g_ui == UI_GAME) draw_game_top();
         else if (g_ui == UI_UPDATE) draw_update_top();
         else draw_result_top();
@@ -9548,6 +10066,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_SIM) draw_sim_bottom();
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_bottom();
         else if (g_ui == UI_MACHIATE) draw_machiate_bottom();
+        else if (g_ui == UI_HO17) draw_ho17_bottom();
         else if (g_ui == UI_GAME) draw_game_bottom();
         else if (g_ui == UI_UPDATE) draw_update_bottom();
         else draw_result_bottom();
