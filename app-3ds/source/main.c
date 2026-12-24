@@ -104,13 +104,14 @@ static int clamp_count(int v, int cap)
  * 河牌14.5px幅 (高さ19.3、3列で58) が、正方形92px
  * (= 河6枚分の幅 6*15.5-1) と両立する最大値。
  */
-#define RIVER_TILE_W 14.5f
-#define RIVER_TILE_H (RIVER_TILE_W * TILE_IMG_H / TILE_IMG_W)  /* 19.3 */
+#define RIVER_TILE_W 14.25f
+#define RIVER_TILE_H (RIVER_TILE_W * TILE_IMG_H / TILE_IMG_W)  /* 19 */
 #define RIVER_PITCH 15.5f
+#define RIVER_ROW_PITCH 19.5f  /* 行間0.5px、3行で中央/メッセージ帯にぴったり */
 #define CENTER_SIZE 92.0f
 #define CENTER_X ((400.0f - CENTER_SIZE) / 2.0f)
 #define CENTER_Y 70.0f
-#define RIVER_X ((400.0f - (6 * RIVER_PITCH - 1)) / 2.0f)
+#define RIVER_X ((400.0f - (5 * RIVER_PITCH + RIVER_TILE_W)) / 2.0f)
 
 static C3D_RenderTarget *g_top, *g_bottom;
 static C2D_TextBuf g_textbuf;
@@ -247,7 +248,7 @@ static void draw_rounded(float x, float y, float w, float h, float r, u32 col)
  * 温かい光 + 下部のビネット + 真鍮の細枠。全画面共通。
  * w は 400 (上) か 320 (下)。
  */
-static void draw_background(float w)
+static void draw_background_frame(float w, int frame)
 {
     int i;
     /* グラデーションは色差を小さくし、4px刻みで補間して
@@ -273,8 +274,8 @@ static void draw_background(float w)
                 C2D_DrawRectSolid(x, y, 0.5f, 2.0f, 1.0f,
                                   C2D_Color32(0xFF, 0xFF, 0xFF, 0x06));
     }
-    /* 真鍮の細枠 */
-    {
+    /* 真鍮の細枠 (対局画面は牌が枠を跨ぐため描かない) */
+    if (frame) {
         u32 frame = C2D_Color32(0xC9, 0xA4, 0x5C, 0x66);
         C2D_DrawRectSolid(6, 6, 0.5f, w - 12, 1, frame);
         C2D_DrawRectSolid(6, 233, 0.5f, w - 12, 1, frame);
@@ -282,6 +283,8 @@ static void draw_background(float w)
         C2D_DrawRectSolid(w - 7, 6, 0.5f, 1, 228, frame);
     }
 }
+
+static void draw_background(float w) { draw_background_frame(w, 1); }
 
 static void draw_plate(float x, float y, float w, float h, int selected)
 {
@@ -722,9 +725,10 @@ static int expand_player_hand(const MjGame *g, int *out, int cap)
  * 空きマスを触ってもどの牌にも当たらない。
  */
 #define HAND_SLOTS 15
-static int hand_tile_x(int i, int n, int separated)
+static float hand_tile_x(int i, int n, int separated)
 {
-    int x0 = (320 - HAND_SLOTS * HAND_TILE_W) / 2;
+    /* 15枠x21px=315px。左右余白を2.5pxずつにして中央に置く */
+    float x0 = (320.0f - HAND_SLOTS * HAND_TILE_W) / 2.0f;
     int slot = (separated && i == n - 1) ? HAND_SLOTS - 1 : i;
     return x0 + slot * (HAND_TILE_W + HAND_TILE_GAP);
 }
@@ -1581,7 +1585,7 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                 int separated = player_drawn_separated(g, n);
                 int i;
                 for (i = 0; i < n; i++) {
-                    int x = hand_tile_x(i, n, separated);
+                    float x = hand_tile_x(i, n, separated);
                     int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
                     if (tx >= x && tx < x + HAND_TILE_W &&
                         ty >= y && ty < y + HAND_TILE_H) {
@@ -4197,7 +4201,7 @@ static float seat_base_angle(int seat_from_self)
  * 3列x6枚、3列目は6枚以上横へ伸びる。直近の捨て牌は tint+小さな印。
  * リーチ宣言牌は横向き (自分の視点で90度)。横向き牌は幅が
  * RIVER_TILE_H になるので、その行の後続牌をずらして隣と被らせない。
- * 自分は少し上、相手は鏡写しで少し下へ寄せる (モック確定)。 */
+ * 横向き牌は行の上下中央に置き、底辺・上辺の寄せはしない。 */
 static void draw_river(const MjGame *g, int player)
 {
     int i, discard_n;
@@ -4205,7 +4209,7 @@ static void draw_river(const MjGame *g, int player)
     discard_n = clamp_count(g->discard_count[player], MJG_MAX_DISCARDS);
     /* 行ごとの横カーソル。自分は左端から、相手は右端から進む */
     float cursor[3];
-    float right_edge = RIVER_X + 6 * RIVER_PITCH - 1;
+    float right_edge = RIVER_X + 5 * RIVER_PITCH + RIVER_TILE_W;
     for (i = 0; i < 3; i++)
         cursor[i] = (player == 0) ? RIVER_X : right_edge;
     for (i = 0; i < discard_n; i++) {
@@ -4221,25 +4225,21 @@ static void draw_river(const MjGame *g, int player)
         if (player == 0) {
             x = cursor[row];
             cursor[row] += slot_w + 1;
-            y = CENTER_Y + CENTER_SIZE + row * RIVER_TILE_H;
+            y = CENTER_Y + CENTER_SIZE + row * RIVER_ROW_PITCH;
         } else {
             /* 対面視点で左から右 = こちらからは右から左。1列目が中央に接する */
             cursor[row] -= slot_w;
             x = cursor[row];
             cursor[row] -= 1;
-            y = CENTER_Y - (row + 1) * RIVER_TILE_H;
+            y = CENTER_Y - RIVER_TILE_H - row * RIVER_ROW_PITCH;
         }
         g_next_tile_red = g->red_discard[player][i];
         if (sideways) {
             /* draw_tile_tex は矩形 (W x H) の中心で回転するので、
                横向きの占有矩形 (H x W) の中心に合わせる */
-            /* 少し寄せる方向はその家の「上」(自分=画面上、対面=画面下、
-               下家=画面左、上家=画面右) */
-            float up_x = sinf(base_angle), up_y = -cosf(base_angle);
-            float dy = (RIVER_TILE_H - RIVER_TILE_W) / 2.0f + 2.0f * up_y;
-            draw_tile_tex(x + (RIVER_TILE_H - RIVER_TILE_W) / 2.0f
-                            + 2.0f * up_x,
-                          y + dy - (RIVER_TILE_H - RIVER_TILE_W) / 2.0f,
+            /* 占有矩形 (H x W) が x..x+H、行の上下中央に来る原点 */
+            draw_tile_tex(x + (RIVER_TILE_H - RIVER_TILE_W) / 2.0f,
+                          y,
                           RIVER_TILE_W, g->discards[player][i], g->suit,
                           1, angle, COL_ACCENT, last ? 0.45f : 0.0f);
         } else {
@@ -4304,10 +4304,11 @@ static void draw_melds(const MjGame *g, int player, float right_x, float y,
     meld_n = clamp_count(g->meld_count[player], 4);
     for (i = meld_n - 1; i >= 0; i--) {
         const MjMeld *m = &g->melds[player][i];
+        /* 見た目の幅 (最後の牌の後ろの1pxは含めない) */
         float mw = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON)
-            ? (2 * w + w * TILE_IMG_H / TILE_IMG_W + 3)
-            : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 4);
-        if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 4;
+            ? (2 * w + w * TILE_IMG_H / TILE_IMG_W + 2)
+            : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 3);
+        if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 3;
         x -= mw;
         draw_meld(x, y, w, m, g->suit, flip, g->red_meld_count[player][i]);
         x -= 6;
@@ -4319,13 +4320,14 @@ static void draw_game_top(void)
     MjGame *g = &g_game;
     int i, n;
     int backs[14];
-    draw_background(400);
+    draw_background_frame(400, 0);
 
-    /* CPU の手牌 (裏向き、上端) */
+    /* CPU の手牌 (裏向き、上端)。対面なので180度回転し、
+       開始xは整数に丸めて牌がにじまないようにする */
     n = expand_hand(g->hands[1], backs, 14);
     for (i = 0; i < n; i++)
-        draw_tile_tex(200.0f - (n * 10 - 1) / 2.0f + i * 10, 0, 9,
-                      0, g->suit, 0, 0.0f, COL_WHITE, 0.0f);
+        draw_tile_tex((400 - (n * 10 - 1) + 1) / 2 + i * 10, 0, 9,
+                      0, g->suit, 0, 3.14159265f, COL_WHITE, 0.0f);
 
     /* 名前・点数は隅に小さく */
     draw_text(6, 2, 0.5f, COL_WHITE, "西 CPU %s%s", fmt_points(g->scores[1]),
@@ -4340,7 +4342,7 @@ static void draw_game_top(void)
         for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
             g_next_tile_red = mjg_dora_indicator_is_red(g, i);
-            draw_tile_tex(6 + i * 16, 42, 15, g->dora_indicators[i], g->suit,
+            draw_tile_tex(6 + i * RIVER_PITCH, 42, RIVER_TILE_W, g->dora_indicators[i], g->suit,
                           1, 0.0f, COL_WHITE, 0.0f);
         }
     } else {
@@ -4367,7 +4369,7 @@ static void draw_game_top(void)
     }
 
     /* CPU の副露 (右上) */
-    draw_melds(g, 1, 394, 24, 13, 1);
+    draw_melds(g, 1, 392, 24, 13, 1);
 
     /* 河 (中央正方形の上下にぴったり沿わせる) */
     draw_river(g, 1);
@@ -4647,7 +4649,7 @@ static void draw_game_bottom(void)
     MjGame *g = &g_game;
     int list[14], n = expand_player_hand(g, list, 14);
     int i;
-    draw_background(320);
+    draw_background_frame(320, 0);
 
     if (g->phase == MJG_PHASE_RON_CHECK && g->call_candidate == 0) {
         /* ロン/ポン/チー/カン/見送り (タッチ判定と同じ配置) */
@@ -4747,7 +4749,7 @@ static void draw_game_bottom(void)
                       C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
     }
 
-    draw_melds(g, 0, 314, 168, 15, 0);
+    draw_melds(g, 0, 312, 168, 15, 0);
 
     /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示） */
     {
@@ -4760,7 +4762,7 @@ static void draw_game_bottom(void)
         int riichi_ok_valid = g_riichi_select &&
                               mjg_riichi_discards(g, riichi_ok);
         for (i = 0; i < n; i++) {
-            int x = hand_tile_x(i, n, separated);
+            float x = hand_tile_x(i, n, separated);
             int y = HAND_Y - (i == g_selected ? HAND_LIFT : 0);
             /* 選択は浮き上がり + tint。牌の周りに枠は描かない。
              * リーチ選択中は切れない牌をグレーアウトする */
@@ -5300,13 +5302,12 @@ static void draw_result_dora(float x, float y, int show_ura)
     }
     draw_text(cx, y + 2, 0.45f, COL_DIM_TEXT, "ドラ表示");
     cx += 62;
-    /* 表示5組+裏5組でも右端384を超えないよう牌間隔を詰める余地を残す
-     * (現行寸法では 16+62+5*17+8+78+5*17=334 で収まる) */
+    /* ドラ表示は河と同寸・同ピッチに統一する */
     for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
-        draw_tile_tex(cx, y, 15, g->dora_indicators[i], g->suit, 1, 0.0f,
+        draw_tile_tex(cx, y, RIVER_TILE_W, g->dora_indicators[i], g->suit, 1, 0.0f,
                       COL_WHITE, 0.0f);
-        cx += 17;
+        cx += RIVER_PITCH;
     }
     if (show_ura) {
         cx += 8;
@@ -5314,9 +5315,9 @@ static void draw_result_dora(float x, float y, int show_ura)
         cx += 78;
         for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
-            draw_tile_tex(cx, y, 15, g->ura_indicators[i], g->suit, 1,
+            draw_tile_tex(cx, y, RIVER_TILE_W, g->ura_indicators[i], g->suit, 1,
                           0.0f, COL_WHITE, 0.0f);
-            cx += 17;
+            cx += RIVER_PITCH;
         }
     }
 }
@@ -5531,7 +5532,7 @@ static void draw_result_top(void)
                          g->kyoutaku_before);
         /* 聴牌/ノーテン表示 */
         for (p = 0; p < 2; p++) {
-            draw_text_center(p == 0 ? 130 : 270, 46, 0.58f,
+            draw_text_center(p == 0 ? 100 : 300, 46, 0.58f,
                              g->tenpai[p]
                                  ? C2D_Color32(0x7F, 0xE3, 0xD0, 0xFF)
                                  : C2D_Color32(0x8A, 0x97, 0xA3, 0xFF),
@@ -5546,7 +5547,8 @@ static void draw_result_top(void)
             int player = show[i];
             draw_text(18, block_y, 0.48f, COL_DIM_TEXT, "%sの手牌",
                       player == 0 ? "あなた" : "CPU");
-            draw_result_hand(player, 234, block_y + 2, 316,
+            /* 手牌の右端を下のプレート右端384に揃える (左端76) */
+            draw_result_hand(player, 230, block_y + 2, 308,
                              nshow == 1 ? 21 : 16, -1);
             if (g->tenpai[player]) {
                 int waits[MJ_RANKS];
@@ -5587,13 +5589,13 @@ static void draw_result_top(void)
                  * なので、待ち牌の残り枚数からは引かない */
                 mj_waits(g->hands[player],
                          clamp_count(g->meld_count[player], 4), waits);
-                draw_text(18, block_y + 30, 0.48f, COL_DIM_TEXT, "待ち");
-                wx = 62;
+                draw_text(18, block_y + 34, 0.48f, COL_DIM_TEXT, "待ち");
+                wx = 76;  /* 手牌エリアの左端に揃える */
                 for (r2 = 0; r2 < MJ_RANKS; r2++) {
                     int remain;
                     if (!waits[r2]) continue;
                     remain = 4 - visible[r2];
-                    draw_tile_tex(wx, block_y + 28, 14, r2, g->suit, 1,
+                    draw_tile_tex(wx, block_y + 32, 14, r2, g->suit, 1,
                                   0.0f, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
                                   remain <= 0 ? 0.65f : 0.0f);
                     wx += 16;
@@ -7728,7 +7730,7 @@ static void nani_draw_hand(int explain)
     int list[14], i;
     nani_hand_list(list);
     for (i = 0; i < 14; i++) {
-        int x = hand_tile_x(i, 14, 1);
+        float x = hand_tile_x(i, 14, 1);
         int y = HAND_Y;
         u32 tint = COL_WHITE;
         float blend = 0.0f;
@@ -7746,7 +7748,7 @@ static void nani_draw_hand(int explain)
                        nani_tile_is_red(list, i), tint, blend);
     }
     if (!explain && g_nani_selected >= 0 && g_nani_selected < 14) {
-        int x = hand_tile_x(g_nani_selected, 14, 1);
+        float x = hand_tile_x(g_nani_selected, 14, 1);
         /* 選択中の牌の上に▲ (図形描画) */
         C2D_DrawTriangle(x + HAND_TILE_W / 2.0f, HAND_Y - HAND_LIFT - 4,
                          COL_ACCENT,
@@ -8169,7 +8171,7 @@ static void update_nanikiru(u32 down, int touch_down, int tx, int ty)
                 g_nani_hint = 1;
             } else {
                 for (i = 0; i < 14; i++) {
-                    int x = hand_tile_x(i, 14, 1);
+                    float x = hand_tile_x(i, 14, 1);
                     int y = HAND_Y - (i == g_nani_selected ? HAND_LIFT : 0);
                     if (tx >= x && tx < x + HAND_TILE_W &&
                         ty >= y && ty < y + HAND_TILE_H) {
