@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.21.0",
+      "version_code": 12100,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.21.0/mahjong-3ds.cia",
+      "cia_size": 2421696,
+      "cia_sha256": "a487ef41b5eed5f639bb48092fd7a10c7d3a8d5ca0507843973b157bcae81755",
+      "blocked": false,
+      "reason": "",
+      "note": "1人モード「何切る」実装（難易度選択・全10問・解説・最高記録）。問題候補は生成方式で大量に用意（生成戦略10系統、直近40問と照合して重複回避）"
+    },
+    {
       "version": "1.20.0",
       "version_code": 12000,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.20.0/mahjong-3ds.cia",
