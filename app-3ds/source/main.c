@@ -1643,15 +1643,21 @@ static void cpu_act(void)
         case MJG_ACT_RON:
             mjg_do_ron(g); play_se(SE_DAHAI_STRONG);
             set_msg("CPU のロン！"); break;
-        case MJG_ACT_PON:
+        case MJG_ACT_PON: {
+            int rank = g->last_discard;
             mjg_do_pon(g); play_se(SE_DAHAI);
-            set_msg("CPU がポン！"); break;
-        case MJG_ACT_CHI:
+            set_msg("CPU がポン！ %s", tile_name(rank, g->suit)); break;
+        }
+        case MJG_ACT_CHI: {
+            int rank = g->last_discard;
             mjg_do_chi(g, chi_start); play_se(SE_DAHAI);
-            set_msg("CPU がチー！"); break;
-        case MJG_ACT_KAN:
+            set_msg("CPU がチー！ %s", tile_name(rank, g->suit)); break;
+        }
+        case MJG_ACT_KAN: {
+            int rank = g->last_discard;
             mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG);
-            set_msg("CPU がカン！"); break;
+            set_msg("CPU が大明槓！ %s", tile_name(rank, g->suit)); break;
+        }
         default:
             mjg_decline_call(g); break;
         }
@@ -1681,7 +1687,7 @@ static void cpu_act(void)
         if (kan_rank >= 0 && g->hands[g->turn][kan_rank] >= 4 &&
             mjg_do_kan_closed(g, kan_rank)) {
             play_se(SE_DAHAI_STRONG);
-            set_msg("CPU がカン！");
+            set_msg("CPU が暗槓！ %s", tile_name(kan_rank, g->suit));
             return;
         }
         {
@@ -1697,12 +1703,13 @@ static void cpu_act(void)
         int kan_rank = mjg_cpu_kan_decision(g);
         int d;
         if (kan_rank >= 0) {
-            int ok = (g->hands[g->turn][kan_rank] >= 4)
-                ? mjg_do_kan_closed(g, kan_rank)
-                : mjg_do_kan_added(g, kan_rank);
+            int closed = g->hands[g->turn][kan_rank] >= 4;
+            int ok = closed ? mjg_do_kan_closed(g, kan_rank)
+                            : mjg_do_kan_added(g, kan_rank);
             if (ok) {
                 play_se(SE_DAHAI_STRONG);
-                set_msg("CPU がカン！");
+                set_msg(closed ? "CPU が暗槓！ %s" : "CPU が加槓！ %s",
+                        tile_name(kan_rank, g->suit));
                 return;
             }
         }
@@ -1805,9 +1812,16 @@ static int player_do_kan(void)
                 if (kan_opts[i] == list[g_selected]) r = list[g_selected];
         }
     }
-    ok = (g->hands[0][r] >= 4) ? mjg_do_kan_closed(g, r)
-                               : mjg_do_kan_added(g, r);
-    if (ok) { play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
+    {
+        int closed = g->hands[0][r] >= 4;
+        ok = closed ? mjg_do_kan_closed(g, r) : mjg_do_kan_added(g, r);
+        if (ok) {
+            play_se(SE_DAHAI_STRONG);
+            set_msg(closed ? "暗槓！ %s 嶺上ツモ" : "加槓！ %s 嶺上ツモ",
+                    tile_name(r, g->suit));
+            g_selected = -1;
+        }
+    }
     return 1;
 }
 
@@ -1878,9 +1892,9 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     ty >= btns[idx].y && ty < btns[idx].y + btns[idx].h) {
                     int opt = btns[idx].opt;
                     if (opt == MJG_CALL_RON) { mjg_do_ron(g); play_se(SE_DAHAI_STRONG); set_msg("ロン！"); }
-                    else if (opt == MJG_CALL_PON) { mjg_do_pon(g); play_se(SE_DAHAI); set_msg("ポン！ 捨ててください"); g_selected = -1; }
-                    else if (opt == MJG_CALL_KAN) { mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); set_msg("カン！ 嶺上ツモ"); g_selected = -1; }
-                    else if (opt >= 100) { mjg_do_chi(g, opt - 100); play_se(SE_DAHAI); set_msg("チー！ 捨ててください"); g_selected = -1; }
+                    else if (opt == MJG_CALL_PON) { int rank = g->last_discard; mjg_do_pon(g); play_se(SE_DAHAI); set_msg("ポン！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
+                    else if (opt == MJG_CALL_KAN) { int rank = g->last_discard; mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); set_msg("大明槓！ %s 嶺上ツモ", tile_name(rank, g->suit)); g_selected = -1; }
+                    else if (opt >= 100) { int rank = g->last_discard; mjg_do_chi(g, opt - 100); play_se(SE_DAHAI); set_msg("チー！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
                     else { mjg_decline_call(g); set_msg("見送った"); }
                     return;
                 }
@@ -4831,10 +4845,11 @@ static void draw_river(const MjGame *g, int player)
 }
 
 /* 副露を描く。ポンは真ん中横向き、チーは左端横向き (頭が左)、
- * カンは4枚 (明槓は1枚横向き、暗槓は両端裏向き)。
+ * 大明槓は4枚で1枚横向き、暗槓は両端裏向き、加槓はポンの
+ * 横向き牌の上に4枚目を横向きで重ねる (正式な表記)。
  * x,y は左上、w は牌幅。戻り値は消費した幅。 */
 static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
-                       int flip, int red_count)
+                       int flip, int red_count, int added_kan)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
@@ -4842,7 +4857,8 @@ static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
     if (!m) return 0;
     if (red_count < 0) red_count = 0;
     if (red_count > 4) red_count = 4;
-    count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
+    count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON ||
+             added_kan) ? 3 : 4;
     int side_idx = (m->kind == MJ_MELD_CHI) ? 0 :
                    (m->kind == MJ_MELD_PON) ? 1 :
                    (m->kind == MJ_MELD_KAN_OPEN) ? 1 : -1;
@@ -4868,6 +4884,14 @@ static float draw_meld(float x, float y, float w, const MjMeld *m, MjSuit suit,
             cx += w + 1;
         }
     }
+    if (added_kan) {
+        /* 加槓: 真ん中の横向き牌の上に重ねる (少し上へずらす) */
+        float ox, oy;
+        if (red_count > 0 && m->rank == 4) g_next_tile_red = 1;
+        mj_sideways_tile_origin(x + w + 1, y, w, &ox, &oy);
+        draw_tile_tex(ox, oy - w * 0.55f, w, m->rank, suit, 1,
+                      flip ? -1.5707963f : 1.5707963f, COL_WHITE, 0.0f);
+    }
     return cx - x;
 }
 
@@ -4881,12 +4905,14 @@ static void draw_melds(const MjGame *g, int player, float right_x, float y,
     for (i = meld_n - 1; i >= 0; i--) {
         const MjMeld *m = &g->melds[player][i];
         /* 見た目の幅 (最後の牌の後ろの1pxは含めない) */
-        float mw = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON)
+        float mw = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON ||
+                    g->meld_added_kan[player][i])
             ? (2 * w + w * TILE_IMG_H / TILE_IMG_W + 2)
             : (3 * w + w * TILE_IMG_H / TILE_IMG_W + 3);
         if (m->kind == MJ_MELD_KAN_CLOSED) mw = 4 * w + 3;
         x -= mw;
-        draw_meld(x, y, w, m, g->suit, flip, g->red_meld_count[player][i]);
+        draw_meld(x, y, w, m, g->suit, flip, g->red_meld_count[player][i],
+                  g->meld_added_kan[player][i]);
         x -= 6;
     }
 }
@@ -5908,10 +5934,10 @@ static void draw_rays(float cx, float cy, float alpha, float rot)
 }
 
 /* 副露1組の幅 (牌幅 w のとき) */
-static float result_meld_width(const MjMeld *m, float w)
+static float result_meld_width(const MjMeld *m, float w, int added_kan)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
-    if (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON)
+    if (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON || added_kan)
         return 2 * w + h + 2;
     if (m->kind == MJ_MELD_KAN_CLOSED)
         return 4 * w + 3;
@@ -5921,11 +5947,13 @@ static float result_meld_width(const MjMeld *m, float w)
 /* 結果画面用の副露描画 (横向き牌あり、スタッガ付き)。
  * *tile_idx は演出の通し番号で、描いた枚数ぶん進める。 */
 static float draw_result_meld(float x, float y, float w, const MjMeld *m,
-                              MjSuit suit, int red_count, int *tile_idx)
+                              MjSuit suit, int red_count, int added_kan,
+                              int *tile_idx)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
-    int i, count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON) ? 3 : 4;
+    int i, count = (m->kind == MJ_MELD_CHI || m->kind == MJ_MELD_PON ||
+                    added_kan) ? 3 : 4;
     int side_idx = (m->kind == MJ_MELD_CHI) ? 0 :
                    (m->kind == MJ_MELD_PON) ? 1 :
                    (m->kind == MJ_MELD_KAN_OPEN) ? 1 : -1;
@@ -5955,6 +5983,17 @@ static float draw_result_meld(float x, float y, float w, const MjMeld *m,
                           1.0f - alpha);
             cx += w + 1;
         }
+    }
+    if (added_kan) {
+        float ox, oy;
+        float alpha = fx_progress(20 + (*tile_idx) * 3, 14);
+        float dy = (1.0f - alpha) * 14.0f;
+        (*tile_idx)++;
+        if (red_count > 0 && m->rank == 4) g_next_tile_red = 1;
+        mj_sideways_tile_origin(x + w + 1, y, w, &ox, &oy);
+        draw_tile_tex(ox, oy - w * 0.55f + dy, w, m->rank, suit, 1,
+                      1.5707963f, C2D_Color32(0x0A, 0x12, 0x10, 0xFF),
+                      1.0f - alpha);
     }
     return cx - x;
 }
@@ -5999,7 +6038,8 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
     total = n * w + (n > 0 ? n - 1 : 0);
     if (win_tile >= 0) total += 9 + w;
     for (i = 0; i < clamp_count(g->meld_count[player], 4); i++)
-        total += 10 + result_meld_width(&g->melds[player][i], w);
+        total += 10 + result_meld_width(&g->melds[player][i], w,
+                                  g->meld_added_kan[player][i]);
     /* 隙間 (9/10px) は牌幅と一緒に縮まないため、1回の比例縮小では
      * まだ max_w を超えることがある。収まるまで繰り返す */
     while (total > max_w && total > 0 && w > 4.0f) {
@@ -6007,7 +6047,8 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
         total = n * w + (n > 0 ? n - 1 : 0);
         if (win_tile >= 0) total += 9 + w;
         for (i = 0; i < clamp_count(g->meld_count[player], 4); i++)
-            total += 10 + result_meld_width(&g->melds[player][i], w);
+            total += 10 + result_meld_width(&g->melds[player][i], w,
+                                  g->meld_added_kan[player][i]);
     }
     x = cx - total / 2.0f;
 
@@ -6048,7 +6089,8 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
     for (i = 0; i < clamp_count(g->meld_count[player], 4); i++) {
         x += 9;
         x += draw_result_meld(x, y, w, &g->melds[player][i], g->suit,
-                              g->red_meld_count[player][i], &tile_idx);
+                              g->red_meld_count[player][i],
+                              g->meld_added_kan[player][i], &tile_idx);
     }
 }
 
@@ -11407,15 +11449,35 @@ static void replay_draw_river(const MjReplayStep *st, int player,
     }
 }
 
-static const char *replay_meld_name(int kind)
+static const char *replay_meld_name(int kind, int added)
 {
+    if (added) return "加槓";
     switch (kind) {
     case MJ_MELD_PON: return "ポン";
     case MJ_MELD_CHI: return "チー";
     case MJ_MELD_KAN_CLOSED: return "暗槓";
-    case MJ_MELD_KAN_OPEN: return "カン";
+    case MJ_MELD_KAN_OPEN: return "大明槓";
     default: return "副露";
     }
+}
+
+/* 牌譜検討の副露を牌グラフィックで描く (文字だけにしない)。
+ * ポン真ん中横向き・チー左端横向き・大明槓4枚・暗槓両端裏向き・
+ * 加槓は横向き牌に重ねる、対局画面と同じ表記。戻り値は消費幅。 */
+static float replay_draw_melds(const MjReplayStep *st, int player,
+                               float x, float y, float w, MjSuit suit)
+{
+    float cx = x;
+    int i;
+    for (i = 0; i < st->meld_count[player] && i < 4; i++) {
+        MjMeld m;
+        m.kind = (MjMeldKind)st->meld_kind[player][i];
+        m.rank = st->meld_rank[player][i];
+        m.closed = (m.kind == MJ_MELD_KAN_CLOSED);
+        cx += draw_meld(cx, y, w, &m, suit, 0, 0,
+                        st->meld_added[player][i]) + 8;
+    }
+    return cx - x;
 }
 
 static void replay_meld_label(char *buf, size_t size,
@@ -11428,7 +11490,8 @@ static void replay_meld_label(char *buf, size_t size,
         char tile[16];
         tile_label(tile, sizeof(tile), st->meld_rank[player][i], suit);
         snprintf(buf + strlen(buf), size - strlen(buf), "%s%s ",
-                 replay_meld_name(st->meld_kind[player][i]), tile);
+                 replay_meld_name(st->meld_kind[player][i],
+                                  st->meld_added[player][i]), tile);
     }
     if (buf[0] == '\0') snprintf(buf, size, "副露なし");
 }
@@ -11472,7 +11535,13 @@ static void draw_replay_view_top(void)
     replay_draw_hand(st->hands[1], 20, 100, 17, suit,
                      g_replay_show_cpu);
     replay_meld_label(melds, sizeof(melds), st, 1, suit);
-    draw_text_fit(20, 126, 360, 0.42f, COL_DIM_TEXT, melds);
+    if (st->meld_count[1] > 0) {
+        float used = replay_draw_melds(st, 1, 20, 124, 12, suit);
+        draw_text_fit(24 + used, 126, 360 - used, 0.42f,
+                      COL_DIM_TEXT, melds);
+    } else {
+        draw_text_fit(20, 126, 360, 0.42f, COL_DIM_TEXT, melds);
+    }
     draw_text(20, 144, 0.45f, COL_DIM_TEXT, "CPUの河");
     replay_draw_river(st, 1, 20, 162, suit);
     draw_text(212, 144, 0.45f, COL_DIM_TEXT, "あなたの河");
@@ -11529,7 +11598,13 @@ static void draw_replay_view_bottom(void)
                               8, COL_ACCENT);
     }
     replay_meld_label(melds, sizeof(melds), st, 0, suit);
-    draw_text_fit(16, 118, 288, 0.42f, COL_DIM_TEXT, melds);
+    if (st->meld_count[0] > 0) {
+        float used = replay_draw_melds(st, 0, 16, 116, 11, suit);
+        draw_text_fit(20 + used, 118, 220 - used, 0.42f,
+                      COL_DIM_TEXT, melds);
+    } else {
+        draw_text_fit(16, 118, 288, 0.42f, COL_DIM_TEXT, melds);
+    }
     if (st->riichi[0])
         draw_text(240, 118, 0.46f, COL_ACCENT, "リーチ中");
     replay_draw_hand(st->hands[0], 16, 140, 19, suit, 1);

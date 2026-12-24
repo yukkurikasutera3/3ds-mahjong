@@ -30,6 +30,7 @@ typedef struct {
     unsigned char meld_kind[2][4];
     signed char meld_rank[2][4];
     unsigned char meld_count[2];
+    unsigned char meld_added[2][4]; /* 加槓した副露なら1 */
     signed char discards[2][MJ_REPLAY_MAX_DISCARDS];
     unsigned char discard_count[2];
     signed char dora_indicators[MJG_MAX_DORA_INDICATORS];

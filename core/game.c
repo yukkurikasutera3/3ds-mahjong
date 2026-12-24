@@ -641,6 +641,7 @@ static void start_round(MjGame *g, int dealer, unsigned seed)
     g->haitei_turn = -1;
     g->red_in_hand[0] = g->red_in_hand[1] = 0;
     memset(g->red_meld_count, 0, sizeof(g->red_meld_count));
+    memset(g->meld_added_kan, 0, sizeof(g->meld_added_kan));
     memset(g->red_discard, 0, sizeof(g->red_discard));
     memset(g->red_wall, 0, sizeof(g->red_wall));
     if (g->aka_total < 0) g->aka_total = 0;
@@ -1251,6 +1252,7 @@ static void add_meld(MjGame *g, int player, MjMeldKind kind, int rank)
     }
     g->any_call_made = 1;   /* ダブルリーチ不成立条件 */
     g->ippatsu[0] = g->ippatsu[1] = 0;  /* 鳴きで一発消滅 */
+    g->meld_added_kan[player][g->meld_count[player]] = 0;
     MjMeld *m = &g->melds[player][g->meld_count[player]++];
     m->kind = kind;
     m->rank = rank;
@@ -1486,6 +1488,7 @@ int mjg_do_kan_added(MjGame *g, int rank)
             g->melds[me][i].rank == rank) {
             note_first_turn_kan(g, me);
             g->melds[me][i].kind = MJ_MELD_KAN_OPEN;
+            g->meld_added_kan[me][i] = 1;   /* 表示は加槓 (重ね) */
             g->any_call_made = 1;
             g->ippatsu[0] = g->ippatsu[1] = 0;
             if (rank == 4 && g->red_in_hand[me] > 0) {

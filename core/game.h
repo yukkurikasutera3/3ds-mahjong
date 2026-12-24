@@ -155,6 +155,7 @@ typedef struct {
     int red_wall[MJ_WALL_TILES];    /* 山の各位置が赤5なら 1 */
     int red_in_hand[MJG_PLAYERS];   /* 手牌中の赤5の枚数 */
     int red_meld_count[MJG_PLAYERS][4]; /* 副露ごとの赤5の枚数 */
+    int meld_added_kan[MJG_PLAYERS][4]; /* 加槓した副露なら1 (表示用: 横向き牌に重ねる) */
     int red_discard[MJG_PLAYERS][MJG_MAX_DISCARDS]; /* 河の各牌が赤5なら 1 */
     int red_added_kan;              /* 加槓した牌が赤5なら 1 (槍槓ロン用) */
     int kyoutaku;

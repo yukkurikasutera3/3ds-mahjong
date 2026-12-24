@@ -39,6 +39,8 @@ static void fill_step(MjReplayStep *st, const MjGame *g,
         for (i = 0; i < MJ_RANKS; i++)
             st->hands[p][i] = (unsigned char)clampi(g->hands[p][i], 0, 255);
         st->meld_count[p] = (unsigned char)clampi(g->meld_count[p], 0, 4);
+        for (i = 0; i < 4; i++)
+            st->meld_added[p][i] = !!g->meld_added_kan[p][i];
         for (i = 0; i < st->meld_count[p]; i++) {
             st->meld_kind[p][i] = (unsigned char)g->melds[p][i].kind;
             st->meld_rank[p][i] = (signed char)g->melds[p][i].rank;
@@ -91,6 +93,8 @@ static int same_board(const MjReplayStep *a, const MjReplayStep *b)
            memcmp(a->meld_rank, b->meld_rank, sizeof(a->meld_rank)) == 0 &&
            memcmp(a->meld_count, b->meld_count,
                   sizeof(a->meld_count)) == 0 &&
+           memcmp(a->meld_added, b->meld_added,
+                  sizeof(a->meld_added)) == 0 &&
            memcmp(a->discards, b->discards, sizeof(a->discards)) == 0 &&
            memcmp(a->discard_count, b->discard_count,
                   sizeof(a->discard_count)) == 0 &&
@@ -216,6 +220,9 @@ int mj_replay_save(const MjReplay *r, const char *path)
         fprintf(f, " %d", st->dora_indicator_count);
         for (k = 0; k < st->dora_indicator_count; k++)
             fprintf(f, " %d", st->dora_indicators[k]);
+        for (p = 0; p < 2; p++)
+            for (k = 0; k < 4; k++)
+                fprintf(f, " %d", st->meld_added[p][k]);
         fprintf(f, " |%s\n", st->label);
     }
     if (fclose(f) != 0) return 0;
@@ -334,6 +341,11 @@ static int parse_step_line(char *line, MjReplayStep *st)
     if (idx + st->dora_indicator_count > n) return 0;
     for (k = 0; k < st->dora_indicator_count; k++)
         st->dora_indicators[k] = (signed char)vals[idx++];
+    if (idx + 8 <= n) {   /* 加槓フラグ (旧ファイルには無い) */
+        for (pl = 0; pl < 2; pl++)
+            for (k = 0; k < 4; k++)
+                st->meld_added[pl][k] = (unsigned char)!!vals[idx++];
+    }
     if (bar) {
         const char *label = bar + 1;
         size_t len = strlen(label);
