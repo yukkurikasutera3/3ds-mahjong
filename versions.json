@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.24.2",
+      "version_code": 12402,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.2/mahjong-3ds.cia",
+      "cia_size": 7410624,
+      "cia_sha256": "2976dfbc5dfe22b9b4d254f14a6039e31f312ee050213fe349cf63bb37001da3",
+      "blocked": false,
+      "reason": "",
+      "note": "更新一覧の文言はみ出し修正"
+    },
+    {
       "version": "1.24.1",
       "version_code": 12401,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.24.1/mahjong-3ds.cia",
@@ -8,7 +18,7 @@
       "cia_sha256": "b04f02e70ff2caf31e4b0555e0644f9a593cbfb731944332e2c978991163142f",
       "blocked": false,
       "reason": "",
-      "note": "BGM圧縮: PCM直置きをMP3 160kbps・32kHz化しCIA約21MBから約7.4MBへ。ループ継ぎ目は周期抽出で維持、帯域は拡大"
+      "note": "BGM圧縮・CIA約7.4MB"
     },
     {
       "version": "1.24.0",
@@ -18,7 +28,7 @@
       "cia_sha256": "b4ffeb25a5dd681a79368abefe528b14ff5a4b77bc03f3947eeb977625557f31",
       "blocked": false,
       "reason": "",
-      "note": "BGM追加: メニュー／対局中（リーチなし・控えめ）／リーチ時に本人提供音源3曲の継ぎ目なしループ、場面でクロスフェード、設定でOFF可"
+      "note": "BGM3曲追加・場面で切替"
     },
     {
       "version": "1.23.1",
@@ -28,7 +38,7 @@
       "cia_sha256": "9ddde285c0f5de567a0a507a3a964c24c9feec5fb0333ad9551a8d4462c51ff4",
       "blocked": false,
       "reason": "",
-      "note": "何切る中級・上級で浮き牌を切るだけの自明問題を除外（待ち牌あて等はv1.23.0と同じ）"
+      "note": "何切るの自明問題を除外"
     },
     {
       "version": "1.23.0",
@@ -38,7 +48,7 @@
       "cia_sha256": "025d5081f2bdf88c8dd599185126af91f86c7dffce151ad89c53fb3f6e7f38bf",
       "blocked": false,
       "reason": "",
-      "note": "待ち牌あて追加（1人モード、四麻/三麻×難易度3段階、副露あり上級）＋何切るに場風・自風表示、3人モードの何切る（三麻）削除"
+      "note": "待ち牌あて追加・風表示"
     },
     {
       "version": "1.22.0",
@@ -48,7 +58,7 @@
       "cia_sha256": "622e6a56d79b07fc31a9166ed60797eb4d11f86a0e60a91d496ab4d797abd1d4",
       "blocked": false,
       "reason": "",
-      "note": "何切る拡張: 初級を通常34種（萬筒索+字牌）に変更、3人モードに「何切る（三麻）」追加（萬子1・9のみ・北抜きドラ）"
+      "note": "何切る初級34種・三麻追加"
     },
     {
       "version": "1.21.0",
@@ -58,7 +68,7 @@
       "cia_sha256": "a487ef41b5eed5f639bb48092fd7a10c7d3a8d5ca0507843973b157bcae81755",
       "blocked": false,
       "reason": "",
-      "note": "1人モード「何切る」実装（難易度選択・全10問・解説・最高記録）。問題候補は生成方式で大量に用意（生成戦略10系統、直近40問と照合して重複回避）"
+      "note": "1人モード「何切る」実装"
     },
     {
       "version": "1.20.0",
@@ -68,7 +78,7 @@
       "cia_sha256": "b8afc2d4a6e8094657812d719f90f7b5f671eea188ce2b2c1d233e9858af358b",
       "blocked": false,
       "reason": "",
-      "note": "自作ローカル役（条件ブロック型・-12〜12翻/役満・最大32件）＋updaterキャッシュバスター＋フリテン/副露表示修正"
+      "note": "自作ローカル役・各種修正"
     },
     {
       "version": "1.19.3",
@@ -78,7 +88,7 @@
       "cia_sha256": "47b3e653ccc22c7131376b08e031cca4b906e25365a792c1ae7a035ff5409e9b",
       "blocked": false,
       "reason": "",
-      "note": "バナー追加（本人が作成したバナーをCIAへ組み込み）"
+      "note": "本人作成バナーを組み込み"
     },
     {
       "version": "1.19.2",
@@ -88,7 +98,7 @@
       "cia_sha256": "a8fe715f51a274da8acc7247a8b8995d5af88bdfac50f162fc1ed66f23c87333",
       "blocked": false,
       "reason": "",
-      "note": "スペック修正（シャンテンキャッシュ等で描画時の再計算を削減）"
+      "note": "スペック修正・描画高速化"
     },
     {
       "version": "1.19.1",
@@ -98,7 +108,7 @@
       "cia_sha256": "75d33a9ab4a42267f4d62b6484934892e33a67a3eebe1dc25cf9dc1f07ef56e8",
       "blocked": false,
       "reason": "",
-      "note": "自作減点役8種を削除（ローカル役56種）"
+      "note": "自作減点役8種を削除"
     },
     {
       "version": "1.19.0",
@@ -108,7 +118,7 @@
       "cia_sha256": "f941072c0fb0076576b4c25d645709fc2df8c9214e0d51f50e39c80c0bbd1ad3",
       "blocked": false,
       "reason": "",
-      "note": "ローカル役64種（追加51種・減点8種含む）と絞り込み"
+      "note": "ローカル役64種と絞り込み"
     },
     {
       "version": "1.18.6",
@@ -118,7 +128,7 @@
       "cia_sha256": "f1600527984ce82f4d6d93c1b3395cb38af9847c09bb76fb8b39128aad7f5bca",
       "blocked": false,
       "reason": "",
-      "note": "ローカル役14種と結果画面のはみ出し対策"
+      "note": "ローカル役14種・結果画面修正"
     },
     {
       "version": "1.18.5",
@@ -128,7 +138,7 @@
       "cia_sha256": "4e4179251be1ee162888081c353177ba2724794bdeebde35522750c0351d17db",
       "blocked": false,
       "reason": "",
-      "note": "14枚目選択・数え役満と役満縛りの修正"
+      "note": "14枚目選択・役満縛り修正"
     },
     {
       "version": "1.18.4",
@@ -138,7 +148,7 @@
       "cia_sha256": "3d8e1be46189bc7c3904d98da1fb8acfd3f9d1cb801ad4b043acfd8c487e48e5",
       "blocked": false,
       "reason": "",
-      "note": "レビュー指摘の修正（状況役・表示・入れ直し）"
+      "note": "レビュー指摘の修正"
     },
     {
       "version": "1.18.3",
@@ -148,7 +158,7 @@
       "cia_sha256": "33a1f90f0b0ff23bc5a48438961ab7abef96fb3ec02ad5f683c59f663c266a9f",
       "blocked": false,
       "reason": "",
-      "note": "境界漏れ硬化（範囲外入力対策）"
+      "note": "境界漏れ硬化"
     },
     {
       "version": "1.18.2",
@@ -158,7 +168,7 @@
       "cia_sha256": "890803ede6a73a5d923bb2e6dc04fac34037c59fff1a8e4fe18f1e7d709e61b0",
       "blocked": false,
       "reason": "",
-      "note": "ルール設定の自動ページ送り廃止"
+      "note": "ルール設定の自動送り廃止"
     },
     {
       "version": "1.18.1",
@@ -168,7 +178,7 @@
       "cia_sha256": "4e31461bbdb1f4e4a46a7e96617ec20df782c0ecbd808765ffb323c2addc0591",
       "blocked": false,
       "reason": "",
-      "note": "点数シミュレーションの字牌手牌バグ修正"
+      "note": "点数計算の字牌バグ修正"
     },
     {
       "version": "1.18.0",
@@ -367,8 +377,8 @@
       "cia_size": 1229760,
       "cia_sha256": "6f79efce2bc21cb336aeb663c9a6896fc247feb905af9ff57f650084673b56b6",
       "blocked": true,
-      "reason": "自己更新のインストールで止まる不具合",
-      "note": ""
+      "reason": "自己更新で止まる不具合",
+      "note": "取得不可"
     },
     {
       "version": "1.5.0",
@@ -377,8 +387,8 @@
       "cia_size": 1229760,
       "cia_sha256": "1ccdcdcc04ab321cff65cea8d5807fb9a170a73c0f2179260b5fbb32b3973e3f",
       "blocked": true,
-      "reason": "自己更新のインストールで止まる不具合",
-      "note": ""
+      "reason": "自己更新で止まる不具合",
+      "note": "取得不可"
     },
     {
       "version": "1.2.0",
@@ -388,7 +398,7 @@
       "cia_sha256": "2ad65e417334888e28162c492d1303d2f05fa9a63a632966e4e73a5acc956a40",
       "blocked": true,
       "reason": "日本語が表示されない不具合",
-      "note": ""
+      "note": "取得不可"
     }
   ]
 }
