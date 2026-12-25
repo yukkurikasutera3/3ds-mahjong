@@ -8,6 +8,9 @@ CIA の版数2か所をアプリ版数に合わせて書き換える。
 
 使い方: patch_title_version.py <file.cia> <major> <minor> <micro>
 符号化: (major << 10) | (minor << 4) | micro
+ただし v1.26.16 は micro が 4bit を超えるため符号化値1456
+(= 1.27.0 の通常符号化値) で公開済み。単調増加を保つため、
+v1.27.0 以降は符号化値に +1 する (v1.27.0 -> 1457)。
 """
 import struct
 import sys
@@ -28,6 +31,8 @@ def main():
     path = sys.argv[1]
     major, minor, micro = (int(a) for a in sys.argv[2:5])
     version = (major << 10) | (minor << 4) | micro
+    if (major, minor, micro) >= (1, 27, 0):
+        version += 1
 
     with open(path, "r+b") as f:
         data = bytearray(f.read())
