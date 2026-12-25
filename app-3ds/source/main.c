@@ -10877,10 +10877,12 @@ static void draw_ho17_top(void)
             draw_text_center(200, 54, 0.58f, COL_WHITE, "%d点",
                              g_ho17.win_points);
         }
-        /* 和了手牌 (流局時は自分の手牌) + 和了牌 */
+        /* 和了手牌 (流局時は自分の手牌) + 和了牌。
+         * 流局時は和了牌がないぶん、下のCPU手牌 (x=40) と左端を
+         * 揃える。和了時は和了牌込みの幅で x=34。 */
         {
             int p = (w == 1) ? 1 : 0;
-            x = 34;
+            x = (w == 2) ? 40 : 34;
             for (i = 0; i < HO17_HAND; i++) {
                 nani_draw_tile(x, 84, 21, g_ho17.hand[p][i].tile,
                                g_ho17.hand[p][i].red, COL_WHITE, 0.0f);
