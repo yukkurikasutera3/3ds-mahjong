@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.27.1",
+      "version_code": 12701,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.1/mahjong-3ds.cia",
+      "cia_size": 8479680,
+      "cia_sha256": "7178fca26d4bbcd052863face95d26a06b92260a70b2d6114f8cafae07025057",
+      "blocked": false,
+      "reason": "",
+      "note": "3人・4人対局のUIを既存UIに統一、北抜きボタン追加"
+    },
+    {
       "version": "1.27.0",
       "version_code": 12700,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.0/mahjong-3ds.cia",
