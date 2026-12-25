@@ -632,10 +632,11 @@ static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
 enum {
     BTN_IMG_PON = 0, BTN_IMG_CHI, BTN_IMG_KAN, BTN_IMG_RON,
     BTN_IMG_TSUMO, BTN_IMG_RIICHI, BTN_IMG_SKIP,
-    BTN_IMG_NAKI_OFF, BTN_IMG_NAKI_ON, BTN_IMG_AUTO_OFF, BTN_IMG_AUTO_ON
+    BTN_IMG_NAKI_OFF, BTN_IMG_NAKI_ON, BTN_IMG_AUTO_OFF, BTN_IMG_AUTO_ON,
+    BTN_IMG_KITA
 };
-static const float btn_img_w[11] = { 84, 84, 84, 86, 86, 96, 96, 76, 76, 76, 76 };
-static const float btn_img_h[11] = { 42, 42, 42, 42, 42, 42, 42, 32, 32, 32, 32 };
+static const float btn_img_w[12] = { 84, 84, 84, 86, 86, 96, 96, 76, 76, 76, 76, 84 };
+static const float btn_img_h[12] = { 42, 42, 42, 42, 42, 42, 42, 32, 32, 32, 32, 42 };
 
 /* 画像ボタンを描く。判定矩形 = 画像矩形 (x,y,w*scale,h*scale)。
  * 無効時はグレーの tint でグレーアウト。シート未読込なら 0 を返す
@@ -645,7 +646,7 @@ static int draw_img_button(float x, float y, int idx, int enabled, float scale)
     C2D_Image img;
     C2D_ImageTint tint;
     if (!g_buttons) return 0;
-    if (idx < 0 || idx >= 11) return 0;   /* シート外添字を渡さない */
+    if (idx < 0 || idx >= 12) return 0;   /* シート外添字を渡さない */
     img = C2D_SpriteSheetGetImage(g_buttons, idx);
     C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
                        enabled ? 0.0f : 0.65f);
@@ -703,7 +704,7 @@ static int build_call_buttons(MjGame *g, CallBtn *btns, int cap)
     }
 
     for (i = 0; i < nb; i++) {
-        if (btns[i].img < 0 || btns[i].img >= 11) btns[i].img = BTN_IMG_SKIP;
+        if (btns[i].img < 0 || btns[i].img >= 12) btns[i].img = BTN_IMG_SKIP;
         total += btn_img_w[btns[i].img];
     }
     if (nb > 0) total += 4.0f * (nb - 1);
@@ -880,6 +881,7 @@ static int g_result_timer = 0;
 static int g_fx_frame = 0;      /* 結果演出の経過フレーム */
 static int g_fx_total = 0;      /* 結果演出の総フレーム */
 static int g_fx_yaku_n = 0;     /* 役一覧の行数 (演出の時間配分用) */
+static int g_fx_count_start = -1; /* 3/4人結果用: カウント開始の上書き */
 static void enter_result(void);
 static int g_match_wins[2] = {0, 0};    /* 通算成績: 和了回数 */
 static int g_match_rounds = 0;          /* 通算成績: 局数 */
@@ -5426,7 +5428,7 @@ static void draw_game_bottom(void)
         int nb = build_call_buttons(g, btns, 8), bi;
         for (bi = 0; bi < nb; bi++) {
             float scale;
-            if (btns[bi].img < 0 || btns[bi].img >= 11)
+            if (btns[bi].img < 0 || btns[bi].img >= 12)
                 btns[bi].img = BTN_IMG_SKIP;
             scale = btns[bi].w / btn_img_w[btns[bi].img];
             if (!draw_img_button(btns[bi].x, btns[bi].y, btns[bi].img, 1, scale))
@@ -5635,6 +5637,7 @@ typedef struct {
     int minus;         /* マイナス翻 (赤系で描く) */
 } ResultRow;
 #define RESULT_MAX_ROWS 96
+static int multi_result_rows(int p, ResultRow *rows, int max_rows);
 
 /* 役一覧を作る。役満役を先に、一般役、最後にドラ類を1行にまとめる。
  * 通常時の真の役満は一般役とドラ類を出さない (青天井は全部出す)。
@@ -5835,6 +5838,7 @@ static int fx_yaku_interval(void)
 static int fx_yaku_start(void) { return 48; }
 static int fx_count_start(void)
 {
+    if (g_fx_count_start >= 0) return g_fx_count_start;
     if (g_game.winner < 0) return 72;
     return fx_yaku_start() + g_fx_yaku_n * fx_yaku_interval() + 8;
 }
@@ -5864,6 +5868,7 @@ static void enter_result(void)
         play_se_delayed(SE_PAY, 72);
     }
     g_ui = UI_RESULT;
+    g_fx_count_start = -1;
     g_fx_frame = 0;
     g_fx_yaku_n = result_yaku_count();
     g_fx_total = result_fx_total_calc();
@@ -11255,15 +11260,34 @@ static void multi_action_msg(void)
     case MJM_ACT_DISCARD:
         multi_set_msg("%s: %sを捨てた", name, tile); break;
     case MJM_ACT_RIICHI:
-        multi_set_msg("%sが%sリーチ！ %s", name,
+        multi_set_msg("%sが%sリーチ！ %sを捨てた", name,
                       g_multi.open_riichi[g_multi.last_actor]
-                          ? "オープン" : "", tile);
+                          ? (g_multi.double_riichi[g_multi.last_actor]
+                                 ? "オープンダブル" : "オープン")
+                          : (g_multi.double_riichi[g_multi.last_actor]
+                                 ? "ダブル" : ""),
+                      tile);
         play_se_delayed(SE_RIICHI, 12);
         break;
-    case MJM_ACT_PON: multi_set_msg("%sがポン！ %s", name, tile); break;
-    case MJM_ACT_CHI: multi_set_msg("%sがチー！ %s", name, tile); break;
-    case MJM_ACT_KAN: multi_set_msg("%sがカン！ %s", name, tile); break;
-    case MJM_ACT_KITA: multi_set_msg("%sが北を抜いた", name); break;
+    case MJM_ACT_PON:
+        multi_set_msg("%sがポン！ %s", name, tile); break;
+    case MJM_ACT_CHI:
+        multi_set_msg("%sがチー！ %s", name, tile); break;
+    case MJM_ACT_KAN: {
+        const char *kind = "カン";
+        int i;
+        for (i = 0; i < g_multi.meld_count[g_multi.last_actor]; i++) {
+            const MjmMeld *m = &g_multi.melds[g_multi.last_actor][i];
+            if (m->tile != g_multi.last_tile) continue;
+            if (m->added_kan) kind = "加槓";
+            else if (m->kind == SIM_MELD_KAN_CLOSED) kind = "暗槓";
+            else if (m->kind == SIM_MELD_KAN_OPEN) kind = "大明槓";
+        }
+        multi_set_msg("%sが%s！ %s", name, kind, tile);
+        break;
+    }
+    case MJM_ACT_KITA:
+        multi_set_msg("%sが北を抜いた", name); break;
     case MJM_ACT_RON: multi_set_msg("ロン！"); break;
     case MJM_ACT_TSUMO: multi_set_msg("%sのツモ！", name); break;
     case MJM_ACT_RYUUKYOKU: multi_set_msg("流局"); break;
@@ -11308,7 +11332,9 @@ static void start_multi_game(void)
     g_multi_result_timer = 0;
     g_multi_riichi_select = 0;
     play_se(SE_WASH);
-    multi_set_msg("%d人対局開始！ あなたは親です", g_multi_players);
+    g_fx_frame = g_fx_total = 0;
+    g_fx_count_start = -1;
+    multi_set_msg("対局開始！ あなたは親");
 }
 static void multi_next_round(void)
 {
@@ -11333,6 +11359,8 @@ static void multi_next_round(void)
     g_multi_timer = 0;
     g_multi_result_timer = 0;
     g_multi_riichi_select = 0;
+    g_fx_frame = g_fx_total = 0;
+    g_fx_count_start = -1;
     play_se(SE_WASH);
     multi_set_msg("対局開始！ あなたは%s",
                   g_multi.dealer == 0 ? "親" : "子");
@@ -11392,7 +11420,8 @@ static void multi_player_discard(void)
         multi_set_msg("食い替えはできません");
     }
 }
-typedef struct { int action; int chi_start; const char *label;
+typedef struct { int action; int chi_start; int img;
+                 const char *label; char chi_digits[8];
                  float x, y, w, h; } MultiBtn;
 static int multi_call_buttons(MultiBtn *btns, int cap)
 {
@@ -11400,35 +11429,54 @@ static int multi_call_buttons(MultiBtn *btns, int cap)
     float total = 0, x;
     if ((g_multi.call_options & MJM_CALL_RON) && n < cap) {
         btns[n].action = MJM_CALL_RON; btns[n].chi_start = -1;
-        btns[n].label = "ロン"; n++;
+        btns[n].img = BTN_IMG_RON; btns[n].label = "ロン";
+        btns[n].chi_digits[0] = '\0'; n++;
     }
     if ((g_multi.call_options & MJM_CALL_PON) && n < cap) {
         btns[n].action = MJM_CALL_PON; btns[n].chi_start = -1;
-        btns[n].label = "ポン"; n++;
+        btns[n].img = BTN_IMG_PON; btns[n].label = "ポン";
+        btns[n].chi_digits[0] = '\0'; n++;
     }
     if (g_multi.call_options & MJM_CALL_CHI)
         for (i = 0; i < g_multi.chi_count && n < cap; i++) {
             btns[n].action = MJM_CALL_CHI;
             btns[n].chi_start = g_multi.chi_starts[i];
-            btns[n].label = "チー"; n++;
+            btns[n].img = BTN_IMG_CHI; btns[n].label = "チー";
+            btns[n].chi_digits[0] = '\0';
+            if (g_multi.chi_count > 1) {
+                btns[n].chi_digits[0] = '1' + g_multi.chi_starts[i] % 9;
+                btns[n].chi_digits[1] = '2' + g_multi.chi_starts[i] % 9;
+                btns[n].chi_digits[2] = '3' + g_multi.chi_starts[i] % 9;
+                btns[n].chi_digits[3] = '\0';
+            }
+            n++;
         }
     if ((g_multi.call_options & MJM_CALL_KAN) && n < cap) {
         btns[n].action = MJM_CALL_KAN; btns[n].chi_start = -1;
-        btns[n].label = "カン"; n++;
+        btns[n].img = BTN_IMG_KAN; btns[n].label = "カン";
+        btns[n].chi_digits[0] = '\0'; n++;
     }
     if (n < cap) {
         btns[n].action = 0; btns[n].chi_start = -1;
-        btns[n].label = "見送る"; n++;
+        btns[n].img = BTN_IMG_SKIP; btns[n].label = "見送る";
+        btns[n].chi_digits[0] = '\0'; n++;
     }
     for (i = 0; i < n; i++) {
-        btns[i].w = 68; btns[i].h = 38; btns[i].y = 8;
-        total += btns[i].w + 4;
+        if (btns[i].img < 0 || btns[i].img >= 12)
+            btns[i].img = BTN_IMG_SKIP;
+        total += btn_img_w[btns[i].img];
     }
-    total -= 4;
-    x = (320.0f - total) / 2.0f;
-    for (i = 0; i < n; i++) {
-        btns[i].x = x;
-        x += btns[i].w + 4;
+    if (n > 0) total += 4.0f * (n - 1);
+    {
+        float scale = total > 304.0f ? 304.0f / total : 1.0f;
+        x = (320.0f - total * scale) / 2.0f;
+        for (i = 0; i < n; i++) {
+            btns[i].w = btn_img_w[btns[i].img] * scale;
+            btns[i].h = btn_img_h[btns[i].img] * scale;
+            btns[i].x = x;
+            btns[i].y = 8.0f + (42.0f - btns[i].h) / 2.0f;
+            x += btns[i].w + 4.0f * scale;
+        }
     }
     return n;
 }
@@ -11437,7 +11485,28 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
     MjmTile list[14];
     int n;
     if (g_multi.phase == MJM_PHASE_OVER) {
-        if (++g_multi_result_timer > 24) g_ui = UI_MULTI_RESULT;
+        /* 和了/流局の宣言を少し見せてから結果演出へ (2人対局と同じ) */
+        if (++g_multi_result_timer > 18) {
+            int p, rows = 0;
+            play_se(SE_OPEN);
+            if (g_multi.winner_mask != 0) {
+                play_se_delayed(SE_TAIKO, 24);
+                play_se_delayed(SE_PAY, 72);
+            }
+            for (p = 0; p < g_multi.players; p++) {
+                static ResultRow tmp[RESULT_MAX_ROWS];
+                if (g_multi.winner_mask & (1 << p))
+                    rows += multi_result_rows(p, tmp, RESULT_MAX_ROWS);
+            }
+            g_fx_yaku_n = rows > 0 ? rows : 1;
+            g_fx_count_start = g_multi.winner_mask != 0
+                ? fx_yaku_start() + g_fx_yaku_n * fx_yaku_interval() + 8
+                : 72;
+            g_fx_frame = 0;
+            g_fx_total = g_multi.winner_mask != 0
+                ? g_fx_count_start + FX_COUNT_DUR + 16 : 124;
+            g_ui = UI_MULTI_RESULT;
+        }
         return;
     }
     if (g_multi.phase == MJM_PHASE_CALL) {
@@ -11466,7 +11535,7 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
         return;
     }
     if (g_multi.turn != 0) {
-        if (++g_multi_timer > 38) {
+        if (++g_multi_timer > 50) {
             g_multi_timer = 0;
             mjm_cpu_step(&g_multi);
             multi_action_msg();
@@ -11515,8 +11584,15 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
     if ((down & KEY_R) && g_multi_riichi_select &&
         (g_multi.rules.local_yaku_mask & MJ_LOCAL_OPEN_RIICHI)) {
         g_multi_open_select = !g_multi_open_select;
-        multi_set_msg(g_multi_open_select ? "オープンリーチで宣言します"
-                                          : "通常のリーチで宣言します");
+        multi_set_msg(g_multi_open_select
+                          ? "オープンリーチで宣言します"
+                          : "通常のリーチで宣言します");
+        return;
+    }
+    if ((down & KEY_B) && g_multi_riichi_select) {
+        g_multi_riichi_select = 0;
+        g_multi_open_select = 0;
+        multi_set_msg("リーチをやめた");
         return;
     }
     if (down & KEY_L) {
@@ -11558,8 +11634,13 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
             if (tx >= 224 && tx < 308) {
                 int opts[34], tile = -1;
                 if (mjm_kan_options(&g_multi, opts)) {
-                    for (i = 0; i < 34; i++)
-                        if (opts[i]) { tile = i; break; }
+                    /* 選択中の牌がカン候補ならそれをカン (2人対局と同じ) */
+                    if (g_multi_selected >= 0 && g_multi_selected < n &&
+                        opts[list[g_multi_selected].tile])
+                        tile = list[g_multi_selected].tile;
+                    else
+                        for (i = 0; i < 34; i++)
+                            if (opts[i]) { tile = i; break; }
                     if (tile >= 0 && mjm_do_kan(&g_multi, tile)) {
                         g_multi_selected = -1; multi_action_msg(); return;
                     }
@@ -11582,8 +11663,37 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
             multi_set_msg(g_auto_win ? "自動和了 ON" : "自動和了 OFF");
             return;
         }
+        /* アシスト設定ボタン (標準/高打点 切替、2人対局と同じ) */
+        if (tx >= 8 && tx < 84 && ty >= 156 && ty < 182) {
+            g_assist_mode = g_assist_mode == MJ_ASSIST_HIGH
+                                ? MJ_ASSIST_STANDARD : MJ_ASSIST_HIGH;
+            settings_save();
+            multi_set_msg("アシスト: %s", assist_mode_name(g_assist_mode));
+            return;
+        }
+        /* オープンリーチ切替 (宣言モード中かつ有効時のみ) */
+        if (g_multi_riichi_select &&
+            (g_multi.rules.local_yaku_mask & MJ_LOCAL_OPEN_RIICHI) &&
+            tx >= OPEN_TOGGLE_X && tx < OPEN_TOGGLE_X + OPEN_TOGGLE_W &&
+            ty >= OPEN_TOGGLE_Y && ty < OPEN_TOGGLE_Y + OPEN_TOGGLE_H) {
+            g_multi_open_select = !g_multi_open_select;
+            multi_set_msg(g_multi_open_select
+                              ? "オープンリーチで宣言します"
+                              : "通常のリーチで宣言します");
+            return;
+        }
+        /* 北抜き別ボタン (カンと両方できる時) */
+        if (tx >= 224 && tx < 308 && ty >= 54 && ty < 80 &&
+            mjm_can_kita(&g_multi)) {
+            int opts[34];
+            if (mjm_kan_options(&g_multi, opts) &&
+                mjm_do_kita(&g_multi)) {
+                g_multi_selected = -1; multi_action_msg(); return;
+            }
+        }
         for (i = 0; i < n; i++) {
-            float x = hand_tile_x(i, n, g_multi.drawn_tile >= 0);
+            float x = hand_tile_x(i, n, g_multi.drawn_tile >= 0 &&
+                                     g_multi.turn == 0);
             int y = HAND_Y - (i == g_multi_selected ? HAND_LIFT : 0);
             if (tx >= x && tx < x + HAND_TILE_W &&
                 ty >= y && ty < y + HAND_TILE_H) {
@@ -11594,14 +11704,29 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
         }
     }
 }
+/* ---------- 描画: 3人・4人対局 (既存2人対局UIに統一) ----------
+ * 上画面は2人対局と同じ中央角丸正方形 (CENTER_X/Y/SIZE) に四方の河を
+ * 隙間なく沿わせ、河牌は RIVER_TILE_W/H・行ピッチ RIVER_ROW_PITCH、
+ * リーチ宣言牌は席基準で横向き、直近の捨て牌に印を付ける。
+ * 下画面は2人対局と同じ Neon 画像ボタン (ツモ/リーチ/カン、鳴き
+ * 判断、鳴きなし/自動和了トグル)、アシストパネル (x92..312,
+ * y54..166 の漆黒プレート)、副露 (横向き表記・加槓重ね)、
+ * 手牌15枠・ツモ牌分離・選択浮き上がりを使う。
+ * 結果・終局も2人対局と同じ背景・スタンプ・役プレート・
+ * 点数移動・ボタン配置を使う。 */
+static int multi_seat(int p)
+{
+    if (g_multi.players == 3) return p == 0 ? 0 : p == 1 ? 1 : 3;
+    return p;
+}
 static void draw_multi_tile_rot(float cx, float cy, float w, int tile,
                                 int red, float angle, int face_up,
-                                int dim)
+                                int dim, int highlight)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     if (!g_tiles) {
         draw_sim_tile(cx - w / 2.0f, cy - h / 2.0f, w, tile, red,
-                      dim, 0, face_up);
+                      dim, highlight, face_up);
         return;
     }
     {
@@ -11609,296 +11734,1166 @@ static void draw_multi_tile_rot(float cx, float cy, float w, int tile,
         C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
         C2D_ImageTint tint;
         float scale = w / TILE_IMG_W;
-        C2D_PlainImageTint(&tint, C2D_Color32(0x30, 0x30, 0x30, 0xFF),
-                           dim ? 0.65f : 0.0f);
+        if (dim)
+            C2D_PlainImageTint(&tint, C2D_Color32(0x30, 0x30, 0x30, 0xFF),
+                               0.65f);
+        else if (highlight)
+            C2D_PlainImageTint(&tint, C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
+                               0.35f);
+        else
+            C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
         C2D_DrawImageAtRotated(img, cx, cy, 0.5f, angle, &tint,
                                scale, scale);
     }
 }
-static void draw_multi_river(int p)
+/* 左上 (x,y) 指定で回転牌を描く。占有矩形は回転に応じて入れ替わる */
+static void draw_multi_tile_at(float x, float y, float w, int tile, int red,
+                               float angle, int face_up, int dim,
+                               int highlight)
 {
-    int i;
-    float w = 13.5f, h = w * 4.0f / 3.0f;
-    for (i = 0; i < g_multi.discard_count[p] && i < 24; i++) {
-        int col = i % 6, row = i / 6;
-        float cx = 0, cy = 0, angle = 0;
-        int sideways = g_multi.riichi[p] &&
-                       i == g_multi.riichi_index[p];
-        if (p == 0) {
-            cx = 160 + (col - 2.5f) * (w + 1);
-            cy = 176 + row * (h + 1) + h / 2.0f;
-        } else if (g_multi.players == 4 && p == 2) {
-            cx = 240 - (col - 2.5f) * (w + 1);
-            cy = 64 - row * (h + 1) - h / 2.0f;
-            angle = 3.14159265f;
-        } else if (p == 1) {
-            cx = 330 + row * (h + 1) + h / 2.0f;
-            cy = 120 + (col - 2.5f) * (w + 1);
-            angle = -1.5707963f;
-        } else {
-            cx = 70 - row * (h + 1) - h / 2.0f;
-            cy = 120 - (col - 2.5f) * (w + 1);
-            angle = 1.5707963f;
-        }
-        if (sideways) angle += 1.5707963f;
-        draw_multi_tile_rot(cx, cy, w, g_multi.discards[p][i].tile,
-                            g_multi.discards[p][i].red, angle, 1, 0);
-    }
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    int sideways = angle > 0.7f && angle < 2.4f ||
+                   angle < -0.7f && angle > -2.4f;
+    float cx = x + (sideways ? h : w) / 2.0f;
+    float cy = y + (sideways ? w : h) / 2.0f;
+    draw_multi_tile_rot(cx, cy, w, tile, red, angle, face_up, dim,
+                        highlight);
 }
-static void draw_multi_melds_at(int p, float x, float y, float w)
+/* 副露1組の見た目の幅 (2人対局 draw_meld と同じ表記) */
+static float multi_meld_width(const MjmMeld *m, float w)
 {
-    int i, j;
+    float h = w * TILE_IMG_H / TILE_IMG_W;
+    if (m->kind == SIM_MELD_CHI || m->kind == SIM_MELD_PON ||
+        m->added_kan)
+        return 2 * w + h + 2;
+    if (m->kind == SIM_MELD_KAN_CLOSED) return 4 * w + 3;
+    return 3 * w + h + 3;
+}
+/* 副露1組を描く。ポンは真ん中横向き、チーは左端横向き、
+ * 大明槓は4枚で1枚横向き、暗槓は両端裏向き、加槓はポンの
+ * 横向き牌の上に4枚目を横向きで重ねる (2人対局と共通の正式表記)。
+ * flip=1 は対面用に180度回転。戻り値は消費した幅。 */
+static float draw_multi_meld(float x, float y, float w, const MjmMeld *m,
+                             int flip)
+{
+    float h = w * TILE_IMG_H / TILE_IMG_W;
     float cx = x;
-    for (i = 0; i < g_multi.meld_count[p]; i++) {
-        const MjmMeld *m = &g_multi.melds[p][i];
-        int tiles[4], count = m->kind == SIM_MELD_PON ||
-                              m->kind == SIM_MELD_CHI ? 3 : 4;
-        int red_left = m->red_count;
-        for (j = 0; j < count; j++)
-            tiles[j] = m->kind == SIM_MELD_CHI ? m->tile + j : m->tile;
-        for (j = 0; j < count; j++) {
-            int face = !(m->kind == SIM_MELD_KAN_CLOSED &&
-                         (j == 0 || j == 3));
-            int red = 0;
-            if (tiles[j] % 9 == 4 && tiles[j] < 27 && red_left > 0) {
-                red = 1; red_left--;
-            }
-            draw_sim_tile(cx, y, w, tiles[j], red, 0, 0, face);
-            cx += w;
+    int i, count, red_left = m->red_count;
+    int side_idx = m->kind == SIM_MELD_CHI ? 0 :
+                   m->kind == SIM_MELD_PON || m->added_kan ? 1 :
+                   m->kind == SIM_MELD_KAN_OPEN ? 1 : -1;
+    count = (m->kind == SIM_MELD_CHI || m->kind == SIM_MELD_PON ||
+             m->added_kan) ? 3 : 4;
+    for (i = 0; i < count; i++) {
+        int tile = m->kind == SIM_MELD_CHI ? m->tile + i : m->tile;
+        int face = !(m->kind == SIM_MELD_KAN_CLOSED &&
+                     (i == 0 || i == 3));
+        int red = 0;
+        float angle = flip ? 3.14159265f : 0.0f;
+        if (face && tile < 27 && tile % 9 == 4 && red_left > 0) {
+            red = 1;
+            red_left--;
         }
-        cx += 4;
+        if (i == side_idx) {
+            angle += 1.5707963f;
+            if (flip) {
+                /* 対面視点で横向き: 占有矩形 (h x w) の左上は cx、
+                   底辺は y+h に揃える */
+                draw_multi_tile_at(cx, y + h - w, w, tile, red, angle,
+                                   face, 0, 0);
+            } else {
+                draw_multi_tile_at(cx, y + h - w, w, tile, red, angle,
+                                   face, 0, 0);
+            }
+            cx += h + 1;
+        } else {
+            draw_multi_tile_at(cx, y, w, tile, red, angle, face, 0, 0);
+            cx += w + 1;
+        }
+    }
+    if (m->added_kan) {
+        int red = (m->tile < 27 && m->tile % 9 == 4 && red_left > 0);
+        float sx = x + w + 1;
+        draw_multi_tile_at(sx, y + h - w - w * 0.55f, w, m->tile, red,
+                           (flip ? 3.14159265f : 0.0f) + 1.5707963f,
+                           1, 0, 0);
+    }
+    return cx - x;
+}
+/* 副露+北抜きの合計幅 (牌幅 w のとき、組間6px) */
+static float multi_melds_width(int p, float w)
+{
+    float total = 0;
+    int i;
+    for (i = 0; i < g_multi.meld_count[p]; i++)
+        total += multi_meld_width(&g_multi.melds[p][i], w) + 6;
+    total += g_multi.kita_count[p] * (w + 1);
+    return total > 0 ? total - 6 : 0;
+}
+/* 副露を右端 right_x に揃えて描く (2人対局 draw_melds と同じ)。
+ * 収まらない時は牌を縮める。 */
+static void draw_multi_melds_right(int p, float right_x, float y,
+                                   float w, float max_w, int flip)
+{
+    float total = multi_melds_width(p, w);
+    float x;
+    int i;
+    if (total > max_w && total > 0) {
+        w *= max_w / total;
+        total = multi_melds_width(p, w);
+    }
+    x = right_x - total;
+    for (i = 0; i < g_multi.meld_count[p]; i++) {
+        x += draw_multi_meld(x, y, w, &g_multi.melds[p][i], flip) + 6;
     }
     for (i = 0; i < g_multi.kita_count[p]; i++) {
-        draw_sim_tile(cx, y, w, 30, 0, 0, 1, 1);
-        cx += w;
+        /* 北抜きは副露の右に横向きで置く */
+        draw_multi_tile_at(x, y + w * TILE_IMG_H / TILE_IMG_W - w, w,
+                           30, 0, flip ? -1.5707963f : 1.5707963f,
+                           1, 0, 1);
+        x += w * TILE_IMG_H / TILE_IMG_W + 1;
     }
+}
+/* 河を描く。中央正方形の四辺に隙間なく沿わせる (2人対局と同じ寸法)。
+ * 3列x6枚、3列目は6枚以上伸びる。リーチ宣言牌は横向きで
+ * 後続牌をずらす。直近の捨て牌は tint+印。 */
+static void draw_multi_river(int p)
+{
+    int seat = multi_seat(p);
+    int i, n = g_multi.discard_count[p];
+    float cursor[3];
+    float angle0 = seat_base_angle(seat);
+    if (n > MJM_MAX_DISCARDS) n = MJM_MAX_DISCARDS;
+    /* 行ごとの開始位置 (席の視点で左端)。自分/下家は正方向、
+       対面/上家は逆方向へ進む */
+    for (i = 0; i < 3; i++) {
+        if (seat == 0) cursor[i] = RIVER_X;
+        else if (seat == 2)
+            cursor[i] = RIVER_X + 5 * RIVER_PITCH + RIVER_TILE_W;
+        else if (seat == 1) cursor[i] = CENTER_Y;
+        else cursor[i] = CENTER_Y + CENTER_SIZE;
+    }
+    for (i = 0; i < n; i++) {
+        int row = i < 6 ? 0 : i < 12 ? 1 : 2;
+        int sideways = g_multi.riichi[p] &&
+                       i == g_multi.riichi_index[p];
+        float slot = sideways ? RIVER_TILE_H : RIVER_TILE_W;
+        float angle = angle0 + (sideways ? 1.5707963f : 0.0f);
+        float x = 0, y = 0, mx = 0, my = 0;
+        int last = g_multi.phase != MJM_PHASE_OVER &&
+                   g_multi.last_actor == p &&
+                   (g_multi.last_action == MJM_ACT_DISCARD ||
+                    g_multi.last_action == MJM_ACT_RIICHI) &&
+                   i == n - 1;
+        if (seat == 0) {
+            x = cursor[row];
+            cursor[row] += slot + 1;
+            y = CENTER_Y + CENTER_SIZE + row * RIVER_ROW_PITCH;
+            if (sideways) y += (RIVER_TILE_H - RIVER_TILE_W) / 2.0f;
+            mx = x + slot / 2.0f; my = y - 3;
+        } else if (seat == 2) {
+            cursor[row] -= slot;
+            x = cursor[row];
+            cursor[row] -= 1;
+            y = CENTER_Y - RIVER_TILE_H - row * RIVER_ROW_PITCH;
+            if (sideways) y += (RIVER_TILE_H - RIVER_TILE_W) / 2.0f;
+            mx = x + slot / 2.0f; my = y + RIVER_TILE_H + 3;
+        } else if (seat == 1) {
+            /* 下家: 中央の右辺。席視点の左から右 = 上から下 */
+            float occ_w = sideways ? RIVER_TILE_W : RIVER_TILE_H;
+            float occ_h = slot;
+            x = CENTER_X + CENTER_SIZE + row * RIVER_ROW_PITCH;
+            if (sideways) x += (RIVER_TILE_H - RIVER_TILE_W) / 2.0f;
+            y = cursor[row];
+            cursor[row] += slot + 1;
+            (void)occ_w; (void)occ_h;
+            mx = x - 3; my = y + slot / 2.0f;
+        } else {
+            /* 上家: 中央の左辺。席視点の左から右 = 下から上 */
+            x = CENTER_X - RIVER_TILE_H - row * RIVER_ROW_PITCH;
+            if (sideways) x += (RIVER_TILE_H - RIVER_TILE_W) / 2.0f;
+            cursor[row] -= slot;
+            y = cursor[row];
+            cursor[row] -= 1;
+            mx = x + RIVER_TILE_H + 3; my = y + slot / 2.0f;
+        }
+        draw_multi_tile_at(x, y, RIVER_TILE_W,
+                           g_multi.discards[p][i].tile,
+                           g_multi.discards[p][i].red, angle, 1, 0, last);
+        if (last)
+            C2D_DrawCircleSolid(mx, my, 0.6f, 2.5f, COL_ACCENT);
+    }
+}
+/* CPU の裏向き手牌 (2人対局の対面表示を四方へ一般化) */
+static void draw_multi_backs(int p)
+{
+    int seat = multi_seat(p);
+    int n = mjm_hand_total(&g_multi, p);
+    int i;
+    if (n > 14) n = 14;
+    for (i = 0; i < n; i++) {
+        if (seat == 2) {
+            draw_multi_tile_at((400 - (n * 10 - 1) + 1) / 2 + i * 10,
+                               0, 9, 0, 0, 3.14159265f, 0, 0, 0);
+        } else if (seat == 1) {
+            float cy = 116 + (i - (n - 1) / 2.0f) * 10;
+            draw_multi_tile_rot(394, cy, 9, 0, 0, -1.5707963f, 0, 0, 0);
+        } else if (seat == 3) {
+            float cy = 116 - (i - (n - 1) / 2.0f) * 10;
+            draw_multi_tile_rot(6, cy, 9, 0, 0, 1.5707963f, 0, 0, 0);
+        }
+    }
+}
+static void multi_score_label(int p, float x, float y, float max_w)
+{
+    static const char *const winds[4] = { "東", "南", "西", "北" };
+    char buf[96];
+    int turn = g_multi.turn == p && g_multi.phase == MJM_PHASE_DISCARD;
+    snprintf(buf, sizeof(buf), "%s %s %s%s",
+             winds[mjm_seat_wind(&g_multi, p)], multi_player_name(p),
+             fmt_points(g_multi.scores[p]),
+             g_multi.riichi[p]
+                 ? (g_multi.open_riichi[p]
+                        ? (g_multi.double_riichi[p]
+                               ? " [オープンダブルリーチ]"
+                               : " [オープンリーチ]")
+                        : (g_multi.double_riichi[p] ? " [ダブルリーチ]"
+                                                    : " [リーチ]"))
+                 : "");
+    draw_text_fit(x, y, max_w, 0.5f, turn ? COL_ACCENT : COL_WHITE, buf);
 }
 static void draw_multi_top(void)
 {
-    static const char *const winds[4] = { "東", "南", "西", "北" };
     int p, i;
-    char buf[64];
-    draw_background(400);
-    for (p = 0; p < g_multi.players; p++) draw_multi_river(p);
-    /* 中央 */
-    draw_plate(150, 70, 100, 100, 0);
-    draw_head_center(200, 76, 0.62f, COL_ACCENT, "%s%d局",
-                     winds[mjm_round_wind(&g_multi)],
-                     g_multi.round_index % g_multi.players + 1);
-    draw_text_center(200, 100, 0.44f, COL_WHITE, "%d本場 供託%d",
-                     g_multi.honba, g_multi.kyoutaku);
-    draw_text_center(200, 118, 0.44f, COL_DIM_TEXT, "残り%d枚",
-                     mjm_wall_remaining(&g_multi));
-    draw_text(158, 138, 0.4f, COL_DIM_TEXT, "ドラ");
-    for (i = 0; i < g_multi.dora_count; i++)
-        draw_sim_tile(188 + i * 13, 134, 12, g_multi.dora_ind[i], 0,
-                      0, 0, 1);
-    /* 点数・席 */
-    for (p = 0; p < g_multi.players; p++) {
-        float x = 200, y = 196;
-        mj_format_points(buf, sizeof(buf), g_multi.scores[p]);
-        if (p == 0) { x = 200; y = 158; }
-        else if (g_multi.players == 4 && p == 2) { x = 200; y = 66; }
-        else if (p == 1) { x = 318; y = 112; }
-        else { x = 82; y = 112; }
-        draw_text_center(x, y, 0.42f,
-                         g_multi.turn == p &&
-                         g_multi.phase == MJM_PHASE_DISCARD
-                             ? COL_ACCENT : COL_WHITE,
-                         "%s%s %s", winds[mjm_seat_wind(&g_multi, p)],
-                         g_multi.riichi[p] ? "リーチ" : "", buf);
+    char rbuf[32];
+    draw_background_frame(400, 0);
+    for (p = 1; p < g_multi.players; p++) draw_multi_backs(p);
+    /* 名前・点数は隅に小さく (2人対局と同じ) */
+    multi_score_label(0, 6, 196, 140);
+    if (g_multi.players == 4) multi_score_label(2, 6, 2, 150);
+    multi_score_label(1, 308, 150, 86);
+    multi_score_label(g_multi.players - 1, 6, 150, 86);
+    {
+        char dbuf[64];
+        snprintf(dbuf, sizeof(dbuf), "親: %s",
+                 multi_player_name(g_multi.dealer));
+        draw_text_fit(252, 2, 142, 0.5f, COL_WHITE, dbuf);
     }
-    /* 副露 (四隅) */
-    draw_multi_melds_at(0, 292, 196, 11);
+    if (g_multi.rules.shugi) {
+        char sbuf[96] = "祝儀";
+        for (p = 0; p < g_multi.players; p++) {
+            char part[32];
+            snprintf(part, sizeof(part), " %s%d枚",
+                     p == 0 ? "あなた" : multi_player_name(p) + 3,
+                     g_multi.shugi_chips[p]);
+            strncat(sbuf, part, sizeof(sbuf) - strlen(sbuf) - 1);
+        }
+        draw_text_fit(252, 178, 142, 0.45f, COL_ACCENT, sbuf);
+    }
+    /* ドラ表示牌 (左上、2人対局と同じ) */
+    if (g_multi.rules.dora_display > 0) {
+        draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
+        for (i = 0; i < g_multi.dora_count && i < 5; i++)
+            draw_sim_tile(6 + i * RIVER_PITCH, 42, RIVER_TILE_W,
+                          g_multi.dora_ind[i], 0, 0, 0, 1);
+    } else {
+        draw_text(6, 24, 0.5f, COL_DIM_TEXT, "ドラなし");
+    }
+    /* 適用中ルールの短縮表示 (2人対局と同じ左側) */
+    {
+        float ry = 68;
+        if (g_multi.rules.naki == MJG_NAKI_ANKAN_ONLY) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "暗槓のみ");
+            ry += 18;
+        } else if (g_multi.rules.naki == MJG_NAKI_NASHI) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "鳴きなし");
+            ry += 18;
+        }
+        if (g_multi.rules.shibari >= MJG_SHIBARI_2HAN &&
+            g_multi.rules.shibari <= MJG_SHIBARI_YAKUMAN) {
+            draw_text(6, ry, 0.45f, COL_ACCENT, "%s縛り",
+                      g_rule_defs[5].opts[g_multi.rules.shibari]);
+            ry += 18;
+        }
+        if (g_multi.rules.aotenjou)
+            draw_text(6, ry, 0.45f, COL_ACCENT, "青天井");
+    }
+    /* 副露 (四隅。対面は右上=2人対局のCPU位置) */
     if (g_multi.players == 4)
-        draw_multi_melds_at(2, 8, 8, 11);
-    draw_multi_melds_at(1, 292, 8, 11);
-    draw_multi_melds_at(g_multi.players - 1, 8, 196, 11);
-    draw_text_fit(12, 222, 376, 0.46f, COL_WHITE, g_multi_msg);
+        draw_multi_melds_right(2, 392, 24, 13, 140, 1);
+    draw_multi_melds_right(1, 392, 196, 13, 86, 0);
+    draw_multi_melds_right(g_multi.players - 1, 92, 172, 13, 86, 0);
+    /* 河 (中央正方形の四辺にぴったり沿わせる) */
+    for (p = 0; p < g_multi.players; p++) draw_multi_river(p);
+    /* 中央の角丸正方形パネル (2人対局と同じ) */
+    draw_rounded_rect(CENTER_X - 1.5f, CENTER_Y - 1.5f,
+                      CENTER_SIZE + 3, CENTER_SIZE + 3, 12, COL_ACCENT);
+    draw_rounded_rect(CENTER_X, CENTER_Y, CENTER_SIZE, CENTER_SIZE, 11,
+                      COL_PANEL);
+    round_label(rbuf, sizeof(rbuf), g_multi.round_index);
+    draw_head_center(200, CENTER_Y + 16, 0.75f, COL_WHITE, "%s", rbuf);
+    draw_text_center(200, CENTER_Y + 44, 0.55f, COL_WHITE, "山 残り %d",
+                     mjm_wall_remaining(&g_multi));
+    if (g_multi.honba > 0)
+        draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE,
+                         "供託 %d 本・%d本場", g_multi.kyoutaku,
+                         g_multi.honba);
+    else
+        draw_text_center(200, CENTER_Y + 66, 0.55f, COL_WHITE,
+                         "供託 %d 本", g_multi.kyoutaku);
+    /* メッセージ帯 (2人対局と同じ) */
+    C2D_DrawRectSolid(0, 220, 0.5f, 400, 20, COL_PANEL);
+    draw_text_fit(8, 222, 384, 0.5f, COL_ACCENT, g_multi_msg);
+}
+/* アシスト評価材料: 切った後のシャンテン・受け入れ種類/枚数・危険度 */
+typedef struct {
+    int tile, shanten, ukeire_kinds, ukeire_tiles, danger;
+    int kinds[34];
+} MultiAssistEval;
+static int multi_visible_count(int tile)
+{
+    int p, i, n = g_multi.hand[0][tile];
+    for (p = 0; p < g_multi.players; p++) {
+        for (i = 0; i < g_multi.discard_count[p]; i++)
+            if (g_multi.discards[p][i].tile == tile) n++;
+        for (i = 0; i < g_multi.meld_count[p]; i++) {
+            const MjmMeld *m = &g_multi.melds[p][i];
+            if (m->kind == SIM_MELD_CHI) {
+                if (tile >= m->tile && tile <= m->tile + 2) n++;
+            } else if (m->tile == tile) {
+                n += m->kind == SIM_MELD_PON && !m->added_kan ? 3 : 4;
+            }
+        }
+        if (tile == 30) n += g_multi.kita_count[p];
+    }
+    for (i = 0; i < g_multi.dora_count && i < 5; i++)
+        if (g_multi.dora_ind[i] == tile) n++;
+    return n;
+}
+static int multi_tile_copies(int tile)
+{
+    if (g_multi.players == 3 && tile >= 1 && tile <= 7) return 0;
+    return 4;
+}
+static int multi_remaining(int tile)
+{
+    int r = multi_tile_copies(tile) - multi_visible_count(tile);
+    return r > 0 ? r : 0;
+}
+static int multi_danger_of(int tile)
+{
+    /* リーチしている相手全員に対する現物/筋/無筋 (0=安全 1=筋 2=無筋) */
+    int p, worst = 0, any = 0;
+    for (p = 1; p < g_multi.players; p++) {
+        int d;
+        if (!g_multi.riichi[p]) continue;
+        any = 1;
+        if (g_multi.discarded_mask[p] & (1ULL << tile)) d = 0;
+        else if (tile < 27 &&
+                 ((tile % 9 >= 3 &&
+                   (g_multi.discarded_mask[p] &
+                    (1ULL << (tile - 3)))) ||
+                  (tile % 9 <= 5 &&
+                   (g_multi.discarded_mask[p] &
+                    (1ULL << (tile + 3))))))
+            d = 1;
+        else d = 2;
+        if (d > worst) worst = d;
+    }
+    return any ? worst : -1;
+}
+static void multi_eval_discard(int tile, MultiAssistEval *ev)
+{
+    int counts[34], t;
+    memset(ev, 0, sizeof(*ev));
+    ev->tile = tile;
+    memcpy(counts, g_multi.hand[0], sizeof(counts));
+    if (tile >= 0 && tile < 34 && counts[tile] > 0) counts[tile]--;
+    ev->shanten = mj_shanten34(counts, g_multi.meld_count[0]);
+    for (t = 0; t < 34; t++) {
+        if (multi_tile_copies(t) == 0) continue;
+        if (counts[t] >= 4) continue;
+        counts[t]++;
+        if (mj_shanten34(counts, g_multi.meld_count[0]) < ev->shanten) {
+            ev->kinds[t] = 1;
+            ev->ukeire_kinds++;
+            ev->ukeire_tiles += multi_remaining(t);
+        }
+        counts[t]--;
+    }
+    ev->danger = multi_danger_of(tile);
+}
+static int multi_is_dora_tile(int tile)
+{
+    int i;
+    for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+        int ind = g_multi.dora_ind[i], dora;
+        if (ind < 27) dora = ind / 9 * 9 + (ind % 9 + 1) % 9;
+        else if (ind < 31) dora = 27 + (ind - 27 + 1) % 4;
+        else dora = 31 + (ind - 31 + 1) % 3;
+        if (dora == tile) return 1;
+    }
+    return 0;
+}
+/* おすすめ切り (標準=シャンテン最小→受け入れ最大→安全、
+ * 高打点=シャンテン最小→ドラ保持→受け入れ) */
+static int multi_best_discard(MultiAssistEval *best_ev)
+{
+    int riichi_ok[34], t, best = -1;
+    int use_riichi = g_multi_riichi_select &&
+                     mjm_riichi_discards(&g_multi, riichi_ok);
+    for (t = 0; t < 34; t++) {
+        MultiAssistEval ev;
+        if (g_multi.hand[0][t] <= 0) continue;
+        if (g_multi.riichi[0] && t != g_multi.drawn_tile) continue;
+        if (g_multi.forbidden_mask & (1ULL << t)) continue;
+        if (use_riichi && !riichi_ok[t]) continue;
+        multi_eval_discard(t, &ev);
+        if (best < 0) {
+            best = t; *best_ev = ev; continue;
+        }
+        if (ev.shanten != best_ev->shanten) {
+            if (ev.shanten < best_ev->shanten) { best = t; *best_ev = ev; }
+            continue;
+        }
+        if (g_assist_mode == MJ_ASSIST_HIGH) {
+            int dora_ev = multi_is_dora_tile(t);
+            int dora_best = multi_is_dora_tile(best);
+            if (dora_ev != dora_best) {
+                if (!dora_ev) { best = t; *best_ev = ev; }
+                continue;
+            }
+        }
+        if (ev.ukeire_tiles != best_ev->ukeire_tiles) {
+            if (ev.ukeire_tiles > best_ev->ukeire_tiles) {
+                best = t; *best_ev = ev;
+            }
+            continue;
+        }
+        if (ev.danger >= 0 && best_ev->danger >= 0 &&
+            ev.danger < best_ev->danger) {
+            best = t; *best_ev = ev;
+        }
+    }
+    return best;
+}
+/* アシストパネル (2人対局 draw_assist_panel と同じ配置・様式) */
+static void draw_multi_assist_panel(const MjmTile *list, int n)
+{
+    MultiAssistEval best_ev, sel_ev;
+    int best, selected, rank, t, kinds = 0;
+    char line1[192], line2[192];
+    if (g_multi.phase != MJM_PHASE_DISCARD || g_multi.turn != 0) return;
+    best = multi_best_discard(&best_ev);
+    selected = g_multi_selected >= 0 && g_multi_selected < n;
+    rank = selected ? list[g_multi_selected].tile : best;
+    if (rank < 0 || rank >= 34) return;
+    if (selected) multi_eval_discard(rank, &sel_ev);
+    else sel_ev = best_ev;
+    kinds = sel_ev.ukeire_kinds;
+    /* 漆黒プレート x92..312, y54..166 */
+    draw_plate(92, 54, 220, 112, g_assist_mode == MJ_ASSIST_HIGH);
+    C2D_DrawRectSolid(254, 58, 0.5f, 50, 16,
+                      g_assist_mode == MJ_ASSIST_HIGH
+                          ? COL_PLATE_TEAL_DIM : COL_PLATE_BOT);
+    draw_text_center(279, 60, 0.42f,
+                     g_assist_mode == MJ_ASSIST_HIGH ? COL_ACCENT
+                                                     : COL_WHITE,
+                     "%s", assist_mode_name(g_assist_mode));
+    if (!selected) {
+        draw_text(102, 58, 0.55f, COL_ACCENT, "おすすめ %s切り",
+                  sim_tile_name(rank));
+    } else if (sel_ev.shanten == 0) {
+        draw_text(102, 58, 0.55f, COL_ACCENT, "待ち (%s切り)",
+                  sim_tile_name(rank));
+        if (mjm_is_furiten(&g_multi, 0))
+            draw_text(178, 58, 0.5f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "フリテン");
+    } else {
+        draw_text(102, 58, 0.55f, COL_WHITE, "%s切り %dシャンテン",
+                  sim_tile_name(rank), sel_ev.shanten);
+        if (g_multi.forbidden_mask & (1ULL << rank))
+            draw_text(216, 60, 0.45f, C2D_Color32(0xFF, 0x70, 0x70, 0xFF),
+                      "食い替え不可");
+    }
+    C2D_DrawRectSolid(102, 76, 0.5f, 200, 1, COL_PLATE_GOLD_DIM);
+    /* 待ち/受け入れ牌 */
+    {
+        float tw = kinds > 9 ? 11.0f : 20.0f;
+        float pitch = kinds > 9 ? 12.5f : 22.0f;
+        float fx = 102.0f;
+        if (kinds == 0)
+            draw_text(102, 88, 0.55f, COL_WHITE, "受け入れなし");
+        for (t = 0; t < 34; t++) {
+            if (!sel_ev.kinds[t]) continue;
+            draw_sim_tile(fx, 80, tw, t, 0, 0, 1, 1);
+            draw_text(fx, 108, kinds > 9 ? 0.34f : 0.42f, COL_WHITE,
+                      "残%d", multi_remaining(t));
+            fx += pitch;
+        }
+    }
+    if (sel_ev.shanten != 0 && kinds > 0)
+        draw_text(102, 120, 0.45f, COL_WHITE, "受け入れ %d枚",
+                  sel_ev.ukeire_tiles);
+    /* 狙い行の代わりに手の形 (門前/副露・ドラ・赤・北抜き) */
+    {
+        char aim[128];
+        snprintf(aim, sizeof(aim), "狙い %s・ドラ%d枚・赤%d枚%s",
+                 g_multi.meld_count[0] == 0 ? "門前" : "副露",
+                 mjm_dora_count(&g_multi, 0), mjm_aka_count(&g_multi, 0),
+                 g_multi.kita_count[0] > 0 ? "・北抜き" : "");
+        draw_text_fit(102, g_assist_reason >= 2 ? 130 : 134, 200, 0.45f,
+                      C2D_Color32(0xBF, 0xE8, 0xC8, 0xFF), aim);
+    }
+    if (g_assist_reason == 0) {
+        if (!selected) {
+            if (sel_ev.shanten == 0)
+                draw_text(102, 150, 0.48f, COL_WHITE,
+                          "テンパイ・牌を選んでください");
+            else
+                draw_text(102, 150, 0.48f, COL_WHITE,
+                          "%dシャンテン・牌を選んでください",
+                          sel_ev.shanten);
+        } else if (best == rank)
+            draw_text(102, 150, 0.48f, COL_ACCENT, "おすすめの切りです");
+        else if (best >= 0 && best_ev.shanten == 0)
+            draw_text(102, 150, 0.48f, COL_WHITE,
+                      "おすすめ: %s切り (テンパイ)", sim_tile_name(best));
+        else if (best >= 0)
+            draw_text(102, 150, 0.48f, COL_WHITE,
+                      "おすすめ: %s切り (%dシャンテン)",
+                      sim_tile_name(best), best_ev.shanten);
+        return;
+    }
+    /* 理由表示 (簡易=1行、詳しく=2行。2人対局と同じ文面) */
+    {
+        const char *danger_sel = sel_ev.danger == 0 ? "現物で安全" :
+                                 sel_ev.danger == 1 ? "筋で比較的安全" :
+                                 sel_ev.danger == 2 ? "無筋で危険" : "";
+        const char *danger_best = best_ev.danger == 0 ? "現物で安全" :
+                                  best_ev.danger == 1 ? "筋で比較的安全" :
+                                  best_ev.danger == 2 ? "無筋で危険" : "";
+        if (!selected || best == rank) {
+            if (sel_ev.shanten == 0)
+                snprintf(line1, sizeof(line1),
+                         "理由: テンパイ・待ち残り%d枚%s%s",
+                         sel_ev.ukeire_tiles,
+                         danger_sel[0] ? "・" : "", danger_sel);
+            else
+                snprintf(line1, sizeof(line1),
+                         "理由: %dシャンテン・受け入れ%d枚%s%s",
+                         sel_ev.shanten, sel_ev.ukeire_tiles,
+                         danger_sel[0] ? "・" : "", danger_sel);
+            snprintf(line2, sizeof(line2),
+                     "ドラ保持%d枚・赤%d枚・残り山%d枚%s",
+                     mjm_dora_count(&g_multi, 0),
+                     mjm_aka_count(&g_multi, 0),
+                     mjm_wall_remaining(&g_multi),
+                     multi_is_dora_tile(rank) ? "・この牌はドラ" : "");
+        } else if (best >= 0) {
+            snprintf(line1, sizeof(line1),
+                     "推奨 %s切り: %dシャンテン・受け入れ%d枚%s%s",
+                     sim_tile_name(best), best_ev.shanten,
+                     best_ev.ukeire_tiles,
+                     danger_best[0] ? "・" : "", danger_best);
+            snprintf(line2, sizeof(line2),
+                     "この切り: %dシャンテン・受け入れ%d枚%s%s%s",
+                     sel_ev.shanten, sel_ev.ukeire_tiles,
+                     danger_sel[0] ? "・" : "", danger_sel,
+                     multi_is_dora_tile(rank) &&
+                     !multi_is_dora_tile(best) ? "・ドラを切る" : "");
+        } else {
+            snprintf(line1, sizeof(line1), "理由: 候補がありません");
+            line2[0] = '\0';
+        }
+        if (g_assist_reason >= 2) {
+            draw_text_fit(102, 144, 200, 0.42f, COL_WHITE, line1);
+            if (line2[0])
+                draw_text_fit(102, 157, 200, 0.42f, COL_DIM_TEXT, line2);
+        } else {
+            draw_text_fit(102, 150, 200, 0.44f,
+                          best == rank ? COL_ACCENT : COL_WHITE, line1);
+        }
+    }
 }
 static void draw_multi_bottom(void)
 {
     MjmTile list[14];
     int n = multi_hand_list(list), i;
-    draw_background(320);
+    draw_background_frame(320, 0);
     if (g_multi.phase == MJM_PHASE_CALL) {
+        /* ロン/ポン/チー/カン/見送り (Neon画像ボタン、2人対局と同じ) */
         MultiBtn btns[8];
-        int nb = multi_call_buttons(btns, 8);
-        for (i = 0; i < nb; i++) {
-            draw_plate(btns[i].x, btns[i].y, btns[i].w, btns[i].h, 1);
-            draw_head_center(btns[i].x + btns[i].w / 2.0f,
-                             btns[i].y + 9, 0.58f, COL_ACCENT, "%s",
-                             btns[i].label);
-            if (btns[i].action == MJM_CALL_CHI)
-                draw_text_center(btns[i].x + btns[i].w / 2.0f,
-                                 btns[i].y + 25, 0.34f, COL_DIM_TEXT,
-                                 "%d%d%d", btns[i].chi_start % 9 + 1,
-                                 btns[i].chi_start % 9 + 2,
-                                 btns[i].chi_start % 9 + 3);
+        int nb = multi_call_buttons(btns, 8), bi;
+        for (bi = 0; bi < nb; bi++) {
+            float scale = btns[bi].w / btn_img_w[btns[bi].img];
+            if (!draw_img_button(btns[bi].x, btns[bi].y, btns[bi].img,
+                                 1, scale))
+                draw_button(btns[bi].x, btns[bi].y, btns[bi].w,
+                            btns[bi].h, btns[bi].label, 1,
+                            btns[bi].action == MJM_CALL_RON
+                                ? COL_BTN_RON : COL_BTN);
+            if (btns[bi].chi_digits[0])
+                draw_text(btns[bi].x + btns[bi].w - 30,
+                          btns[bi].y + btns[bi].h - 18, 0.5f,
+                          COL_ACCENT, "%s", btns[bi].chi_digits);
         }
-        draw_text_center(160, 58, 0.52f, COL_WHITE,
-                         "%sの%s", multi_player_name(g_multi.pending_from),
-                         sim_tile_name(g_multi.pending_tile));
-    } else {
-        int can_tsumo = g_multi.turn == 0 &&
-                        mjm_can_tsumo(&g_multi, NULL);
-        int can_riichi = g_multi.turn == 0 && mjm_can_riichi(&g_multi);
+    } else if (g_multi.phase == MJM_PHASE_DISCARD &&
+               g_multi.turn == 0) {
         int opts[34];
-        int can_kan = g_multi.turn == 0 &&
-                      (mjm_kan_options(&g_multi, opts) ||
-                       mjm_can_kita(&g_multi));
-        draw_plate(8, 8, 86, 42, can_tsumo);
-        draw_head_center(51, 19, 0.62f,
-                         can_tsumo ? COL_ACCENT : COL_DIM_TEXT, "ツモ");
-        draw_plate(112, 8, 96, 42, can_riichi || g_multi_riichi_select);
-        draw_head_center(160, 19, 0.62f,
-                         can_riichi || g_multi_riichi_select
-                             ? COL_ACCENT : COL_DIM_TEXT,
-                         g_multi_riichi_select && g_multi_open_select
-                             ? "オープン" : "リーチ");
-        draw_plate(224, 8, 84, 42, can_kan);
-        draw_head_center(266, 19, 0.62f,
-                         can_kan ? COL_ACCENT : COL_DIM_TEXT,
-                         mjm_can_kita(&g_multi) && g_multi.turn == 0
-                             ? "北抜き" : "カン");
-    }
-    draw_plate(8, 84, 76, 32, g_naki_nashi);
-    draw_text_center(46, 93, 0.42f, COL_WHITE, "鳴きなし");
-    draw_plate(8, 120, 76, 32, g_auto_win);
-    draw_text_center(46, 129, 0.42f, COL_WHITE, "自動和了");
-    /* アシスト理由 */
-    if (g_assist_reason > 0 && g_multi.turn == 0 &&
-        g_multi.phase == MJM_PHASE_DISCARD) {
-        int sh = 0, uk = 0, danger = 0;
-        int tile = mjm_assist_discard(&g_multi, &sh, &uk, &danger);
-        draw_plate(92, 84, 220, 68, 0);
-        if (tile >= 0) {
-            draw_text(100, 90, 0.46f, COL_ACCENT, "おすすめ %s切り",
-                      sim_tile_name(tile));
-            draw_text(100, 112, 0.42f, COL_WHITE,
-                      "%s 受け入れ%d枚", sh <= 0 ? "聴牌" : "進行",
-                      uk);
-            if (g_assist_reason >= 2)
-                draw_text(100, 132, 0.42f, COL_DIM_TEXT,
-                          "シャンテン%d 危険度%d ドラ%d枚", sh, danger,
-                          mjm_dora_count(&g_multi, 0));
-        }
-    }
-    draw_multi_melds_at(0, 176, 160, 13);
-    for (i = 0; i < n; i++) {
-        float x = hand_tile_x(i, n, g_multi.drawn_tile >= 0 &&
-                                     g_multi.turn == 0);
-        int y = HAND_Y - (i == g_multi_selected ? HAND_LIFT : 0);
-        int dim = 0;
+        int can_tsumo = mjm_can_tsumo(&g_multi, NULL);
+        int can_riichi = mjm_can_riichi(&g_multi);
+        int can_kan = mjm_kan_options(&g_multi, opts) > 0;
+        int can_kita = mjm_can_kita(&g_multi);
+        if (!draw_img_button(8, 8, BTN_IMG_TSUMO, can_tsumo, 1.0f))
+            draw_button(8, 8, 86, 42, "ツモ", can_tsumo, COL_BTN_RON);
         if (g_multi_riichi_select) {
-            int out[34];
-            mjm_riichi_discards(&g_multi, out);
-            dim = !out[list[i].tile];
+            C2D_DrawRectSolid(112, 8, 0.5f, 96, 42,
+                              C2D_Color32(0x12, 0x3A, 0x4A, 0xFF));
+            draw_text_center(160, 17, 0.6f, COL_ACCENT, "リーチ取消");
+        } else if (!draw_img_button(112, 8, BTN_IMG_RIICHI,
+                                    can_riichi, 1.0f)) {
+            draw_button(112, 8, 96, 42, "リーチ", can_riichi, COL_BTN);
         }
-        draw_sim_tile(x, y, HAND_TILE_W, list[i].tile, list[i].red,
-                      dim, i == g_multi_selected, 1);
+        if (can_kita && !can_kan) {
+            if (!draw_img_button(224, 8, BTN_IMG_KITA, 1, 1.0f))
+                draw_button(224, 8, 84, 42, "北抜き", 1, COL_BTN);
+        } else if (!draw_img_button(224, 8, BTN_IMG_KAN, can_kan,
+                                    1.0f)) {
+            draw_button(224, 8, 84, 42, "カン", can_kan, COL_BTN);
+        }
+        if (can_kita && can_kan) {
+            /* カンと北抜きが両方できる時は北抜きを別ボタンに出す */
+            if (!draw_img_button(240, 54, BTN_IMG_KITA, 1,
+                                 26.0f / 42.0f)) {
+                draw_plate(224, 54, 84, 26, 1);
+                draw_text_center(266, 59, 0.5f, COL_ACCENT, "北抜き");
+            }
+        }
     }
+    /* トグル: 鳴きなし / 自動和了 (ON/OFF 画像、2人対局と同じ) */
+    if (!draw_img_button(8, 84,
+                         g_naki_nashi ? BTN_IMG_NAKI_ON : BTN_IMG_NAKI_OFF,
+                         1, 1.0f))
+        draw_button(8, 84, 76, 32, "鳴きなし", g_naki_nashi, COL_BTN);
+    if (!draw_img_button(8, 120,
+                         g_auto_win ? BTN_IMG_AUTO_ON : BTN_IMG_AUTO_OFF,
+                         1, 1.0f))
+        draw_button(8, 120, 76, 32, "自動和了", g_auto_win, COL_BTN);
+    /* オープンリーチ切替 (宣言モード中かつ有効時のみ、左下) */
+    if (g_multi_riichi_select &&
+        (g_multi.rules.local_yaku_mask & MJ_LOCAL_OPEN_RIICHI)) {
+        draw_plate(OPEN_TOGGLE_X, OPEN_TOGGLE_Y, OPEN_TOGGLE_W,
+                   OPEN_TOGGLE_H, g_multi_open_select);
+        if (g_multi_open_select)
+            C2D_DrawRectSolid(OPEN_TOGGLE_X + 2, OPEN_TOGGLE_Y + 2, 0.5f,
+                              OPEN_TOGGLE_W - 4, OPEN_TOGGLE_H - 4,
+                              COL_PLATE_TEAL_DIM);
+        draw_text_center_fit(OPEN_TOGGLE_X + OPEN_TOGGLE_W / 2.0f,
+                             OPEN_TOGGLE_Y + 4, OPEN_TOGGLE_W - 8, 0.44f,
+                             g_multi_open_select ? COL_ACCENT : COL_WHITE,
+                             g_multi_open_select ? "オープン ON"
+                                                 : "オープン OFF");
+    }
+    /* アシスト設定ボタン (トグル列の下、漆黒プレート) */
+    draw_plate(8, 156, 76, 26, g_assist_mode == MJ_ASSIST_HIGH);
+    draw_text_center(46, 161, 0.5f,
+                     g_assist_mode == MJ_ASSIST_HIGH ? COL_ACCENT
+                                                     : COL_WHITE,
+                     "%s", assist_mode_name(g_assist_mode));
+    /* 自分の状態表示 (2人対局と同じ) */
+    {
+        int total = mjm_hand_total(&g_multi, 0);
+        int sh = mj_shanten34(g_multi.hand[0], g_multi.meld_count[0]);
+        if (total == 13 - 3 * g_multi.meld_count[0] ||
+            total == 14 - 3 * g_multi.meld_count[0]) {
+            if (sh == -1)
+                draw_text(8, 58, 0.55f, COL_ACCENT, "和了形です");
+            else if (sh == 0)
+                draw_text(8, 58, 0.55f, COL_ACCENT, "テンパイ！");
+            else
+                draw_text(8, 58, 0.55f, COL_WHITE, "シャンテン: %d", sh);
+        }
+        if (g_multi.riichi[0])
+            draw_text_fit(8, 188, 80, 0.5f, COL_ACCENT,
+                          g_multi.open_riichi[0]
+                              ? (g_multi.double_riichi[0]
+                                     ? "オープンダブルリーチ中"
+                                     : "オープンリーチ中")
+                              : (g_multi.double_riichi[0]
+                                     ? "ダブルリーチ中" : "リーチ中"));
+        if (mjm_is_furiten(&g_multi, 0) && sh == 0)
+            draw_text(84, 188, 0.5f,
+                      C2D_Color32(0xFF, 0x70, 0x70, 0xFF), "フリテン");
+    }
+    draw_multi_melds_right(0, 312, 168, 15, 220, 0);
+    /* 手牌（ツモ牌は右端に空き1マスを挟んで分離表示、2人対局と同じ） */
+    {
+        int separated = g_multi.phase == MJM_PHASE_DISCARD &&
+                        g_multi.turn == 0 && g_multi.drawn_tile >= 0;
+        int riichi_ok[34];
+        int riichi_ok_valid = g_multi_riichi_select &&
+                              mjm_riichi_discards(&g_multi, riichi_ok);
+        for (i = 0; i < n; i++) {
+            float x = hand_tile_x(i, n, separated);
+            int y = HAND_Y - (i == g_multi_selected ? HAND_LIFT : 0);
+            int gray = g_multi_riichi_select &&
+                       (!riichi_ok_valid || !riichi_ok[list[i].tile]);
+            draw_sim_tile(x, y, HAND_TILE_W, list[i].tile, list[i].red,
+                          gray, i == g_multi_selected, 1);
+            if (separated && i == n - 1)
+                draw_text_center(x + HAND_TILE_W / 2.0f, HAND_Y - 16,
+                                 0.4f, COL_ACCENT, "ツモ");
+        }
+    }
+    /* アシストパネルは最後に描く (2人対局と同じ) */
+    draw_multi_assist_panel(list, n);
+}
+/* 結果画面用の和了手牌 (副露横向き・和了牌発光、2人対局と同じ様式) */
+static void draw_multi_result_hand(int p, float cx, float y, float max_w,
+                                   float max_tile_w)
+{
+    int tiles[14], reds[14], n = 0, i, k;
+    int red_left = g_multi.hand_red[p];
+    float units, w, x;
+    for (i = 0; i < 34; i++)
+        for (k = 0; k < g_multi.hand[p][i] && n < 14; k++) {
+            tiles[n] = i;
+            reds[n] = (i < 27 && i % 9 == 4 && red_left > 0) ? 1 : 0;
+            if (reds[n]) red_left--;
+            n++;
+        }
+    units = n + 1.55f;
+    for (i = 0; i < g_multi.meld_count[p]; i++)
+        units += multi_meld_width(&g_multi.melds[p][i], 1.0f) + 0.45f;
+    units += g_multi.kita_count[p] * 1.4f;
+    w = max_w / units;
+    if (w > max_tile_w) w = max_tile_w;
+    x = cx - units * w / 2.0f;
+    for (i = 0; i < n; i++) {
+        float alpha = fx_progress(20 + i * 3, 14);
+        draw_sim_tile(x, y + (1.0f - alpha) * 14.0f, w, tiles[i],
+                      reds[i], alpha < 1.0f, 0, 1);
+        x += w + 1;
+    }
+    if (g_multi.win_tile >= 0) {
+        float h = w * TILE_IMG_H / TILE_IMG_W;
+        float wx = x + 8, wy = y - 5;
+        C2D_DrawCircleSolid(wx + w / 2.0f, wy + h / 2.0f, 0.5f,
+                            w * 0.95f,
+                            fx_col(0xF2, 0xD9, 0x8C, 0.16f));
+        C2D_DrawCircleSolid(wx + w / 2.0f, wy + h / 2.0f, 0.5f,
+                            w * 0.72f,
+                            fx_col(0xF2, 0xD9, 0x8C, 0.22f));
+        draw_sim_tile(wx, wy, w, g_multi.win_tile, g_multi.win_red,
+                      0, 1, 1);
+        draw_text_center(wx + w / 2.0f, y + h + 2, 0.38f,
+                         fx_col(0xF2, 0xD9, 0x8C, 1.0f), "和了牌");
+        x = wx + w + 1;
+    }
+    for (i = 0; i < g_multi.meld_count[p]; i++) {
+        x += 9;
+        x += draw_multi_meld(x, y, w, &g_multi.melds[p][i], 0);
+    }
+    for (i = 0; i < g_multi.kita_count[p]; i++) {
+        x += 4;
+        draw_multi_tile_at(x, y + w * TILE_IMG_H / TILE_IMG_W - w, w,
+                           30, 0, 1.5707963f, 1, 0, 1);
+        x += w * TILE_IMG_H / TILE_IMG_W + 1;
+    }
+}
+/* 役一覧の行を作る (2人対局 build_result_rows と同じ並び) */
+static int multi_result_rows(int p, ResultRow *rows, int max_rows)
+{
+    SimResult *r = &g_multi.results[p];
+    int n = 0, i;
+    for (i = 0; i < r->yaku_count && n < max_rows; i++) {
+        snprintf(rows[n].name, sizeof(rows[n].name), "%s",
+                 r->yaku[i].name);
+        snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                 r->yaku[i].han);
+        rows[n].note[0] = '\0';
+        rows[n].yakuman = r->yaku[i].han >= 13;
+        rows[n].custom = 0;
+        rows[n].minus = r->yaku[i].han < 0;
+        n++;
+    }
+    if (n < max_rows &&
+        (r->dora_count > 0 || r->ura_count > 0 || r->aka_count > 0 ||
+         g_multi.kita_count[p] > 0)) {
+        char *dst = rows[n].name;
+        size_t left = sizeof(rows[n].name);
+        int wrote = 0;
+        dst[0] = '\0';
+        if (r->dora_count > 0) {
+            int k = snprintf(dst, left, "ドラ %d", r->dora_count);
+            if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
+            wrote = 1;
+        }
+        if (r->ura_count > 0) {
+            int k = snprintf(dst, left, "%s裏ドラ %d",
+                             wrote ? "・" : "", r->ura_count);
+            if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
+            wrote = 1;
+        }
+        if (r->aka_count > 0) {
+            int k = snprintf(dst, left, "%s赤ドラ %d",
+                             wrote ? "・" : "", r->aka_count);
+            if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
+            wrote = 1;
+        }
+        if (g_multi.kita_count[p] > 0)
+            snprintf(dst, left, "%s北抜き %d", wrote ? "・" : "",
+                     g_multi.kita_count[p]);
+        snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                 r->dora_count + r->ura_count + r->aka_count +
+                 g_multi.kita_count[p]);
+        rows[n].note[0] = '\0';
+        rows[n].yakuman = 0;
+        rows[n].custom = 0;
+        rows[n].minus = 0;
+        n++;
+    }
+    return n;
+}
+static int multi_winner_count(void)
+{
+    int p, n = 0;
+    for (p = 0; p < g_multi.players; p++)
+        if (g_multi.winner_mask & (1 << p)) n++;
+    return n;
+}
+static int multi_first_winner(void)
+{
+    int p;
+    for (p = 0; p < g_multi.players; p++)
+        if (g_multi.winner_mask & (1 << p)) return p;
+    return -1;
 }
 static void draw_multi_result_top(void)
 {
-    int p, i, y = 54;
-    draw_background(400);
-    if (g_multi.winner_mask == 0) {
-        draw_head_center(200, 12, 1.0f, COL_WHITE,
-                         g_multi.abortive ? "途中流局" : "流局");
-    } else {
-        draw_head_center(200, 12, 1.0f, COL_ACCENT, "%s",
-                         g_multi.win_by_tsumo ? "ツモ" : "ロン");
+    int p, i;
+    draw_result_bg(400);
+    if (g_multi.winner_mask != 0) {
+        int winner = multi_first_winner();
+        int nw = multi_winner_count();
+        SimResult *r = &g_multi.results[winner];
+        char pill[64], sub[96], names[96] = "";
+        if (r->yakuman_count > 0) {
+            float pulse = 0.20f + 0.10f * sinf(g_fx_frame * 0.08f);
+            draw_rays(200, 112, pulse, g_fx_frame * 0.0022f);
+        }
+        draw_head(18, 8, 1.15f,
+                  winner == 0 ? C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF)
+                              : C2D_Color32(0xFF, 0xB3, 0xA1, 0xFF),
+                  "和了");
+        for (p = 0; p < g_multi.players; p++) {
+            if (!(g_multi.winner_mask & (1 << p))) continue;
+            if (names[0]) strncat(names, "・",
+                                  sizeof(names) - strlen(names) - 1);
+            strncat(names, multi_player_name(p),
+                    sizeof(names) - strlen(names) - 1);
+        }
+        draw_text_fit(92, 22, 196, 0.58f,
+                      C2D_Color32(0xCF, 0xE3, 0xD8, 0xFF), names);
+        if (g_multi.rules.aotenjou) {
+            C2D_DrawRectSolid(196, 12, 0.5f, 64, 24,
+                              C2D_Color32(0x3C, 0x10, 0x0A, 0x99));
+            C2D_DrawRectSolid(196, 12, 0.5f, 64, 2,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(196, 34, 0.5f, 64, 2,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(196, 12, 0.5f, 2, 24,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            C2D_DrawRectSolid(258, 12, 0.5f, 2, 24,
+                              C2D_Color32(0xFF, 0x8F, 0x76, 0xFF));
+            draw_text_center(228, 16, 0.5f,
+                             C2D_Color32(0xFF, 0x8F, 0x76, 0xFF),
+                             "青天井");
+        }
+        snprintf(pill, sizeof(pill), "%s %s",
+                 g_multi.win_by_tsumo ? "ツモ" : "ロン",
+                 sim_tile_name(g_multi.win_tile));
+        draw_plate(296, 10, 88, 26, 0);
+        draw_text_center(340, 15, 0.52f, COL_PLATE_TEAL, "%s", pill);
+        /* ドラ/裏ドラ表示 (2人対局 draw_result_dora と同じ) */
+        if (g_multi.rules.dora_display > 0) {
+            float cx = 16;
+            draw_text(cx, 46, 0.45f, COL_DIM_TEXT, "ドラ表示");
+            cx += 62;
+            for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+                draw_sim_tile(cx, 44, RIVER_TILE_W,
+                              g_multi.dora_ind[i], 0, 0, 0, 1);
+                cx += RIVER_PITCH;
+            }
+            if (g_multi.riichi[winner]) {
+                cx += 8;
+                draw_text(cx, 46, 0.45f, COL_DIM_TEXT, "裏ドラ表示");
+                cx += 78;
+                for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+                    draw_sim_tile(cx, 44, RIVER_TILE_W,
+                                  g_multi.ura_ind[i], 0, 0, 0, 1);
+                    cx += RIVER_PITCH;
+                }
+            }
+        } else {
+            draw_text(16, 46, 0.45f, COL_DIM_TEXT, "ドラなし");
+        }
+        /* 和了手牌 (複数ロンは段組み) */
+        {
+            int shown = 0;
+            for (p = 0; p < g_multi.players; p++) {
+                if (!(g_multi.winner_mask & (1 << p))) continue;
+                if (nw > 1)
+                    draw_text(18, 64 + shown * 24, 0.44f, COL_DIM_TEXT,
+                              "%s", multi_player_name(p));
+                draw_multi_result_hand(p, 200,
+                                       nw == 1 ? 68 : 62 + shown * 24,
+                                       368, nw == 1 ? 20 : 15);
+                shown++;
+            }
+        }
+        /* 役一覧プレート (2人対局と同じ配置・演出) */
+        {
+            static ResultRow rows[RESULT_MAX_ROWS];
+            int n = 0;
+            MjResultPlateLayout lay;
+            float total_alpha;
+            char buf[64];
+            for (p = 0; p < g_multi.players; p++) {
+                if (!(g_multi.winner_mask & (1 << p))) continue;
+                if (nw > 1 && n < RESULT_MAX_ROWS) {
+                    snprintf(rows[n].name, sizeof(rows[n].name), "%s",
+                             multi_player_name(p));
+                    snprintf(rows[n].han, sizeof(rows[n].han), "%s点",
+                             fmt_points(g_multi.win_points[p]));
+                    rows[n].note[0] = '\0';
+                    rows[n].yakuman = 1;
+                    rows[n].custom = 0;
+                    rows[n].minus = 0;
+                    n++;
+                }
+                n += multi_result_rows(p, rows + n,
+                                       RESULT_MAX_ROWS - n);
+            }
+            mj_result_plate_layout(n, &lay);
+            draw_plate(16, 110, 368, 122, r->yakuman_count > 0);
+            for (i = 0; i < n; i++) {
+                int col = lay.cols == 1 ? 0 : i / lay.rows_per_col;
+                int row = lay.cols == 1 ? i : i % lay.rows_per_col;
+                float x = lay.col_x[col];
+                float y = 116 + (84.0f - lay.rows_per_col * lay.pitch) /
+                                2.0f + row * lay.pitch;
+                float alpha = fx_progress(
+                    fx_yaku_start() + i * fx_yaku_interval(), 12);
+                float dx = (1.0f - alpha) * -18.0f;
+                draw_head_fit(x + dx, y, lay.col_w - 64, lay.scale,
+                              rows[i].yakuman
+                                  ? fx_col(0xF6, 0xE3, 0xA1, alpha)
+                                  : fx_col(0xE8, 0xF0, 0xEA, alpha),
+                              rows[i].name);
+                draw_text_right(x + lay.col_w + dx, y, lay.scale,
+                                rows[i].minus
+                                    ? fx_col(0xFF, 0x70, 0x70, alpha)
+                                    : fx_col(0xF2, 0xD9, 0x8C, alpha),
+                                rows[i].han);
+            }
+            total_alpha = fx_progress(
+                fx_yaku_start() + n * fx_yaku_interval(), 12);
+            C2D_DrawRectSolid(32, 204, 0.5f, 336, 1,
+                              fx_col(0xC9, 0xA8, 0x4C,
+                                     0.6f * total_alpha));
+            if (r->yakuman_count > 0 && !g_multi.rules.aotenjou &&
+                !r->kazoe)
+                yakuman_label(buf, sizeof(buf), r->yakuman_count);
+            else
+                snprintf(buf, sizeof(buf), "合計 %d翻 %d符",
+                         g_multi.rules.aotenjou ? r->aotenjou_han
+                                                : r->han,
+                         r->fu);
+            draw_text_fit(34, 208, 190, 0.55f,
+                          fx_col(0x7F, 0xE3, 0xD0, total_alpha), buf);
+            {
+                const char *label = r->limit_name ? r->limit_name : "";
+                float lw = text_width(0.55f, label);
+                float ls = lw > 130.0f && lw > 0
+                               ? 0.55f * 130.0f / lw : 0.55f;
+                draw_head(366 - text_width(ls, label), 208, ls,
+                          fx_col(0x7F, 0xE3, 0xD0, total_alpha),
+                          "%s", label);
+            }
+        }
+        if (r->yakuman_count > 0 && g_fx_frame >= 26 && g_fx_frame < 44) {
+            float a = fx_clamp01(1.0f - (g_fx_frame - 26) / 18.0f);
+            C2D_DrawRectSolid(0, 0, 0.5f, 400, 240,
+                              fx_col(0xFF, 0xF6, 0xD8, 0.45f * a));
+        }
+        snprintf(sub, sizeof(sub), "%s・%s %s", names,
+                 g_multi.win_by_tsumo ? "ツモ" : "ロン",
+                 sim_tile_name(g_multi.win_tile));
+        draw_result_stamp(g_multi.win_by_tsumo ? "ツモ" : "ロン", sub,
+                          winner != 0);
+        return;
     }
-    for (p = 0; p < g_multi.players && y < 196; p++) {
-        char buf[64], delta[64];
-        mj_format_points(buf, sizeof(buf), g_multi.scores[p]);
-        mj_format_points(delta, sizeof(delta), g_multi.score_delta[p]);
-        draw_text(28, y, 0.5f,
-                  (g_multi.winner_mask & (1 << p)) ? COL_ACCENT
-                                                   : COL_WHITE,
-                  "%s", multi_player_name(p));
-        draw_text(150, y, 0.5f, COL_WHITE, "%s", buf);
-        draw_text(268, y, 0.5f, COL_DIM_TEXT, "%s%s",
-                  mj_points_cmp(g_multi.score_delta[p],
-                                mj_points_from_ll(0)) > 0 ? "+" : "",
-                  delta);
-        y += 22;
-        if (g_multi.winner_mask & (1 << p)) {
-            SimResult *r = &g_multi.results[p];
-            char line[256] = "";
-            for (i = 0; i < r->yaku_count; i++) {
-                char part[64];
-                snprintf(part, sizeof(part), "%s%d翻 ",
-                         r->yaku[i].name, r->yaku[i].han);
-                strncat(line, part, sizeof(line) - strlen(line) - 1);
+    /* ---- 流局 (2人対局と同じ様式) ---- */
+    draw_head(18, 8, 1.15f, C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
+              g_multi.abortive ? "途中流局" : "流局");
+    draw_text(92, 22, 0.58f, C2D_Color32(0xCF, 0xE3, 0xD8, 0xFF),
+              "山が尽きました");
+    draw_plate(296, 10, 88, 26, 0);
+    draw_text_center(340, 15, 0.52f, COL_PLATE_TEAL, "供託 %d本",
+                     g_multi.kyoutaku_before);
+    for (p = 0; p < g_multi.players; p++) {
+        float y = 52 + p * 34;
+        draw_text_fit(18, y, 120, 0.52f,
+                      g_multi.tenpai[p]
+                          ? C2D_Color32(0x7F, 0xE3, 0xD0, 0xFF)
+                          : C2D_Color32(0x8A, 0x97, 0xA3, 0xFF),
+                      multi_player_name(p));
+        draw_text(140, y, 0.52f, COL_WHITE, "%s%s",
+                  g_multi.tenpai[p] ? "聴牌" : "ノーテン",
+                  g_multi.nagashi[p] ? " 流し満貫" : "");
+        if (g_multi.tenpai[p]) {
+            int tiles[14], n = 0, k;
+            float hx = 230;
+            for (i = 0; i < 34; i++)
+                for (k = 0; k < g_multi.hand[p][i] && n < 14; k++)
+                    tiles[n++] = i;
+            for (i = 0; i < n; i++) {
+                draw_sim_tile(hx, y - 2, 11, tiles[i], 0, 0, 0, 1);
+                hx += 11;
             }
-            if (r->dora_count > 0) {
-                char part[32];
-                snprintf(part, sizeof(part), "ドラ%d ", r->dora_count);
-                strncat(line, part, sizeof(line) - strlen(line) - 1);
-            }
-            if (r->ura_count > 0) {
-                char part[32];
-                snprintf(part, sizeof(part), "裏ドラ%d ", r->ura_count);
-                strncat(line, part, sizeof(line) - strlen(line) - 1);
-            }
-            if (r->aka_count > 0) {
-                char part[32];
-                snprintf(part, sizeof(part), "赤ドラ%d ", r->aka_count);
-                strncat(line, part, sizeof(line) - strlen(line) - 1);
-            }
-            draw_text_fit(44, y, 340, 0.42f, COL_DIM_TEXT, line);
-            y += 20;
-            draw_text(44, y, 0.46f, COL_WHITE, "%d翻%d符 %s",
-                      g_multi.rules.aotenjou ? r->aotenjou_han : r->han,
-                      r->fu, r->limit_name ? r->limit_name : "");
-            y += 22;
-        } else if (g_multi.winner_mask == 0) {
-            draw_text(44, y, 0.42f, COL_DIM_TEXT, "%s%s",
-                      g_multi.tenpai[p] ? "聴牌" : "ノーテン",
-                      g_multi.nagashi[p] ? " 流し満貫" : "");
-            y += 20;
         }
     }
-    draw_text_center(200, 218, 0.44f, COL_DIM_TEXT,
-                     "A: 次へ  B: 終了");
+    draw_plate(16, 196, 368, 36, 0);
+    {
+        char kbuf[96];
+        snprintf(kbuf, sizeof(kbuf), "供託 %d本は次局へ持ち越し",
+                 g_multi.kyoutaku_before);
+        draw_text_fit(34, 206, 220, 0.52f,
+                      C2D_Color32(0x7F, 0xE3, 0xD0, 0xFF), kbuf);
+        draw_text_right(366, 206, 0.52f,
+                        C2D_Color32(0x7F, 0xE3, 0xD0, 0xFF),
+                        "次局は本場+1");
+    }
+    draw_result_stamp(g_multi.abortive ? "途中流局" : "流局",
+                      "山が尽きました", 0);
 }
 static void draw_multi_result_bottom(void)
 {
-    int p, x = 16;
-    draw_background(320);
-    draw_head_center(160, 10, 0.7f, COL_ACCENT, "結果");
-    for (p = 0; p < g_multi.players; p++) {
-        if (g_multi.winner_mask & (1 << p)) {
-            int i, k, n = 0;
-            float hx = 16;
-            draw_text(16, 44 + p * 44, 0.46f, COL_WHITE, "%s",
-                      multi_player_name(p));
-            for (i = 0; i < 34; i++)
-                for (k = 0; k < g_multi.hand[p][i] && n < 14; k++) {
-                    draw_sim_tile(hx, 64 + p * 44, 15, i, 0, 0, 0, 1);
-                    hx += 15; n++;
+    float move_alpha = fx_progress(fx_count_start() + 28, 18);
+    float btn_alpha = fx_progress(fx_count_start() + 40, 16);
+    char buf[192];
+    int p;
+    draw_result_bg(320);
+    if (g_multi.winner_mask != 0) {
+        int winner = multi_first_winner();
+        if (g_multi.results[winner].yakuman_count > 0)
+            draw_rays(160, 44, 0.16f, g_fx_frame * 0.0022f);
+        /* 点数カウントアップ (2人対局と同じ対数スケール) */
+        {
+            float pr = fx_progress(fx_count_start(), FX_COUNT_DUR);
+            MjPoints total = mj_points_from_ll(0);
+            double target, val;
+            for (p = 0; p < g_multi.players; p++)
+                if (g_multi.winner_mask & (1 << p))
+                    total = mj_points_add(total, g_multi.win_points[p]);
+            target = points_to_double(total);
+            if (pr >= 1.0f || target <= 0) {
+                snprintf(buf, sizeof(buf), "%s点", fmt_points(total));
+            } else {
+                if ((g_multi.rules.aotenjou || target > 1000000.0) &&
+                    target > 100.0)
+                    val = 100.0 * exp(log(target / 100.0) * pr);
+                else
+                    val = target * pr;
+                val = floor(val / 100.0) * 100.0;
+                if (val < 1.0e16)
+                    snprintf(buf, sizeof(buf), "%s点",
+                             fmt_points(mj_points_from_ll(
+                                 (long long)val)));
+                else {
+                    int e10 = (int)floor(log10(val));
+                    double mant = val / pow(10.0, (double)e10);
+                    if (mant >= 9.995) { mant /= 10.0; e10++; }
+                    snprintf(buf, sizeof(buf), "%.2f×10^%d点",
+                             mant, e10);
                 }
-            if (!g_multi.win_by_tsumo)
-                draw_sim_tile(hx + 4, 62 + p * 44, 17, g_multi.win_tile,
-                              g_multi.win_red, 0, 1, 1);
+            }
+            draw_text_center_fit(160, 16, 292, 1.05f,
+                                 C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
+                                 buf);
         }
+    } else {
+        draw_head_center(160, 16, 1.05f,
+                         C2D_Color32(0xF6, 0xE3, 0xA1, 0xFF),
+                         g_multi.abortive ? "途中流局" : "流局");
     }
-    draw_plate(24, 196, 128, 34, 1);
-    draw_text_center(88, 205, 0.55f, COL_ACCENT,
-                     mjm_match_is_over(&g_multi) ? "終局へ" : "次局へ");
-    draw_plate(168, 196, 128, 34, 0);
-    draw_text_center(232, 205, 0.55f, COL_WHITE,
-                     g_multi.rules.match_length == MJG_LENGTH_ENDLESS &&
-                     !mjm_match_is_over(&g_multi) ? "終局へ" : "終了");
-    (void)x;
+    /* 点数移動 (2人対局 draw_score_move_row と同じ並び) */
+    for (p = 0; p < g_multi.players; p++) {
+        float y = 64 + p * 24;
+        char move[160], delta[96];
+        int positive = mj_points_cmp(g_multi.score_delta[p],
+                                     mj_points_from_ll(0)) >= 0;
+        draw_text_fit(16, y, 76, 0.48f,
+                      fx_col(0xE8, 0xF0, 0xEA, move_alpha),
+                      multi_player_name(p));
+        snprintf(move, sizeof(move), "%s → %s",
+                 fmt_points(g_multi.scores_before[p]),
+                 fmt_points(g_multi.scores[p]));
+        draw_text_fit(96, y, 132, 0.44f,
+                      fx_col(0xCF, 0xE3, 0xD8, move_alpha), move);
+        snprintf(delta, sizeof(delta), "%s%s", positive ? "+" : "",
+                 fmt_points(g_multi.score_delta[p]));
+        draw_text_right(304, y, 0.48f,
+                        positive ? fx_col(0x7F, 0xE3, 0xD0, move_alpha)
+                                 : fx_col(0xFF, 0xB3, 0xA1, move_alpha),
+                        delta);
+    }
+    if (g_multi.winner_mask != 0) {
+        snprintf(buf, sizeof(buf), "供託 %d本 / %d本場",
+                 g_multi.kyoutaku_before, g_multi.honba_at_result);
+        draw_text_center_fit(160, 164, 292, 0.48f,
+                             fx_col(0x9D, 0xB8, 0xAB, move_alpha), buf);
+    } else {
+        snprintf(buf, sizeof(buf), "供託 %d本持ち越し / 次局は%d本場",
+                 g_multi.kyoutaku_before, g_multi.honba);
+        draw_text_center_fit(160, 164, 292, 0.48f,
+                             fx_col(0x9D, 0xB8, 0xAB, move_alpha), buf);
+    }
+    /* 次局へ / 終局へ / 終了ボタン (2人対局と同じ配置) */
+    if (btn_alpha > 0.01f) {
+        int match_over = mjm_match_is_over(&g_multi);
+        const char *left_label = match_over ? "終局へ (A)" : "次局へ (A)";
+        const char *right_label =
+            (!match_over &&
+             g_multi.rules.match_length == MJG_LENGTH_ENDLESS)
+                ? "終局へ (B)" : "終了 (B)";
+        float dy = (1.0f - btn_alpha) * 10.0f;
+        draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
+                   RESULT_BTN_H, 1);
+        draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
+                         RESULT_BTN_Y + 9 + dy, 0.62f,
+                         fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "%s",
+                         left_label);
+        draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
+                   RESULT_BTN_H, 0);
+        draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
+                         RESULT_BTN_Y + 9 + dy, 0.62f,
+                         fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "%s",
+                         right_label);
+    }
+    if (g_fx_frame < g_fx_total)
+        draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
+                         "ボタンでスキップ");
 }
 static void draw_multi_end_top(void)
 {
     int order[4], i, j;
-    draw_background(400);
-    draw_head_center(200, 18, 1.0f, COL_ACCENT, "終局");
+    draw_result_bg(400);
+    draw_head_center(200, 18, 0.9f, COL_ACCENT, "終局");
+    draw_text_center_fit(200, 58, 352, 0.5f, COL_DIM_TEXT,
+                         match_length_name(g_multi.rules.match_length));
     for (i = 0; i < g_multi.players; i++) order[i] = i;
     for (i = 0; i < g_multi.players; i++)
         for (j = i + 1; j < g_multi.players; j++)
@@ -11906,24 +12901,58 @@ static void draw_multi_end_top(void)
                               g_multi.scores[order[i]]) > 0) {
                 int t = order[i]; order[i] = order[j]; order[j] = t;
             }
+    draw_plate(40, 84, 320, 104, 0);
     for (i = 0; i < g_multi.players; i++) {
-        char buf[64];
+        char buf[160];
         int p = order[i];
-        mj_format_points(buf, sizeof(buf), g_multi.scores[p]);
-        draw_plate(70, 64 + i * 38, 260, 32, i == 0);
-        draw_head(92, 71 + i * 38, 0.58f, COL_ACCENT, "%d位", i + 1);
-        draw_text(150, 73 + i * 38, 0.52f, COL_WHITE, "%s",
-                  multi_player_name(p));
-        draw_text(248, 73 + i * 38, 0.52f, COL_WHITE, "%s", buf);
+        snprintf(buf, sizeof(buf), "%d位  %s  %s点", i + 1,
+                 multi_player_name(p), fmt_points(g_multi.scores[p]));
+        if (i == 0)
+            draw_head_center(200, 92 + i * 24, 0.62f, COL_ACCENT,
+                             "%s", buf);
+        else
+            draw_text_center_fit(200, 92 + i * 24, 300, 0.54f,
+                                 COL_WHITE, buf);
     }
+    draw_text_center_fit(200, 202, 352, 0.48f, COL_DIM_TEXT,
+                         g_multi.rules.match_length ==
+                                 MJG_LENGTH_ENDLESS
+                             ? "エンドレスを終了しました"
+                             : g_multi.rules.tobi_nashi
+                                   ? "飛びなしで最後まで対局しました"
+                                   : "対局が終了しました");
 }
 static void draw_multi_end_bottom(void)
 {
-    draw_background(320);
-    draw_plate(24, 92, 272, 40, 1);
-    draw_text_center(160, 103, 0.6f, COL_ACCENT, "もう一度 (A)");
-    draw_plate(24, 146, 272, 40, 0);
-    draw_text_center(160, 157, 0.6f, COL_WHITE, "人数選択へ (B)");
+    char buf[192];
+    int p;
+    draw_result_bg(320);
+    draw_head_center(160, 14, 0.65f, COL_ACCENT, "通算成績");
+    draw_plate(24, 48, 272, 104, 0);
+    snprintf(buf, sizeof(buf), "%d人対局 / %s", g_multi.players,
+             match_length_name(g_multi.rules.match_length));
+    draw_text_center_fit(160, 62, 252, 0.5f, COL_WHITE, buf);
+    if (g_multi.rules.shugi) {
+        char *dst = buf;
+        size_t left = sizeof(buf);
+        int k = snprintf(dst, left, "祝儀通算");
+        if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
+        for (p = 0; p < g_multi.players; p++) {
+            k = snprintf(dst, left, " %s%d枚",
+                         p == 0 ? "あなた" : multi_player_name(p) + 3,
+                         g_multi.shugi_chips[p]);
+            if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
+        }
+        draw_text_center_fit(160, 90, 252, 0.5f, COL_ACCENT, buf);
+    }
+    draw_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
+               1);
+    draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
+                     RESULT_BTN_Y + 9, 0.62f, COL_WHITE, "もう一度 (A)");
+    draw_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
+               0);
+    draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
+                     RESULT_BTN_Y + 9, 0.62f, COL_ACCENT, "終了 (B)");
 }
 
 /* ---------- リプレイ一覧・牌譜検討 (ホームから入る) ---------- */
@@ -13145,7 +14174,18 @@ int main(int argc, char *argv[])
             if (down & KEY_START) g_ui = UI_PLAYERS;
             else update_multi(down, touch_down, tx, ty);
         } else if (g_ui == UI_MULTI_RESULT) {
-            if (down & KEY_A) {
+            if (g_fx_frame < g_fx_total) {
+                /* 演出中: 任意ボタン/タッチでスキップ (2人対局と同じ) */
+                if (down || touch_down) g_fx_frame = g_fx_total;
+                else {
+                    int i;
+                    g_fx_frame++;
+                    for (i = 0; i < g_fx_yaku_n; i++)
+                        if (g_fx_frame == fx_yaku_start() +
+                                              i * fx_yaku_interval())
+                            play_se(SE_DAHAI);
+                }
+            } else if (down & KEY_A) {
                 if (mjm_match_is_over(&g_multi)) g_ui = UI_MULTI_END;
                 else multi_next_round();
             } else if (down & KEY_B) {
@@ -13153,11 +14193,16 @@ int main(int argc, char *argv[])
                     g_multi.rules.match_length == MJG_LENGTH_ENDLESS)
                     g_ui = UI_MULTI_END;
                 else g_ui = UI_PLAYERS;
-            } else if (touch_down && ty >= 196 && ty < 230) {
-                if (tx >= 24 && tx < 152) {
+            } else if (touch_down) {
+                if (tx >= RESULT_BTN_X0 &&
+                    tx < RESULT_BTN_X0 + RESULT_BTN_W &&
+                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H) {
                     if (mjm_match_is_over(&g_multi)) g_ui = UI_MULTI_END;
                     else multi_next_round();
-                } else if (tx >= 168 && tx < 296) {
+                } else if (tx >= RESULT_BTN_X1 &&
+                           tx < RESULT_BTN_X1 + RESULT_BTN_W &&
+                           ty >= RESULT_BTN_Y &&
+                           ty < RESULT_BTN_Y + RESULT_BTN_H) {
                     if (!mjm_match_is_over(&g_multi) &&
                         g_multi.rules.match_length == MJG_LENGTH_ENDLESS)
                         g_ui = UI_MULTI_END;
@@ -13167,9 +14212,16 @@ int main(int argc, char *argv[])
         } else if (g_ui == UI_MULTI_END) {
             if (down & KEY_A) start_multi_game();
             else if (down & KEY_B) g_ui = UI_PLAYERS;
-            else if (touch_down && tx >= 24 && tx < 296) {
-                if (ty >= 92 && ty < 132) start_multi_game();
-                else if (ty >= 146 && ty < 186) g_ui = UI_PLAYERS;
+            else if (touch_down) {
+                if (tx >= RESULT_BTN_X0 &&
+                    tx < RESULT_BTN_X0 + RESULT_BTN_W &&
+                    ty >= RESULT_BTN_Y && ty < RESULT_BTN_Y + RESULT_BTN_H)
+                    start_multi_game();
+                else if (tx >= RESULT_BTN_X1 &&
+                         tx < RESULT_BTN_X1 + RESULT_BTN_W &&
+                         ty >= RESULT_BTN_Y &&
+                         ty < RESULT_BTN_Y + RESULT_BTN_H)
+                    g_ui = UI_PLAYERS;
             }
         } else if (g_ui == UI_MATCH_END) {
             if (down & KEY_X) replay_save_current(1);
