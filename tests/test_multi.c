@@ -93,8 +93,47 @@ static void test_match_flow(void)
     CHECK(mjm_match_is_over(&g));
     CHECK(guard < 40);
 }
+static void test_kita(void)
+{
+    MjmRules rules;
+    MjmGame g;
+    int i;
+    memset(&rules, 0, sizeof(rules));
+    rules.players = 3; rules.dora_display = 1; rules.aka_per_suit = 1;
+    rules.shibari = 1; rules.match_length = 1; rules.kita = 1;
+    mjm_setup(&g, &rules, 777u);
+    /* 手牌に北を1枚持たせる (合計14枚を保つ) */
+    if (g.hand[0][30] == 0) {
+        for (i = 0; i < 34; i++)
+            if (i != 30 && g.hand[0][i] > 0) {
+                g.hand[0][i]--; g.hand[0][30]++; break;
+            }
+    }
+    g.phase = MJM_PHASE_DISCARD; g.turn = 0; g.riichi[0] = 0;
+    g.drawn_tile = 0;
+    CHECK(mjm_can_kita(&g));            /* ツモ後 */
+    g.drawn_tile = -1;
+    CHECK(mjm_can_kita(&g));            /* 鳴き直後相当 */
+    /* ポン直後: 副露1組・手牌11枚・ツモ牌なしでも抜ける */
+    g.meld_count[0] = 1;
+    for (i = 0; i < 34 && mjm_hand_total(&g, 0) > 11; i++)
+        while (i != 30 && g.hand[0][i] > 0 &&
+               mjm_hand_total(&g, 0) > 11)
+            g.hand[0][i]--;
+    CHECK(mjm_hand_total(&g, 0) == 11);
+    CHECK(mjm_can_kita(&g));
+    /* リーチ後は手牌の北は抜けず、ツモった北だけ抜ける */
+    g.riichi[0] = 1; g.drawn_tile = 0;
+    CHECK(!mjm_can_kita(&g));
+    g.drawn_tile = 30;
+    CHECK(mjm_can_kita(&g));
+    /* 北を持っていなければ抜けない */
+    g.riichi[0] = 0; g.hand[0][30] = 0;
+    CHECK(!mjm_can_kita(&g));
+}
 int main(void)
 {
+    test_kita();
     test_players(4, 1000u);
     test_players(3, 500000u);
     test_match_flow();

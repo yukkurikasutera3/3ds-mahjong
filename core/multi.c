@@ -1143,9 +1143,19 @@ int mjm_do_kan(MjmGame *g, int tile)
 }
 int mjm_can_kita(const MjmGame *g)
 {
-    return g->players == 3 && g->rules.kita &&
-           g->phase == MJM_PHASE_DISCARD && g->drawn_tile >= 0 &&
-           g->hand[g->turn][30] > 0 && mjm_wall_remaining(g) > 0;
+    int p = g->turn;
+    if (g->players != 3 || !g->rules.kita ||
+        g->phase != MJM_PHASE_DISCARD ||
+        g->hand[p][30] <= 0 || mjm_wall_remaining(g) <= 0)
+        return 0;
+    /* ツモ後だけでなく、ポン等の鳴き直後 (drawn_tile なし) でも
+     * 自分の捨て牌番なら抜ける。手牌枚数が捨て牌番の形であること。 */
+    if (mjm_hand_total(g, p) != 14 - 3 * g->meld_count[p])
+        return 0;
+    /* リーチ後はツモった北だけ抜ける (手牌の北は抜けない) */
+    if (g->riichi[p] && g->drawn_tile != 30)
+        return 0;
+    return 1;
 }
 int mjm_do_kita(MjmGame *g)
 {

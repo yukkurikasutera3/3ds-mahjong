@@ -647,6 +647,9 @@ static int draw_img_button(float x, float y, int idx, int enabled, float scale)
     C2D_ImageTint tint;
     if (!g_buttons) return 0;
     if (idx < 0 || idx >= 12) return 0;   /* シート外添字を渡さない */
+    /* シートに無い画像は描かず、呼び出し側のテキストボタンへ落とす
+     * (素材不足のシートでボタンが透明になるのを防ぐ) */
+    if (idx >= (int)C2D_SpriteSheetCount(g_buttons)) return 0;
     img = C2D_SpriteSheetGetImage(g_buttons, idx);
     C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
                        enabled ? 0.0f : 0.65f);
@@ -11599,6 +11602,14 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
     }
     if (down & KEY_L) {
         int opts[34], i, tile = -1;
+        /* 北を選んでいる時はカンより北抜きを優先する */
+        if (g_multi_selected >= 0 && g_multi_selected < n &&
+            list[g_multi_selected].tile == 30 &&
+            mjm_can_kita(&g_multi) && mjm_do_kita(&g_multi)) {
+            g_multi_selected = -1;
+            multi_action_msg();
+            return;
+        }
         if (mjm_kan_options(&g_multi, opts)) {
             tile = g_multi_selected >= 0 && g_multi_selected < n
                        ? list[g_multi_selected].tile : -1;
@@ -11647,9 +11658,6 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
                         g_multi_selected = -1; multi_action_msg(); return;
                     }
                 }
-                if (mjm_can_kita(&g_multi) && mjm_do_kita(&g_multi)) {
-                    g_multi_selected = -1; multi_action_msg(); return;
-                }
             }
         }
         if (tx >= 8 && tx < 84 && ty >= 84 && ty < 116) {
@@ -11684,14 +11692,16 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
                               : "通常のリーチで宣言します");
             return;
         }
-        /* 北抜き別ボタン (カンと両方できる時) */
+        /* 北抜きボタン (3人・捨て牌番に常時表示、カンとは別) */
         if (tx >= 224 && tx < 308 && ty >= 54 && ty < 80 &&
-            mjm_can_kita(&g_multi)) {
-            int opts[34];
-            if (mjm_kan_options(&g_multi, opts) &&
-                mjm_do_kita(&g_multi)) {
+            g_multi.players == 3 && g_multi.rules.kita) {
+            if (mjm_can_kita(&g_multi) && mjm_do_kita(&g_multi)) {
                 g_multi_selected = -1; multi_action_msg(); return;
             }
+            multi_set_msg(g_multi.hand[0][30] > 0
+                              ? "今は北を抜けません"
+                              : "北を持っていません");
+            return;
         }
         for (i = 0; i < n; i++) {
             float x = hand_tile_x(i, n, g_multi.drawn_tile >= 0 &&
@@ -12357,21 +12367,11 @@ static void draw_multi_bottom(void)
                                     can_riichi, 1.0f)) {
             draw_button(112, 8, 96, 42, "リーチ", can_riichi, COL_BTN);
         }
-        if (can_kita && !can_kan) {
-            if (!draw_img_button(224, 8, BTN_IMG_KITA, 1, 1.0f))
-                draw_button(224, 8, 84, 42, "北抜き", 1, COL_BTN);
-        } else if (!draw_img_button(224, 8, BTN_IMG_KAN, can_kan,
-                                    1.0f)) {
+        (void)can_kita;
+        if (!draw_img_button(224, 8, BTN_IMG_KAN, can_kan, 1.0f))
             draw_button(224, 8, 84, 42, "カン", can_kan, COL_BTN);
-        }
-        if (can_kita && can_kan) {
-            /* カンと北抜きが両方できる時は北抜きを別ボタンに出す */
-            if (!draw_img_button(240, 54, BTN_IMG_KITA, 1,
-                                 26.0f / 42.0f)) {
-                draw_plate(224, 54, 84, 26, 1);
-                draw_text_center(266, 59, 0.5f, COL_ACCENT, "北抜き");
-            }
-        }
+        /* 北抜きボタンはアシストパネルの後に描く (下記)。ここで描くと
+         * パネル (x92..312, y54..166) に隠れて見えなくなる。 */
     }
     /* トグル: 鳴きなし / 自動和了 (ON/OFF 画像、2人対局と同じ) */
     if (!draw_img_button(8, 84,
@@ -12450,6 +12450,20 @@ static void draw_multi_bottom(void)
     }
     /* アシストパネルは最後に描く (2人対局と同じ) */
     draw_multi_assist_panel(list, n);
+    /* 北抜きボタン (3人だけ)。捨て牌番の間は常に出し、抜けない時は
+     * グレーアウトする。アシストパネルより後に描いて隠れないように
+     * する。タッチ判定は update_multi の同じ矩形 (224,54,84,26)。 */
+    if (g_multi.players == 3 && g_multi.rules.kita &&
+        g_multi.phase == MJM_PHASE_DISCARD && g_multi.turn == 0) {
+        int can_kita = mjm_can_kita(&g_multi);
+        if (!draw_img_button(240, 54, BTN_IMG_KITA, can_kita,
+                             26.0f / 42.0f)) {
+            draw_plate(224, 54, 84, 26, can_kita);
+            draw_text_center(266, 59, 0.5f,
+                             can_kita ? COL_ACCENT : COL_DIM_TEXT,
+                             "北抜き");
+        }
+    }
 }
 /* 結果画面用の和了手牌 (副露横向き・和了牌発光、2人対局と同じ様式) */
 static void draw_multi_result_hand(int p, float cx, float y, float max_w,
