@@ -193,6 +193,7 @@ static void set_remote_version(const char *v)
 
 /* ---------- libcurl 転送 (MIDI Player の updater.c を踏襲) ---------- */
 typedef struct {
+    bool is_file;          /* transfer_progress の判別用 (先頭に置く) */
     char *data;
     size_t cap;
     size_t used;
@@ -200,11 +201,15 @@ typedef struct {
 } MemorySink;
 
 typedef struct {
+    bool is_file;          /* transfer_progress の判別用 (先頭に置く) */
     FILE *file;
     Sha256 sha;
     u64 written;
     u64 expected;
     bool write_failed;
+    bool range_rejected;   /* 再開要求に 200 が返った (最初から取り直す) */
+    long response_status;  /* ヘッダで見た最終ステータス */
+    u64 resume_offset;     /* この転送の再開位置 (0=最初から) */
 } FileSink;
 
 static u32 *g_soc_buffer = NULL;
@@ -236,6 +241,7 @@ static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
     }
     bytes = size * count;
     if (!bytes) return 0;
+    if (sink->range_rejected) return 0;
     /* 期待サイズを超えたら、その場で中断する (SD を埋めさせない) */
     if (sink->expected &&
         (u64)bytes > sink->expected - (sink->written < sink->expected
@@ -261,10 +267,12 @@ static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
 static int transfer_progress(void *userdata, curl_off_t total, curl_off_t now,
                              curl_off_t upload_total, curl_off_t upload_now)
 {
-    (void)userdata;
     (void)upload_total;
     (void)upload_now;
     if (g_cancel_requested) return 1;
+    /* ファイル転送の進捗は file_write 側で再開位置込みに計算する。
+     * ここで now/total (残り分) を使うと再開時に % が巻き戻る。 */
+    if (userdata && *(const bool *)userdata) return 0;
     if (total > 0 && now >= 0) {
         g_progress = (int)((now * 100) / total);
         if (g_progress > 100) g_progress = 100;
@@ -272,7 +280,7 @@ static int transfer_progress(void *userdata, curl_off_t total, curl_off_t now,
     return 0;
 }
 
-static void configure_curl(CURL *curl, const char *url)
+static void configure_curl(CURL *curl, const char *url, bool large)
 {
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -281,7 +289,21 @@ static void configure_curl(CURL *curl, const char *url)
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
+    if (large) {
+        /* CIA 本体には全体タイムアウトを付けない。v1.26.14 は 8.4MB あり、
+         * 180秒制限だと遅い回線で 90% 付近 (curl 28) で落ちた
+         * (2026-12-25 本人報告)。進んでいる転送は最後まで待たせ、
+         * 止まった転送だけ低速検知で切って再開リトライへ回す。 */
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 512L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 90L);
+        curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    } else {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 256L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    }
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     /* 3DS portlibs には現行の CA バンドルが無いため証明書検証は無効化する
      * (MIDI Player と同じ。TLS 自体は暗号化される。改ざん・破損の検出は
@@ -299,13 +321,13 @@ static CURLcode fetch_url(const char *url, char *out, size_t cap, size_t *got,
 {
     CURL *curl = curl_easy_init();
     if (!curl) return CURLE_FAILED_INIT;
-    MemorySink sink = { out, cap, 0, false };
+    MemorySink sink = { false, out, cap, 0, false };
     char busted[512];
     struct curl_slist *headers = NULL;
     out[0] = 0;
     snprintf(busted, sizeof(busted), "%s%st=%lld", url,
              strchr(url, '?') ? "&" : "?", (long long)time(NULL));
-    configure_curl(curl, busted);
+    configure_curl(curl, busted, false);
     headers = curl_slist_append(headers, "Cache-Control: no-cache");
     headers = curl_slist_append(headers, "Pragma: no-cache");
     if (headers) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -323,74 +345,214 @@ static CURLcode fetch_url(const char *url, char *out, size_t cap, size_t *got,
     return code;
 }
 
-/* CIA を .part へダウンロードして検証し、確定名へ rename する。
- * 戻り値: 0=成功 / 負値=失敗種別 (MIDI Player と同じ割り当て)。
- *   -20 HTTPステータス異常 / -21 ファイルopen失敗 / -22 curl初期化失敗
- *   -23 キャンセル / -24 転送・書き込み失敗 / -25 サイズ不一致
- *   -26 SHA-256不一致 / -27 rename失敗 */
-static int download_cia(const char *url, u64 expected, const char *hash,
-                        CURLcode *curl_error, long *http_status, bool *write_failed)
+/* レスポンスヘッダで最終ステータスを見る。再開 (Range) 要求に対して
+ * 200 が返ったらサーバーが Range を無視しているので、本文を受けずに
+ * 最初から取り直す (追記すると壊れるため)。 */
+static size_t header_cb(char *ptr, size_t size, size_t count, void *userdata)
 {
-    FILE *file = fopen(APP_UPDATE_PART_PATH, "wb");
-    if (!file) return -21;
+    FileSink *sink = (FileSink *)userdata;
+    size_t bytes = size * count;
+    if (bytes > 5 && strncasecmp(ptr, "HTTP/", 5) == 0) {
+        const char *sp = memchr(ptr, ' ', bytes);
+        if (sp) {
+            sink->response_status = strtol(sp + 1, NULL, 10);
+            if (sink->resume_offset > 0 && sink->response_status == 200)
+                sink->range_rejected = true;
+        }
+    }
+    return bytes;
+}
 
-    FileSink sink;
-    memset(&sink, 0, sizeof(sink));
-    sink.file = file;
-    sink.expected = expected;
-    sha_init(&sink.sha);
+static bool retryable_curl(CURLcode code)
+{
+    switch (code) {
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_PARTIAL_FILE:
+    case CURLE_OPERATION_TIMEDOUT:   /* curl 28 */
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+        return true;
+    default:
+        return false;
+    }
+}
 
-    CURL *curl = curl_easy_init();
+static bool retryable_http(long status)
+{
+    return status == 408 || status == 429 ||
+           (status >= 500 && status <= 599);
+}
+
+/* キャンセルを見ながら待つ。キャンセルされたら true。 */
+static bool sleep_cancellable(int seconds)
+{
+    int i;
+    for (i = 0; i < seconds * 10; i++) {
+        if (g_cancel_requested) return true;
+        svcSleepThread(100 * 1000 * 1000LL);
+    }
+    return g_cancel_requested;
+}
+
+/* 既存 .part の中身を SHA-256 へ流し込み、再開位置として使えるか返す。
+ * 別版の残骸だった場合は最終照合で弾かれ、最初から取り直しになる。 */
+static bool hash_existing_part(FileSink *sink)
+{
+    FILE *f = fopen(APP_UPDATE_PART_PATH, "rb");
+    u8 buf[IO_CHUNK];
+    size_t n;
+    if (!f) return false;
+    sha_init(&sink->sha);
+    sink->written = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        sha_update(&sink->sha, buf, n);
+        sink->written += n;
+        if (sink->expected && sink->written > sink->expected) break;
+    }
+    fclose(f);
+    if (sink->expected && sink->written > sink->expected) {
+        sink->written = 0;
+        sha_init(&sink->sha);
+        return false;
+    }
+    return sink->written > 0;
+}
+
+/* 1回分の転送。戻り値: 0=完了 / 1=再試行可 / 負値=失敗種別 */
+static int download_attempt(const char *url, FileSink *sink,
+                            CURLcode *curl_error, long *http_status)
+{
+    bool resuming = sink->written > 0;
+    CURL *curl;
+    sink->file = fopen(APP_UPDATE_PART_PATH, resuming ? "ab" : "wb");
+    if (!sink->file) return -21;
+    sink->write_failed = false;
+    sink->range_rejected = false;
+    sink->response_status = 0;
+    sink->resume_offset = sink->written;
+
+    curl = curl_easy_init();
     if (!curl) {
-        fclose(file);
-        remove(APP_UPDATE_PART_PATH);
+        fclose(sink->file);
+        sink->file = NULL;
         *curl_error = CURLE_FAILED_INIT;
         return -22;
     }
-
-    configure_curl(curl, url);
+    configure_curl(curl, url, true);
+    if (resuming)
+        curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE,
+                         (curl_off_t)sink->written);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, sink);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, file_write);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, sink);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, transfer_progress);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, sink);
 
     *curl_error = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, http_status);
     curl_easy_cleanup(curl);
-    fclose(file);
-    *write_failed = sink.write_failed;
+    fclose(sink->file);
+    sink->file = NULL;
 
-    if (g_cancel_requested) {
-        remove(APP_UPDATE_PART_PATH);
-        return -23;
+    if (g_cancel_requested) return -23;
+    if (sink->write_failed) return -24;
+    if (sink->range_rejected) {
+        /* Range 無視。追記分は書いていないので最初から取り直す */
+        sink->written = 0;
+        sha_init(&sink->sha);
+        g_progress = 0;
+        return 1;
     }
-    if (*curl_error != CURLE_OK || sink.write_failed) {
-        remove(APP_UPDATE_PART_PATH);
-        return -24;
-    }
-    if (*http_status != 200) {
-        remove(APP_UPDATE_PART_PATH);
-        return -20;
-    }
+    if (*curl_error == CURLE_OK &&
+        (*http_status == 200 || *http_status == 206 ||
+         (*http_status == 416 && sink->expected &&
+          sink->written == sink->expected)))
+        return 0;
+    if (*curl_error == CURLE_OK)
+        return retryable_http(*http_status) ? 1 : -20;
+    return retryable_curl(*curl_error) ? 1 : -24;
+}
 
-    u8 digest[32];
-    char actual[65];
-    sha_final(&sink.sha, digest);
-    hex32(digest, actual);
-    if (expected && sink.written != expected) {
+/* CIA を .part へダウンロードして検証し、確定名へ rename する。
+ * 途中で切れたら Range で続きから再試行し (最大8回)、失敗しても
+ * .part は残して次回の更新で続きから再開できるようにする。
+ * 戻り値: 0=成功 / 負値=失敗種別 (MIDI Player と同じ割り当て)。
+ *   -20 HTTPステータス異常 / -21 ファイルopen失敗 / -22 curl初期化失敗
+ *   -23 キャンセル / -24 転送・書き込み失敗 / -25 サイズ不一致
+ *   -26 SHA-256不一致 / -27 rename失敗 */
+#define DOWNLOAD_MAX_ATTEMPTS 8
+static int download_cia(const char *url, u64 expected, const char *hash,
+                        CURLcode *curl_error, long *http_status, bool *write_failed)
+{
+    FileSink sink;
+    int pass;
+    memset(&sink, 0, sizeof(sink));
+    sink.is_file = true;
+    sink.expected = expected;
+    sha_init(&sink.sha);
+    *curl_error = CURLE_OK;
+    *http_status = 0;
+    *write_failed = false;
+
+    /* 前回の失敗で残った .part があれば続きから再開する */
+    if (!hash_existing_part(&sink))
         remove(APP_UPDATE_PART_PATH);
-        return -25;
-    }
-    if (strlen(hash) != 64 || strcasecmp(actual, hash) != 0) {
-        remove(APP_UPDATE_PART_PATH);
-        return -26;
+    if (sink.written > 0 && expected)
+        g_progress = (int)((sink.written * 100ULL) / expected);
+
+    /* pass 0: 通常 (再開あり)。SHA 不一致なら別版の残骸を疑い、
+     * pass 1 で捨てて最初から取り直す。 */
+    for (pass = 0; pass < 2; pass++) {
+        int attempt, result = 1;
+        if (!(expected && sink.written == expected)) {
+            for (attempt = 0; attempt < DOWNLOAD_MAX_ATTEMPTS; attempt++) {
+                if (attempt > 0) {
+                    set_message("ダウンロードを再開しています (%d回目)... "
+                                "B: キャンセル", attempt + 1);
+                    if (sleep_cancellable(attempt < 4 ? attempt * 2 : 8))
+                        return -23;   /* .part は次回再開用に残す */
+                }
+                result = download_attempt(url, &sink, curl_error,
+                                          http_status);
+                *write_failed = sink.write_failed;
+                if (result <= 0) break;
+            }
+            if (result > 0)
+                return (*curl_error == CURLE_OK) ? -20 : -24;
+            if (result < 0)
+                return result;   /* .part は次回再開用に残す */
+        }
+        {
+            u8 digest[32];
+            char actual[65];
+            Sha256 check = sink.sha;
+            sha_final(&check, digest);
+            hex32(digest, actual);
+            if (expected && sink.written != expected) {
+                if (sink.written > expected)
+                    remove(APP_UPDATE_PART_PATH);
+                return -25;
+            }
+            if (strlen(hash) == 64 && strcasecmp(actual, hash) == 0)
+                break;   /* 検証OK */
+            if (pass == 1) {
+                remove(APP_UPDATE_PART_PATH);
+                return -26;
+            }
+            remove(APP_UPDATE_PART_PATH);
+            sink.written = 0;
+            sha_init(&sink.sha);
+            g_progress = 0;
+        }
     }
     remove(APP_UPDATE_CIA_PATH);
-    if (rename(APP_UPDATE_PART_PATH, APP_UPDATE_CIA_PATH) != 0) {
-        remove(APP_UPDATE_PART_PATH);
+    if (rename(APP_UPDATE_PART_PATH, APP_UPDATE_CIA_PATH) != 0)
         return -27;
-    }
     g_progress = 100;
     return 0;
 }
