@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.26.16",
+      "version_code": 12616,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.26.16/mahjong-3ds.cia",
+      "cia_size": 8459200,
+      "cia_sha256": "3b66fe6769b1c37aca9ee26d0b12a8736a2fd5101bd46bc7c3a03d3d37f6b54b",
+      "blocked": false,
+      "reason": "",
+      "note": "3人・4人対局を追加"
+    },
+    {
       "version": "1.26.15",
       "version_code": 12615,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.26.15/mahjong-3ds.cia",
