@@ -1,0 +1,103 @@
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include "multi.h"
+
+static int checks = 0, failures = 0;
+#define CHECK(cond) do { checks++; if (!(cond)) { failures++; \
+    printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static long long pts_ll(MjPoints p)
+{
+    char buf[64];
+    mj_format_points(buf, sizeof(buf), p);
+    { char clean[64]; int i,j=0; for(i=0;buf[i];i++) if(buf[i]!=44) clean[j++]=buf[i]; clean[j]=0; return strtoll(clean,NULL,10); }
+}
+static void play_round(MjmGame *g)
+{
+    int guard = 0;
+    while (g->phase != MJM_PHASE_OVER && guard++ < 10000) {
+        if (g->phase == MJM_PHASE_CALL) {
+            if (g->call_options & MJM_CALL_RON)
+                mjm_do_call(g, MJM_CALL_RON, -1);
+            else
+                mjm_do_call(g, 0, -1);
+        } else if (g->turn == 0) {
+            int tile;
+            if (mjm_can_tsumo(g, NULL)) { mjm_do_tsumo(g); break; }
+            if (mjm_can_kita(g)) { mjm_do_kita(g); continue; }
+            if (mjm_can_riichi(g)) {
+                int out[34], i, done = 0;
+                mjm_riichi_discards(g, out);
+                for (i = 0; i < 34; i++) if (out[i]) {
+                    mjm_declare_riichi(g, i, 0); done = 1; break;
+                }
+                if (done) continue;
+            }
+            tile = mjm_cpu_discard_choice(g, 0);
+            if (tile < 0 || !mjm_discard(g, tile)) {
+                CHECK(0);
+                break;
+            }
+        } else {
+            if (mjm_cpu_step(g) == MJM_ACT_NONE) { CHECK(0); break; }
+        }
+    }
+    CHECK(g->phase == MJM_PHASE_OVER);
+    CHECK(guard < 10000);
+}
+static void test_players(int players, unsigned seed_base)
+{
+    int round, wins = 0, draws = 0;
+    for (round = 0; round < 60; round++) {
+        MjmRules rules;
+        MjmGame g;
+        long long sum = 0;
+        int p;
+        memset(&rules, 0, sizeof(rules));
+        rules.players = players;
+        rules.naki = 0;
+        rules.dora_display = 1;
+        rules.aka_per_suit = 1;
+        rules.shibari = 1;
+        rules.match_length = 1;
+        rules.kita = 1;
+        rules.local_yaku_mask = MJ_LOCAL_ALL;
+        mjm_setup(&g, &rules, seed_base + round * 7919u);
+        CHECK(g.wall_total == (players == 3 ? 108 : 136));
+        CHECK(mjm_hand_total(&g, 0) == 14);
+        play_round(&g);
+        for (p = 0; p < players; p++) sum += pts_ll(g.scores[p]);
+        /* 供託が残る流局を除き、点数合計は初期合計と一致する */
+        CHECK(sum + g.kyoutaku * 1000LL ==
+              (players == 3 ? 105000LL : 100000LL));
+        if (g.winner_mask) wins++; else draws++;
+    }
+    printf("%d players: wins=%d draws=%d\n", players, wins, draws);
+    CHECK(wins > 30);
+}
+static void test_match_flow(void)
+{
+    MjmRules rules;
+    MjmGame g;
+    int guard = 0;
+    memset(&rules, 0, sizeof(rules));
+    rules.players = 4; rules.dora_display = 1; rules.aka_per_suit = 1;
+    rules.shibari = 1; rules.match_length = 1; rules.kita = 1;
+    mjm_setup(&g, &rules, 424242u);
+    while (!mjm_match_is_over(&g) && guard++ < 40) {
+        play_round(&g);
+        if (mjm_match_is_over(&g)) break;
+        mjm_next_round(&g, 1000u + guard * 131u);
+    }
+    CHECK(mjm_match_is_over(&g));
+    CHECK(guard < 40);
+}
+int main(void)
+{
+    test_players(4, 1000u);
+    test_players(3, 500000u);
+    test_match_flow();
+    printf("test_multi: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

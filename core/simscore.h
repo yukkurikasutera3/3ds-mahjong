@@ -76,6 +76,7 @@ typedef struct {
                                  結果の役一覧は名前ポインタを持つ) */
     int custom_count;    /* custom の件数 (0..CUSTOM_YAKU_MAX、範囲外は丸める) */
     int max_copies;      /* 同種の最大枚数 (0=4枚、字牌各種8枚の対局では8) */
+    int extra_dora_count; /* 表示牌によらないドラ枚数 (3人の北抜き等) */
     int indicators_separate_deck; /* ドラ表示が別デッキ (対局)。手牌と通算しない */
 } SimInput;
 

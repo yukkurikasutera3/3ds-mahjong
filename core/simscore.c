@@ -1485,7 +1485,8 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
         in->round_wind < 0 || in->round_wind > 3 ||
         in->seat_wind < 0 || in->seat_wind > 3 ||
         in->riichi < 0 || in->riichi > 2 ||
-        in->aka_count < 0 || in->aka_count > 3 ||
+        in->aka_count < 0 || in->aka_count > 6 ||
+        in->extra_dora_count < 0 || in->extra_dora_count > 8 ||
         in->consecutive_kan < 0 || in->consecutive_kan > 16 ||
         in->win_streak < 0 || in->win_streak > 9999 ||
         in->keppai_visible < -1 || in->keppai_visible > 4 ||
@@ -1601,6 +1602,7 @@ SimStatus sim_evaluate(const SimInput *in, SimResult *out)
             if (d >= 0) g_ura += g_all[d];
         }
     }
+    g_dora += in->extra_dora_count > 0 ? in->extra_dora_count : 0;
     g_aka = in->aka_count > 0 ? in->aka_count : 0;
     out->dora_count = g_dora;
     out->ura_count = g_ura;
