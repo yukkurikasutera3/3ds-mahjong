@@ -289,8 +289,21 @@ static void draw_tile(MjmGame *g, int p, int rinshan)
 {
     MjmTile t;
     if (rinshan) {
-        t = g->wall[g->rinshan_pos++];
-        g->live_end--;
+        if (g->rinshan_pos < g->wall_total - 10) {
+            t = g->wall[g->rinshan_pos++];
+            g->live_end--;
+        } else if (g->live_end > g->wall_pos) {
+            /* 嶺上牌は王牌先頭4枚だけ。その先はドラ表示・裏ドラ表示の
+             * 領域なので引いてはいけない (3人は北抜き+カンで嶺上
+             * 5回以上があり得て、表示牌そのものを引くと手牌+副露+
+             * 表示で同種5枚になり評価が落ちて和了できなくなった)。
+             * 5回目以降は生牌末尾から取る (2人対局の kan_rinshan と
+             * 同じ方式)。2026-12-26 本人報告の調査で再現。 */
+            t = g->wall[--g->live_end];
+        } else {
+            t = g->wall[g->rinshan_pos++];
+            g->live_end--;
+        }
     } else {
         t = g->wall[g->wall_pos++];
     }

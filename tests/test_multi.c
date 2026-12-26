@@ -130,6 +130,28 @@ static void test_kita(void)
     /* 北を持っていなければ抜けない */
     g.riichi[0] = 0; g.hand[0][30] = 0;
     CHECK(!mjm_can_kita(&g));
+    /* 回帰 (2026-12-26 本人報告の調査): 嶺上牌は王牌先頭4枚だけ。
+       3人は北抜き+カンで嶺上5回以上があり得て、5回目にドラ表示牌
+       そのものを引くと手牌+副露+表示で同種5枚になり評価が落ちて
+       和了できなくなっていた。5回目以降は生牌末尾から取る。 */
+    mjm_setup(&g, &rules, 778u);
+    memset(g.hand, 0, sizeof(g.hand));
+    memset(g.hand_red, 0, sizeof(g.hand_red));
+    g.meld_count[0] = g.meld_count[1] = g.meld_count[2] = 0;
+    g.hand[0][30] = 1;
+    for (i = 0; i < 13; i++) g.hand[0][9 + (i % 9)]++;
+    g.turn = 0; g.phase = MJM_PHASE_DISCARD; g.riichi[0] = 0;
+    g.drawn_tile = 30;
+    g.rinshan_pos = g.wall_total - 10;  /* 嶺上4回消費済み */
+    g.live_end = g.wall_total - 18;
+    g.wall[g.wall_total - 10].tile = 27;  /* ドラ表示牌の位置 */
+    g.wall[g.wall_total - 10].red = 0;
+    g.wall[g.live_end - 1].tile = 8;      /* 生牌末尾 (9筒) */
+    g.wall[g.live_end - 1].red = 0;
+    CHECK(mjm_can_kita(&g));
+    CHECK(mjm_do_kita(&g));
+    CHECK(g.drawn_rinshan && g.drawn_tile == 8);
+    CHECK(g.rinshan_pos == g.wall_total - 10);
 }
 /* 配牌の偏り (隠し設定) が3人・4人でも項目ごとに効くこと。
  * 以前は3人・4人対局に選別処理が無く全く効いていなかった。

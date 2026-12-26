@@ -902,7 +902,8 @@ static unsigned g_seed_counter = 1;
 static int g_selected = -1;             /* 下画面で選択中の手牌インデックス */
 static int g_cpu_timer = 0;
 static int g_result_timer = 0;
-static int g_fx_frame = 0;      /* 結果演出の経過フレーム */
+static int g_fx_frame = 0;      /* 結果演出のアニメーション用フレーム (常に進む) */
+static int g_fx_yaku_frame = 0; /* 役表示・読み上げ進行用フレーム (読み上げ中は止まる) */
 static int g_fx_total = 0;      /* 結果演出の総フレーム */
 static int g_fx_yaku_n = 0;     /* 役一覧の行数 (演出の時間配分用) */
 static int g_fx_count_start = -1; /* 3/4人結果用: カウント開始の上書き */
@@ -933,36 +934,35 @@ static void play_se_delayed(SeId id, int frames)
     if (g_se_volume > 0) se_play_delayed(id, frames);
 }
 /* 役一覧の1行を読み上げる。ドラ類のまとめ行 ("ドラ 2・裏ドラ 1" 等) は
- * 表示順に種類と枚数を分けて読む ("ドラ、2枚、裏ドラ、1枚")。
+ * 種類別に分けず、合わせた数だけを "ドラ、3" と読む ("枚" は付けない)。
  * 自作役など対応クリップが無い名前は無音。 */
 static void play_voice_row(const char *name)
 {
     const char *q;
+    int total = 0, has_digit = 0;
     if (!g_voice_on || g_se_volume <= 0 || !name) return;
-    if (!strstr(name, "ドラ") && !strstr(name, "北抜き")) {
+    if ((!strstr(name, "ドラ") && !strstr(name, "北抜き")) ||
+        !strpbrk(name, "0123456789")) {
         voice_play_name(g_voice_id, name);
         return;
     }
-    for (q = name; *q; ) {
-        const char *kind = NULL;
-        int adv = 0;
-        if (strncmp(q, "裏ドラ", 9) == 0) { kind = "裏ドラ"; adv = 9; }
-        else if (strncmp(q, "赤ドラ", 9) == 0) { kind = "赤ドラ"; adv = 9; }
-        else if (strncmp(q, "北抜き", 9) == 0) { kind = "北抜きドラ"; adv = 9; }
-        else if (strncmp(q, "ドラ", 6) == 0) { kind = "ドラ"; adv = 6; }
-        if (!kind) { q++; continue; }
-        voice_play_name(g_voice_id, kind);
-        q += adv;
-        while (*q == ' ') q++;
+    for (q = name; *q; q++) {
         if (*q >= '0' && *q <= '9') {
             int n = 0;
-            char buf[16];
-            while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
-            if (n < 1) n = 1;
-            if (n > 40) n = 40;
-            snprintf(buf, sizeof(buf), "%d枚", n);
-            voice_play_name(g_voice_id, buf);
+            has_digit = 1;
+            while (*q >= '0' && *q <= '9')
+                n = n * 10 + (*q++ - '0');
+            total += n;
+            q--; /* for の q++ と相殺 */
         }
+    }
+    if (!has_digit || total <= 0) return;
+    if (total > 40) total = 40;
+    {
+        char buf[16];
+        voice_play_name(g_voice_id, "ドラ");
+        snprintf(buf, sizeof(buf), "数%d", total);
+        voice_play_name(g_voice_id, buf);
     }
 }
 /* 鳴き・リーチの読み上げ (チー/ポン/カン/リーチ系) */
@@ -1693,7 +1693,7 @@ static void start_game(void)
     g_selected = -1;
     g_cpu_timer = 0;
     g_result_timer = 0;
-    g_fx_frame = g_fx_total = 0;
+    g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
     g_last_phase = -1;
     play_se(SE_WASH);
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
@@ -1729,7 +1729,7 @@ static void rematch(void)
     g_selected = -1;
     g_cpu_timer = 0;
     g_result_timer = 0;
-    g_fx_frame = g_fx_total = 0;
+    g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
     g_last_phase = -1;
     play_se(SE_WASH);
     set_msg("対局開始！ あなたは%s", g_dealer == 0 ? "親" : "子");
@@ -5986,14 +5986,19 @@ static int result_yaku_count(void)
 }
 
 /* 演出の時間配分 (フレーム単位、60fps想定) */
+/* 役1行のフェードインにかかるフレーム数。読み上げはこの表示が
+ * 終わってから始める (表示前に声だけ出ないようにする)。 */
+#define FX_YAKU_FADE_FRAMES 12
 static int fx_yaku_interval(void)
 {
     int n = g_fx_yaku_n > 0 ? g_fx_yaku_n : 1;
     int iv;
     if (g_voice_on && g_se_volume > 0) {
-        /* 役が出る→読み上げる→次の役、の順序は voice_is_busy() で
-         * 演出フレームを止めて守る。ここは読み上げ終了後の間だけ */
-        return 14;
+        /* 役を表示 (フェードイン完了) →読み上げる→次の役、の順序。
+         * 読み上げ中は voice_is_busy() で演出フレームを止めるので、
+         * ここは表示完了から読み上げ開始までの間と、読み上げ終了後
+         * 次の役が出るまでの間だけを決める。 */
+        return FX_YAKU_FADE_FRAMES + 6;
     }
     iv = 96 / n;
     if (iv > 15) iv = 15;
@@ -6001,6 +6006,12 @@ static int fx_yaku_interval(void)
     return iv;
 }
 static int fx_yaku_start(void) { return 48; }
+/* 読み上げ開始は役の表示 (フェードイン) 完了後。読み上げOFF時の
+ * 打牌音は従来どおり役が出始める瞬間に鳴らす。 */
+static int fx_yaku_sound_delay(void)
+{
+    return (g_voice_on && g_se_volume > 0) ? FX_YAKU_FADE_FRAMES : 0;
+}
 static int fx_count_start(void)
 {
     if (g_fx_count_start >= 0) return g_fx_count_start;
@@ -6035,6 +6046,7 @@ static void enter_result(void)
     g_ui = UI_RESULT;
     g_fx_count_start = -1;
     g_fx_frame = 0;
+    g_fx_yaku_frame = 0;
     g_fx_yaku_n = result_yaku_count();
     g_fx_total = result_fx_total_calc();
 }
@@ -6043,12 +6055,22 @@ static float fx_clamp01(float v)
 {
     return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
-/* start から dur フレームで 0->1 (ease-out cubic) */
-static float fx_progress(int start, int dur)
+/* start から dur フレームで 0->1 (ease-out cubic)。
+ * fx_progress は役表示・読み上げ進行の時計、fx_progress_anim は
+ * 読み上げ中も止まらないアニメーションの時計で進む。 */
+static float fx_progress_at(int frame, int start, int dur)
 {
-    float t = fx_clamp01((float)(g_fx_frame - start) / (float)dur);
+    float t = fx_clamp01((float)(frame - start) / (float)dur);
     float u = 1.0f - t;
     return 1.0f - u * u * u;
+}
+static float fx_progress(int start, int dur)
+{
+    return fx_progress_at(g_fx_yaku_frame, start, dur);
+}
+static float fx_progress_anim(int start, int dur)
+{
+    return fx_progress_at(g_fx_frame, start, dur);
 }
 static u32 fx_col(int r, int gg, int b, float alpha)
 {
@@ -6163,7 +6185,7 @@ static float draw_result_meld(float x, float y, float w, const MjMeld *m,
     for (i = 0; i < count; i++) {
         int rank = (m->kind == MJ_MELD_CHI) ? m->rank + i : m->rank;
         int face = 1;
-        float alpha = fx_progress(20 + (*tile_idx) * 3, 14);
+        float alpha = fx_progress_anim(20 + (*tile_idx) * 3, 14);
         float dy = (1.0f - alpha) * 14.0f;
         (*tile_idx)++;
         if (red_count > 0 && rank == 4 &&
@@ -6189,7 +6211,7 @@ static float draw_result_meld(float x, float y, float w, const MjMeld *m,
     }
     if (added_kan) {
         float ox, oy;
-        float alpha = fx_progress(20 + (*tile_idx) * 3, 14);
+        float alpha = fx_progress_anim(20 + (*tile_idx) * 3, 14);
         float dy = (1.0f - alpha) * 14.0f;
         (*tile_idx)++;
         if (red_count > 0 && m->rank == 4) g_next_tile_red = 1;
@@ -6256,7 +6278,7 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
     x = cx - total / 2.0f;
 
     for (i = 0; i < n; i++) {
-        float alpha = fx_progress(20 + tile_idx * 3, 14);
+        float alpha = fx_progress_anim(20 + tile_idx * 3, 14);
         float dy = (1.0f - alpha) * 14.0f;
         tile_idx++;
         if (list[i] == 4 && red_left > 0) {
@@ -6268,7 +6290,7 @@ static void draw_result_hand(int player, float cx, float y, float max_w,
         x += w + 1;
     }
     if (win_tile >= 0) {
-        float alpha = fx_progress(20 + tile_idx * 3, 14);
+        float alpha = fx_progress_anim(20 + tile_idx * 3, 14);
         float dy = (1.0f - alpha) * 14.0f;
         float h = w * TILE_IMG_H / TILE_IMG_W;
         float wx = x + 8, wy = y - 5 + dy;
@@ -6374,7 +6396,7 @@ static void draw_result_yaku_plate(void)
                 + row * lay.pitch;
         float han_right = x + lay.col_w;
         float alpha = fx_progress(fx_yaku_start() + i * fx_yaku_interval(),
-                                  12);
+                                  FX_YAKU_FADE_FRAMES);
         float dx = (1.0f - alpha) * -18.0f;
         float sc = lay.scale;
         u32 name_col = rows[i].yakuman
@@ -6450,7 +6472,7 @@ static void draw_result_stamp(const char *main_text, const char *sub_text,
 {
     float p, scale, alpha;
     if (g_fx_frame >= 42) return;
-    p = fx_progress(0, 30);
+    p = fx_progress_anim(0, 30);
     scale = 2.6f - 1.1f * p;
     alpha = fx_clamp01(g_fx_frame / 6.0f) *
             (g_fx_frame > 34 ? fx_clamp01((42 - g_fx_frame) / 8.0f) : 1.0f);
@@ -6640,7 +6662,7 @@ static void draw_result_top(void)
         }
         draw_plate(16, 176, 368, 56, 0);
         for (i = 0; i < nrows; i++) {
-            float alpha = fx_progress(48 + i * 15, 12);
+            float alpha = fx_progress_anim(48 + i * 15, 12);
             float dx = (1.0f - alpha) * -18.0f;
             /* 2行 (両者流し満貫) の時は持ち越し行 (y=206) と
              * 重ならないよう行ピッチを詰める */
@@ -6653,7 +6675,7 @@ static void draw_result_top(void)
                             fx_col(0xF2, 0xD9, 0x8C, alpha), rows[i].han);
         }
         {
-            float alpha = fx_progress(48 + nrows * 15, 12);
+            float alpha = fx_progress_anim(48 + nrows * 15, 12);
             {
                 char kbuf[64];
                 snprintf(kbuf, sizeof(kbuf),
@@ -6923,7 +6945,7 @@ static void draw_result_bottom(void)
                          fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "%s",
                          right_label);
     }
-    if (g_fx_frame < g_fx_total)
+    if (g_fx_yaku_frame < g_fx_total)
         draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
                          "ボタンでスキップ");
 }
@@ -11597,7 +11619,7 @@ static void start_multi_game(void)
     g_multi_result_timer = 0;
     g_multi_riichi_select = 0;
     play_se(SE_WASH);
-    g_fx_frame = g_fx_total = 0;
+    g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
     g_fx_count_start = -1;
     multi_set_msg("対局開始！ あなたは親");
 }
@@ -11624,7 +11646,7 @@ static void multi_next_round(void)
     g_multi_timer = 0;
     g_multi_result_timer = 0;
     g_multi_riichi_select = 0;
-    g_fx_frame = g_fx_total = 0;
+    g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
     g_fx_count_start = -1;
     play_se(SE_WASH);
     multi_set_msg("対局開始！ あなたは%s",
@@ -11820,6 +11842,7 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
                 ? fx_yaku_start() + g_fx_yaku_n * fx_yaku_interval() + 8
                 : 72;
             g_fx_frame = 0;
+            g_fx_yaku_frame = 0;
             g_fx_total = g_multi.winner_mask != 0
                 ? g_fx_count_start + FX_COUNT_DUR + 16 : 124;
             g_ui = UI_MULTI_RESULT;
@@ -12815,7 +12838,7 @@ static void draw_multi_result_hand(int p, float cx, float y, float max_w,
     if (w > max_tile_w) w = max_tile_w;
     x = cx - units * w / 2.0f;
     for (i = 0; i < n; i++) {
-        float alpha = fx_progress(20 + i * 3, 14);
+        float alpha = fx_progress_anim(20 + i * 3, 14);
         draw_sim_tile(x, y + (1.0f - alpha) * 14.0f, w, tiles[i],
                       reds[i], alpha < 1.0f, 0, 1);
         x += w + 1;
@@ -13059,7 +13082,8 @@ static void draw_multi_result_top(void)
                 float y = 116 + (84.0f - lay.rows_per_col * lay.pitch) /
                                 2.0f + row * lay.pitch;
                 float alpha = fx_progress(
-                    fx_yaku_start() + i * fx_yaku_interval(), 12);
+                    fx_yaku_start() + i * fx_yaku_interval(),
+                    FX_YAKU_FADE_FRAMES);
                 float dx = (1.0f - alpha) * -18.0f;
                 draw_head_fit(x + dx, y, lay.col_w - 64, lay.scale,
                               rows[i].yakuman
@@ -13257,7 +13281,7 @@ static void draw_multi_result_bottom(void)
                          fx_col(0xF6, 0xE3, 0xA1, btn_alpha), "%s",
                          right_label);
     }
-    if (g_fx_frame < g_fx_total)
+    if (g_fx_yaku_frame < g_fx_total)
         draw_text_center(160, 226, 0.38f, COL_DIM_TEXT,
                          "ボタンでスキップ");
 }
@@ -14564,21 +14588,24 @@ int main(int argc, char *argv[])
             if (down & KEY_START) g_ui = UI_PLAYERS;
             else update_multi(down, touch_down, tx, ty);
         } else if (g_ui == UI_MULTI_RESULT) {
-            if (g_fx_frame < g_fx_total) {
+            g_fx_frame++; /* アニメーションは読み上げ中も止めない */
+            if (g_fx_yaku_frame < g_fx_total) {
                 /* 演出中: 任意ボタン/タッチでスキップ (2人対局と同じ) */
                 if (down || touch_down) {
-                    g_fx_frame = g_fx_total;
+                    g_fx_yaku_frame = g_fx_total;
+                    if (g_fx_frame < 42) g_fx_frame = 42;
                     voice_stop();
                 } else if (g_voice_on && voice_is_busy() &&
-                           g_fx_frame >= fx_yaku_start() &&
-                           g_fx_frame < fx_count_start()) {
-                    /* 読み上げ中は次の役を出さない */
+                           g_fx_yaku_frame >= fx_yaku_start() &&
+                           g_fx_yaku_frame < fx_count_start()) {
+                    /* 読み上げ中は次の役を出さない (アニメーションは継続) */
                 } else {
                     int i;
-                    g_fx_frame++;
+                    g_fx_yaku_frame++;
                     for (i = 0; i < g_fx_yaku_n; i++)
-                        if (g_fx_frame == fx_yaku_start() +
-                                              i * fx_yaku_interval())
+                        if (g_fx_yaku_frame == fx_yaku_start() +
+                                              i * fx_yaku_interval() +
+                                              fx_yaku_sound_delay())
                             play_result_row_sound(1, i);
                 }
             } else if (down & KEY_A) {
@@ -14637,23 +14664,28 @@ int main(int argc, char *argv[])
                     g_ui = UI_PLAYERS;
             }
         } else if (g_ui == UI_RESULT) {
-            if (g_fx_frame < g_fx_total) {
+            g_fx_frame++; /* アニメーションは読み上げ中も止めない */
+            if (g_fx_yaku_frame < g_fx_total) {
                 /* 演出中: 任意ボタン/タッチでスキップ (その入力では
                    次局へ進まない) */
                 if (down || touch_down) {
-                    g_fx_frame = g_fx_total;
+                    g_fx_yaku_frame = g_fx_total;
+                    if (g_fx_frame < 42) g_fx_frame = 42;
                     voice_stop();
                 } else if (g_voice_on && voice_is_busy() &&
-                           g_fx_frame >= fx_yaku_start() &&
-                           g_fx_frame < fx_count_start()) {
-                    /* 読み上げ中は次の役を出さない */
+                           g_fx_yaku_frame >= fx_yaku_start() &&
+                           g_fx_yaku_frame < fx_count_start()) {
+                    /* 読み上げ中は次の役を出さない (アニメーションは継続) */
                 } else {
                     int i;
-                    g_fx_frame++;
-                    /* 役が1つ出てくるたびに読み上げ (OFF時は打牌音) */
+                    g_fx_yaku_frame++;
+                    /* 役が表示されてから読み上げ (OFF時は打牌音)。
+                     * フェードイン開始と同時に鳴らすと、まだ見えて
+                     * いない役を先に読んでしまうため完了後に鳴らす。 */
                     for (i = 0; i < g_fx_yaku_n; i++)
-                        if (g_fx_frame == fx_yaku_start() +
-                                              i * fx_yaku_interval())
+                        if (g_fx_yaku_frame == fx_yaku_start() +
+                                              i * fx_yaku_interval() +
+                                              fx_yaku_sound_delay())
                             play_result_row_sound(0, i);
                 }
             } else if (g_watch && ++g_result_timer > 180) {
