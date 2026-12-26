@@ -1,8 +1,8 @@
 /*
  * gacha.h - 雀玉ガチャ (v1.28.0、モックv2/GACHA-DESIGN.md 準拠)
  *
- * 課金なし。通貨は「雀玉」。景品44個 (ボイス8/牌7/ボタン6/称号8/
- * CPU8/卓7)、排出率 UR0.5/SSR3/SR12/R34.5/N50%、10連の10枠目は
+ * 課金なし。通貨は「雀玉」。景品128個 (ボイス8/牌27/ボタン19/称号26/
+ * CPU22/卓26)、排出率 UR0.5/SSR3/SR12/R34.5/N50%、10連の10枠目は
  * SR以上確定、100連でSSR以上確定 (天井)、UR枠の50%はピックアップ、
  * 300連ごとに好きなURと交換できる。重複は雀玉へ変換する。
  * 景品IDは連番固定 (所持ビット互換のため並び替え・削除をしない)。
@@ -15,7 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define GACHA_PRIZE_COUNT 44
+#define GACHA_PRIZE_COUNT 128
 #define GACHA_JANTAMA_MAX 999999
 #define GACHA_SINGLE_COST 100
 #define GACHA_TEN_COST 1000
@@ -71,7 +71,7 @@ typedef struct {
     int exchange_pulls;   /* UR交換カウンタ (300で交換可、交換で-300) */
     int total_pulls;      /* 累計連数 (統計用) */
     int pickup_id;        /* ピックアップ中のUR景品ID */
-    uint64_t owned;       /* ボイス以外の所持ビット (景品ID) */
+    uint64_t owned[2];    /* ボイス以外の所持ビット (景品ID 0..127) */
     int voice_owned;      /* ボイス所持マスク (設定と同期) */
     int equip[GACHA_KIND_COUNT]; /* 種類ごとの装備景品ID (-1=既定) */
     int cpu_per_seat;     /* CPUキャラを席ごとに別にするか */

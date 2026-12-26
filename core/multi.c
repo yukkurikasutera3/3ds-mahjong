@@ -316,7 +316,10 @@ static void draw_tile(MjmGame *g, int p, int rinshan)
     g->drawn_rinshan = rinshan;
     g->forbidden_mask = 0;
     g->phase = MJM_PHASE_DISCARD;
-    set_action(g, MJM_ACT_DRAW, p, t.tile, t.red);
+    /* ツモで last_action を上書きしない。捨て牌・リーチ・カン・
+     * 北抜きの直後に次家のツモが来るため、上書きすると UI の
+     * 効果音・読み上げ・直近捨て牌マーカーが全部消える
+     * (2026-12-27 本人報告: 3/4人で効果音が死ぬ)。 */
 }
 /* 配牌の偏り (-4..4 の9段階、隠しメニュー)。2人対局
  * (core/game.c) と同じ考え方で、候補の山から良さに応じた重みで

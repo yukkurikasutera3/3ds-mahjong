@@ -422,6 +422,22 @@ static void draw_plate(float x, float y, float w, float h, int selected)
                      C2D_Color32(0xC7, 0x3E, 0x2E, 0xFF));
 }
 
+/* 結果画面のボタン用プレート: 装備中のボタン色を重ねる */
+static void draw_skin_plate(float x, float y, float w, float h,
+                            int selected)
+{
+    const GachaPrize *bp;
+    draw_plate(x, y, w, h, selected);
+    bp = gacha_equip_prize(GACHA_KIND_BUTTON);
+    if (bp) {
+        u32 col = g_gacha.equip[GACHA_KIND_BUTTON] == 2
+            ? gacha_rainbow_color(x, y) : gacha_rgb_color(bp->rgb);
+        /* 色だけ半透明で重ね、文字はこの後で描く */
+        draw_rounded(x + 2, y + 2, w - 4, h - 4, 7.0f,
+                     (col & 0x00FFFFFFu) | 0x59000000u);
+    }
+}
+
 /*
  * 歯車アイコン (図形描画。絵文字・テクスチャは使わない)。
  * 8枚の歯 (放射状の四角形) + 本体円 + 中央の穴 + 青緑の中心点。
@@ -1571,9 +1587,13 @@ static void gacha_apply_equip(void)
 {
     int ids[4];
     const GachaPrize *vp = gacha_equip_prize(GACHA_KIND_VOICE);
+    /* ボイス装備が既定 (-1) なら使用中ボイスもデフォルトへ戻す。
+     * 設定 voice_id だけ残っている場合に既定表示と食い違わないため */
     if (vp && vp->voice_id >= 0 &&
         (g_voice_owned & (1 << vp->voice_id)))
         g_voice_id = vp->voice_id;
+    else
+        g_voice_id = 0;
     ids[0] = -1;
     if (g_gacha.cpu_per_seat) {
         ids[1] = g_gacha.cpu_seat[0];
@@ -1589,7 +1609,7 @@ static void gacha_apply_equip(void)
  * ボイス所持は設定 voice_owned と同期して両方保存する */
 static void gacha_save_file(void)
 {
-    char buf[512];
+    char buf[1024];
     FILE *f;
     if (!g_gacha_ready) return;
     g_gacha.voice_owned |= g_voice_owned;
@@ -1609,7 +1629,7 @@ static void gacha_save_file(void)
 static void gacha_load_file(void)
 {
     FILE *f;
-    char buf[1024];
+    char buf[2048];
     size_t n = 0;
     time_t now;
     struct tm *lt;
@@ -1732,7 +1752,7 @@ static void assist_mode_set(MjAssistMode m)
     settings_save();
     set_msg("アシスト: %s", assist_mode_name(m));
 }
-static int g_settings_sel = 0;  /* 設定画面の選択行 (0..6 設定, 7 もどる) */
+static int g_settings_sel = 0;  /* 設定画面の選択行 (0..7 設定, 8 もどる) */
 static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 static int g_open_riichi_select = 0; /* リーチ宣言モード中のオープン切替 (宣言のたびOFFから) */
@@ -4953,13 +4973,14 @@ static void local_activate_entry(int idx)
 /*
  * 設定画面 (歯車タップで開く独立画面)。座標表 (下画面320x240):
  *   見出し「設定」 x24 y12、「B でもどる」右上
- *   設定行プレート x24 w272 h19、y26から20px刻みで9行
+ *   設定行プレート x24 w272 h19、y26から20px刻みで8行
  *     ラベルは行の縦中央に1行だけ置く (説明は上画面に選択行ぶんを表示。
  *     以前はラベル+説明の2行が行高19pxに収まらず次の行へずれていた)
  *     値の部品 (セグメント/スライダー/ボイス名) も行の縦中央に揃える
  *     セグメント2択: 左 x156 w64 / 右 x224 w64 (行内 y+1 h17)
  *     行: 0 アシスト 1 鳴きなし 2 自動和了 3 青天井 4 赤ドラ
- *         5 BGM音量 6 効果音音量 7 役読み上げ 8 ボイス
+ *         5 BGM音量 6 効果音音量 7 役読み上げ
+ *         (ボイス選択はガチャのコレクションから)
  *   もどるプレート x24 y210 w272 h24
  * 十字キー上下で選択行、左右/A で値変更 (もどる行は A/B で戻る)。
  * 変更は即 settings.txt へ保存する。
@@ -4975,15 +4996,15 @@ static void local_activate_entry(int idx)
 #define SET_BACK_Y 210
 #define SET_BACK_H 24
 
-static const char *const g_settings_labels[9] = {
+static const char *const g_settings_labels[8] = {
     "アシスト", "鳴きなし", "自動和了", "青天井", "赤ドラ",
-    "BGM音量", "効果音音量", "役読み上げ", "ボイス"
+    "BGM音量", "効果音音量", "役読み上げ"
 };
-static const char *const g_settings_descs[9] = {
+static const char *const g_settings_descs[8] = {
     "おすすめ切りの基準", "鳴きボタンを出さない",
     "和了できたら自動で和了", "初期100万点・倍々",
     "赤5の枚数", "左右・スライダーで調整", "変更時に打牌音で試聴",
-    "結果画面で役名を読み上げ", "左右で切替・変更時に試聴"
+    "結果画面で役名を読み上げ (ボイスはコレクションで変更)"
 };
 
 /* y は行の上端。セグメントは行内 (y+1, h17) に収め文字は縦中央 */
@@ -5028,7 +5049,7 @@ static void draw_settings_top(void)
                                     : "OFF");
     }
     draw_text_center(200, 202, 0.5f, COL_ACCENT, "%s",
-                     (g_settings_sel >= 0 && g_settings_sel < 9)
+                     (g_settings_sel >= 0 && g_settings_sel < 8)
                          ? g_settings_descs[g_settings_sel]
                          : "変更はすぐに保存されます");
     draw_text_center(200, 222, 0.45f, COL_WHITE, "B でもどる");
@@ -5065,7 +5086,7 @@ static void draw_settings_bottom(void)
     draw_background(320);
     draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
-    for (i = 0; i < 9; i++) {
+    for (i = 0; i < 8; i++) {
         float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
         int val = i == 0 ? (int)g_assist_mode
                 : i == 1 ? g_naki_nashi
@@ -5074,7 +5095,7 @@ static void draw_settings_bottom(void)
                 : i == 4 ? g_aka_count
                 : i == 5 ? g_bgm_volume
                 : i == 6 ? g_se_volume
-                : i == 7 ? g_voice_on : g_voice_id;
+                : g_voice_on;
         draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
                    g_settings_sel == i);
         draw_text_vcenter(38, y + SET_ROW_H / 2.0f, 0.50f, COL_WHITE,
@@ -5102,21 +5123,13 @@ static void draw_settings_bottom(void)
             draw_segment(SET_SEG_R_X, y, "高打点", val == 1);
         } else if (i == 5 || i == 6) {
             draw_volume_slider(y, val);
-        } else if (i == 8) {
-            /* ボイス名 + レアリティ (ガチャ景品の表記)。
-             * 他の値部品と同じく行内 y+1 h17・文字は縦中央 */
-            draw_plate(152, y + 1, 136, 17, 1);
-            draw_text_center_vcenter(220, y + SET_ROW_H / 2.0f, 0.46f,
-                                     COL_ACCENT, "%s [%s]",
-                                     g_voice_defs[val].name,
-                                     g_voice_defs[val].rarity);
         } else {
             draw_segment(SET_SEG_L_X, y, "OFF", val == 0);
             draw_segment(SET_SEG_R_X, y, "ON", val == 1);
         }
     }
     draw_plate(SET_ROW_X, SET_BACK_Y, SET_ROW_W, SET_BACK_H,
-               g_settings_sel == 9);
+               g_settings_sel == 8);
     draw_text_center_vcenter(160, SET_BACK_Y + SET_BACK_H / 2.0f, 0.55f,
                              COL_WHITE, "もどる");
 }
@@ -5182,29 +5195,6 @@ static void settings_set_value(int row, int val)
             if (g_voice_on && g_se_volume > 0)
                 voice_preview(g_voice_id);
         }
-    } else if (row == 8) {
-        /* ボイス切替 (所持マスクにあるものだけ。他はガチャ景品) */
-        int id = ((val % VOICE_COUNT) + VOICE_COUNT) % VOICE_COUNT;
-        int guard;
-        for (guard = 0; guard < VOICE_COUNT &&
-             !(g_voice_owned & (1 << id)); guard++)
-            id = (id + 1) % VOICE_COUNT;
-        if (g_voice_id != id) {
-            g_voice_id = id;
-            settings_save();
-        }
-        set_msg("ボイス %s [%s]", g_voice_defs[g_voice_id].name,
-                g_voice_defs[g_voice_id].rarity);
-        if (g_gacha_ready) {
-            int i;
-            g_gacha.equip[GACHA_KIND_VOICE] = -1;
-            for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-                if (g_gacha_prizes[i].kind == GACHA_KIND_VOICE &&
-                    g_gacha_prizes[i].voice_id == g_voice_id)
-                    g_gacha.equip[GACHA_KIND_VOICE] = i;
-            gacha_save_file();
-        }
-        if (g_se_volume > 0) voice_preview(g_voice_id);
     }
 }
 
@@ -6411,14 +6401,34 @@ static void draw_text_center_fit(float cx, float y, float max_w,
 static void draw_result_bg(float w)
 {
     int i;
-    /* 結果画面も色差を抑え、4px刻みで補間する。 */
+    /* 装備中の卓背景を結果画面にも反映する (既定は暗い緑)。
+     * 結果画面らしく対局中より少し暗く落とす。 */
+    const GachaPrize *felt = gacha_equip_prize(GACHA_KIND_FELT);
+    int tr = felt ? (int)(((felt->rgb >> 16) & 0xFF) * 0.85f) : 0x18;
+    int tg = felt ? (int)(((felt->rgb >> 8) & 0xFF) * 0.85f) : 0x25;
+    int tb = felt ? (int)((felt->rgb & 0xFF) * 0.85f) : 0x21;
+    int br = felt ? tr * 3 / 4 : 0x11;
+    int bg = felt ? tg * 3 / 4 : 0x1B;
+    int bb = felt ? tb * 3 / 4 : 0x18;
     for (i = 0; i < 60; i++) {
         float t = i / 59.0f;
-        int r = (int)(0x18 + (0x11 - 0x18) * t + 0.5f);
-        int g = (int)(0x25 + (0x1B - 0x25) * t + 0.5f);
-        int b = (int)(0x21 + (0x18 - 0x21) * t + 0.5f);
+        int r = (int)(tr + (br - tr) * t + 0.5f);
+        int g = (int)(tg + (bg - tg) * t + 0.5f);
+        int b = (int)(tb + (bb - tb) * t + 0.5f);
         C2D_DrawRectSolid(0, i * 4.0f, 0.5f, w, 4.0f,
                           C2D_Color32(r, g, b, 0xFF));
+    }
+    if (g_gacha_ready && g_gacha.equip[GACHA_KIND_FELT] == 5) {
+        int k;
+        for (k = 0; k < 70; k++) {
+            float sx = (float)((k * 73 + 31) % 400) * (w / 400.0f);
+            float sy = (float)((k * 47 + 13) % 236);
+            int tw = (k + g_frame_counter / 20) % 3;
+            C2D_DrawRectSolid(sx, sy, 0.5f, tw == 0 ? 2.0f : 1.0f,
+                              1.0f,
+                              C2D_Color32(0xFF, 0xFF, 0xE8,
+                                          tw == 0 ? 0xC0 : 0x70));
+        }
     }
     /* 内側の細い金枠 */
     {
@@ -7229,13 +7239,13 @@ static void draw_result_bottom(void)
             (!match_over && g->match_length == MJG_LENGTH_ENDLESS)
                 ? "終局へ (B)" : "終了 (B)";
         float dy = (1.0f - btn_alpha) * 10.0f;
-        draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
+        draw_skin_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 1);
         draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
                          fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "%s",
                          left_label);
-        draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
+        draw_skin_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 0);
         draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
@@ -7302,10 +7312,10 @@ static void draw_match_end_bottom(void)
                          g_replay_saved ? COL_ACCENT : COL_WHITE,
                          g_replay_saved ? g_replay_save_msg
                                         : "リプレイを保存する (X)");
-    draw_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 1);
+    draw_skin_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 1);
     draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                      RESULT_BTN_Y + 9, 0.62f, COL_WHITE, "もう一度 (A)");
-    draw_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 0);
+    draw_skin_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H, 0);
     draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                      RESULT_BTN_Y + 9, 0.62f, COL_ACCENT, "終了 (B)");
 }
@@ -8000,8 +8010,17 @@ static void draw_sim_tile(float x, float y, float w, int tile, int red,
                                0.72f);
         else if (highlight)
             C2D_PlainImageTint(&tint, COL_PLATE_TEAL, 0.35f);
-        else
-            C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
+        else {
+            /* 装備中の牌デザイン (結果画面・3/4人対局でも反映) */
+            const GachaPrize *tp = gacha_equip_prize(GACHA_KIND_TILE);
+            if (tp)
+                C2D_PlainImageTint(&tint,
+                    g_gacha.equip[GACHA_KIND_TILE] == 1
+                        ? gacha_rainbow_color(x, y)
+                        : gacha_rgb_color(tp->rgb), 0.32f);
+            else
+                C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
+        }
         C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
     }
 }
@@ -10895,7 +10914,7 @@ static void update_solo(u32 down, int touch_down, int tx, int ty)
 
 /* ---------- 雀玉ガチャ画面 (v1.28.0) ---------- */
 /* モックv2準拠: ピックアップ・天井2段 (100連SSR確定/300連UR交換)・
- * 景品一覧44個・コレクション着せ替え・ゲームコイン交換。
+ * 景品一覧128個・コレクション着せ替え・ゲームコイン交換。
  * 結果は引いた瞬間に保存してから演出する。 */
 typedef enum {
     GACHA_PAGE_MAIN = 0, GACHA_PAGE_LIST, GACHA_PAGE_COLLECTION,
@@ -11010,7 +11029,7 @@ static void gacha_draw_rows(const char *const *labels, int n, int sel)
 
 static const char *const g_gacha_main_labels[8] = {
     "1回引く (100玉)", "10連引く (1,000玉・SR以上確定)",
-    "景品一覧 (44個)", "コレクション・着せ替え", "玉の集め方",
+    "景品一覧 (128個)", "コレクション・着せ替え", "玉の集め方",
     "ゲームコイン交換", "UR交換 (300連)", "戻る"
 };
 
@@ -11080,7 +11099,7 @@ static void draw_gacha_top(void)
                              "%s", gacha_kind_name(i));
         }
         draw_text(24, 82, 0.48f, COL_DIM_TEXT,
-                  "所持 %d / 44 (デフォルトは所持扱い)",
+                  "所持 %d / %d (デフォルトは所持扱い)",
                   gacha_owned_count(&g_gacha));
         {
             /* 選択中の景品の詳細 (CPUは性格パラメータと口癖) */
@@ -13103,7 +13122,11 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
                     mjm_do_call(&g_multi, btns[i].action,
                                 btns[i].chi_start);
                     g_multi_selected = -1;
-                    multi_action_msg();
+                    /* 見送りでは直前の捨て牌音をもう一度鳴らさない */
+                    if (btns[i].action == 0)
+                        multi_set_msg("見送った");
+                    else
+                        multi_action_msg();
                     return;
                 }
         return;
@@ -13332,8 +13355,16 @@ static void draw_multi_tile_rot(float cx, float cy, float w, int tile,
         else if (highlight)
             C2D_PlainImageTint(&tint, C2D_Color32(0xFF, 0xF0, 0x90, 0xFF),
                                0.35f);
-        else
-            C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
+        else {
+            const GachaPrize *tp = gacha_equip_prize(GACHA_KIND_TILE);
+            if (tp)
+                C2D_PlainImageTint(&tint,
+                    g_gacha.equip[GACHA_KIND_TILE] == 1
+                        ? gacha_rainbow_color(cx, cy)
+                        : gacha_rgb_color(tp->rgb), 0.32f);
+            else
+                C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
+        }
         C2D_DrawImageAtRotated(img, cx, cy, 0.5f, angle, &tint,
                                scale, scale);
     }
@@ -14502,13 +14533,13 @@ static void draw_multi_result_bottom(void)
              g_multi.rules.match_length == MJG_LENGTH_ENDLESS)
                 ? "終局へ (B)" : "終了 (B)";
         float dy = (1.0f - btn_alpha) * 10.0f;
-        draw_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
+        draw_skin_plate(RESULT_BTN_X0, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 1);
         draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
                          fx_col(0xEA, 0xFF, 0xF8, btn_alpha), "%s",
                          left_label);
-        draw_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
+        draw_skin_plate(RESULT_BTN_X1, RESULT_BTN_Y + dy, RESULT_BTN_W,
                    RESULT_BTN_H, 0);
         draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                          RESULT_BTN_Y + 9 + dy, 0.62f,
@@ -14577,11 +14608,11 @@ static void draw_multi_end_bottom(void)
         }
         draw_text_center_fit(160, 90, 252, 0.5f, COL_ACCENT, buf);
     }
-    draw_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
+    draw_skin_plate(RESULT_BTN_X0, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
                1);
     draw_head_center(RESULT_BTN_X0 + RESULT_BTN_W / 2.0f,
                      RESULT_BTN_Y + 9, 0.62f, COL_WHITE, "もう一度 (A)");
-    draw_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
+    draw_skin_plate(RESULT_BTN_X1, RESULT_BTN_Y, RESULT_BTN_W, RESULT_BTN_H,
                0);
     draw_head_center(RESULT_BTN_X1 + RESULT_BTN_W / 2.0f,
                      RESULT_BTN_Y + 9, 0.62f, COL_ACCENT, "終了 (B)");
@@ -15608,10 +15639,10 @@ int main(int argc, char *argv[])
                 g_ui = UI_PLAYERS;
             } else {
                 if (down & KEY_DUP)
-                    g_settings_sel = (g_settings_sel + 9) % 10;
+                    g_settings_sel = (g_settings_sel + 8) % 9;
                 if (down & KEY_DDOWN)
-                    g_settings_sel = (g_settings_sel + 1) % 10;
-                if (g_settings_sel < 9) {
+                    g_settings_sel = (g_settings_sel + 1) % 9;
+                if (g_settings_sel < 8) {
                     if (g_settings_sel == 4) {
                         /* 赤ドラ枚数: 左右で増減、A で次の枚数へ循環 */
                         if (down & KEY_DLEFT)
@@ -15621,14 +15652,6 @@ int main(int argc, char *argv[])
                         if (down & KEY_A)
                             settings_set_value(4, (g_aka_count + 1) %
                                                (MJG_MAX_AKA + 1));
-                    } else if (g_settings_sel == 8) {
-                        /* ボイス: 左右/Aで切替 (試聴付き) */
-                        if (down & KEY_DLEFT)
-                            settings_set_value(8, g_voice_id - 1);
-                        if (down & KEY_DRIGHT)
-                            settings_set_value(8, g_voice_id + 1);
-                        if (down & KEY_A)
-                            settings_set_value(8, g_voice_id + 1);
                     } else if (g_settings_sel == 5 ||
                                g_settings_sel == 6) {
                         /* 音量: 左右で5刻み、A で+5 (100の次は0=OFF) */
@@ -15666,7 +15689,7 @@ int main(int argc, char *argv[])
                     if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
                         ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
                         g_ui = UI_PLAYERS;
-                    } else for (i = 0; i < 9; i++) {
+                    } else for (i = 0; i < 8; i++) {
                         int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
                         if (ty >= y && ty < y + SET_ROW_H &&
                             tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W) {
@@ -15677,9 +15700,6 @@ int main(int argc, char *argv[])
                                     if (tx >= 152 + k * 27 &&
                                         tx < 152 + k * 27 + 26)
                                         settings_set_value(4, k);
-                            } else if (i == 8) {
-                                if (tx >= 152)
-                                    settings_set_value(8, g_voice_id + 1);
                             } else if (i == 5 || i == 6) {
                                 if (tx >= SET_SLIDER_X - 8 &&
                                     tx < SET_SLIDER_X + SET_SLIDER_W + 8) {

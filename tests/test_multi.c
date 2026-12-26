@@ -317,6 +317,21 @@ int main(void)
             }
         }
     }
+    /* 捨て牌直後の次家ツモで last_action が消えない
+     * (UI の効果音・直近マーカー用。2026-12-27 本人報告) */
+    {
+        MjmRules rules; MjmGame m;
+        memset(&rules, 0, sizeof(rules));
+        rules.players = 4; rules.dora_display = 1; rules.shibari = 1;
+        mjm_setup(&m, &rules, 4242u);
+        memset(m.hand, 0, sizeof(m.hand));
+        m.hand[0][0] = 14;
+        m.turn = 0; m.phase = MJM_PHASE_DISCARD;
+        m.drawn_tile = 0; m.drawn_red = 0; m.forbidden_mask = 0;
+        CHECK(mjm_discard(&m, 0));
+        CHECK(m.last_action == MJM_ACT_DISCARD);
+        CHECK(m.last_actor == 0);
+    }
     test_kita();
     test_deal_bias();
     test_players(4, 1000u);
