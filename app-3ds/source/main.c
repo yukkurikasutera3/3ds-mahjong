@@ -11014,6 +11014,8 @@ static const char *const g_gacha_main_labels[8] = {
     "ゲームコイン交換", "UR交換 (300連)", "戻る"
 };
 
+static int gacha_collection_rows(int *ids, int cap);
+
 static void draw_gacha_top(void)
 {
     const GachaPrize *pick;
@@ -11080,13 +11082,49 @@ static void draw_gacha_top(void)
         draw_text(24, 82, 0.48f, COL_DIM_TEXT,
                   "所持 %d / 44 (デフォルトは所持扱い)",
                   gacha_owned_count(&g_gacha));
+        {
+            /* 選択中の景品の詳細 (CPUは性格パラメータと口癖) */
+            int ids[GACHA_PRIZE_COUNT + 1];
+            int n = gacha_collection_rows(ids, GACHA_PRIZE_COUNT + 1);
+            int id = g_gacha_sel >= 0 && g_gacha_sel < n
+                         ? ids[g_gacha_sel] : -1;
+            if (id >= 0) {
+                const GachaPrize *pr = &g_gacha_prizes[id];
+                int owned = gacha_is_owned(&g_gacha, id);
+                draw_text(24, 150, 0.52f,
+                          gacha_rarity_color(pr->rarity),
+                          "%s %s", gacha_rarity_name(pr->rarity),
+                          owned ? pr->name : "？？？");
+                if (owned)
+                    draw_text(24, 172, 0.46f, COL_DIM_TEXT, "%s",
+                              pr->desc);
+                if (owned && pr->kind == GACHA_KIND_CPU) {
+                    static const char *const plabels[4] = {
+                        "攻め", "守り", "読み", "鳴き"
+                    };
+                    int vals[4], k;
+                    vals[0] = pr->attack; vals[1] = pr->defense;
+                    vals[2] = pr->read; vals[3] = pr->naki;
+                    for (k = 0; k < 4; k++) {
+                        float x = 216 + (k % 2) * 92.0f;
+                        float y = 146 + (k / 2) * 26.0f;
+                        draw_text(x, y, 0.4f, COL_DIM_TEXT, "%s %d",
+                                  plabels[k], vals[k]);
+                        gacha_bar(x, y + 15, 80, vals[k], 100,
+                                  COL_ACCENT);
+                    }
+                    draw_text(24, 184, 0.44f, COL_WHITE,
+                              "口癖: 「%s」", pr->quote);
+                }
+            }
+        }
         if (g_gacha_kind == GACHA_KIND_CPU) {
-            draw_text(24, 106, 0.48f, COL_WHITE,
+            draw_text(24, 104, 0.48f, COL_WHITE,
                       "席の設定: %s (Xで切替)",
                       g_gacha.cpu_per_seat ? "席ごとに別" : "全員同じ");
             if (g_gacha.cpu_per_seat)
-                draw_text(24, 128, 0.48f, COL_DIM_TEXT,
-                          "対象席: %s (左右で切替)",
+                draw_text(220, 104, 0.48f, COL_DIM_TEXT,
+                          "対象席: %s (左右)",
                           g_gacha_seat == 0 ? "下家"
                           : g_gacha_seat == 1 ? "対面" : "上家");
         }
