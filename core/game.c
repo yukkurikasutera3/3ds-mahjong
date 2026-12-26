@@ -481,16 +481,55 @@ static void begin_turn(MjGame *g)
 }
 
 
-/* 配牌の偏り (-2..2)。0なら通常の配牌そのまま。
- * 候補の山を48通り作り、各候補の良さ (score, 0.25単位) に応じた
+/* 配牌の偏り (-4..4 の9段階)。0なら通常の配牌そのまま。
+ * 候補の山を作り、各候補の良さ (score, 0.25単位) に応じた
  * 重みで1つ選ぶ。以前は最良の候補をそのまま採っていたため
  * ±1と±2がほぼ同じ (どちらも天井/底に張り付く) だった。
  * 重みは score が4 (1単位) 上がるごとに約3.3倍になるので、
- * 段階ごとに効き方が分かれる。 */
+ * 段階ごとに効き方が分かれる。
+ * 両端の外側 (±3, ±4) は係数を倍々 (4, 8) にし、候補の山も
+ * 増やす (192 / 768通り) ので、かなり良い/悪いよりさらに
+ * 極端な配牌になる。±3以上では受け入れの広さも評価に足し、
+ * 聴牌同士でも形の良い手を選ぶ。 */
 static int g_bias_self = 0, g_bias_cpu = 0, g_bias_dora = 0;
 static int g_bias_aka = 0, g_bias_tsumo = 0;
 
-static int clamp_bias(int v) { return v < -2 ? -2 : (v > 2 ? 2 : v); }
+static int clamp_bias(int v) { return v < -4 ? -4 : (v > 4 ? 4 : v); }
+
+/* 段階 -> 効きの係数。±2までは従来どおり、±3, ±4 は倍々。 */
+static int bias_eff(int v)
+{
+    static const int eff[9] = { -8, -4, -2, -1, 0, 1, 2, 4, 8 };
+    return eff[clamp_bias(v) + 4];
+}
+
+/* 候補の山の数。極端な段階ほど多く探して珍しい配牌を引く。 */
+static int bias_attempts(void)
+{
+    int m = 0, v[5], i;
+    v[0] = g_bias_self; v[1] = g_bias_cpu; v[2] = g_bias_dora;
+    v[3] = g_bias_aka; v[4] = g_bias_tsumo;
+    for (i = 0; i < 5; i++) {
+        int a = v[i] < 0 ? -v[i] : v[i];
+        if (a > m) m = a;
+    }
+    return m >= 4 ? 768 : m == 3 ? 192 : 48;
+}
+
+/* 手の形の良さ (対子・搭子の数)。極端な段階で同じシャンテン
+ * 同士の優劣を付けるための安い近似。受け入れを全部数えると
+ * シャンテン計算が候補ごとに9回増えて重すぎた。 */
+static int bias_shape(const int *hand)
+{
+    int k, n = 0;
+    for (k = 0; k < MJ_RANKS; k++) {
+        if (hand[k] >= 2) n += 2;
+        if (hand[k] >= 3) n += 1;
+        if (k + 1 < MJ_RANKS && hand[k] && hand[k + 1]) n += 2;
+        if (k + 2 < MJ_RANKS && hand[k] && hand[k + 2]) n += 1;
+    }
+    return n / 2;
+}
 
 void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
 {
@@ -501,16 +540,18 @@ void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
     g_bias_tsumo = clamp_bias(tsumo);
 }
 
-/* score (-24..24) に対する重み。1.35^(score+24) を整数で持つ。 */
-static unsigned bias_weight(int score)
+/* score に対する重み 1.35^score。極端な段階では score が
+ * ±24 を大きく超えるため、整数表の上限で飽和させず double で持つ
+ * (飽和するとドラ2枚と4枚が同じ重みになり効きが逆転した)。 */
+static double bias_weight(int score)
 {
-    static const unsigned table[49] = {
-        1, 1, 2, 2, 3, 4, 6, 8, 11, 15, 20, 27, 37, 49, 67, 90, 122, 164, 222, 299, 404, 546, 737, 995, 1343, 1813, 2447, 3304, 4460, 6021, 8129, 10974, 14814, 19999, 26999, 36449, 49206, 66428, 89677, 121065, 163437, 220640, 297864, 402117, 542857, 732858, 989358, 1335633, 1803104
-    };
-    int k = score + 24;
-    if (k < 0) k = 0;
-    if (k > 48) k = 48;
-    return table[k];
+    double w = 1.0;
+    int i;
+    if (score > 200) score = 200;
+    if (score < -200) score = -200;
+    for (i = 0; i < score; i++) w *= 1.35;
+    for (i = 0; i < -score; i++) w /= 1.35;
+    return w;
 }
 
 static int bias_score(const MjGame *g, const int *wall,
@@ -525,23 +566,30 @@ static int bias_score(const MjGame *g, const int *wall,
     }
     shanten[0] = mj_shanten(hand[0], 0);
     shanten[1] = mj_shanten(hand[1], 0);
-    score += g_bias_self * (-shanten[0] * 2);
-    score += g_bias_cpu * (-shanten[1] * 2);
+    score += bias_eff(g_bias_self) * (-shanten[0] * 2);
+    score += bias_eff(g_bias_cpu) * (-shanten[1] * 2);
+    if (g_bias_self >= 3 || g_bias_self <= -3)
+        score += (g_bias_self > 0 ? 1 : -1) *
+                 (bias_shape(hand[0]) / 4);
+    if (g_bias_cpu >= 3 || g_bias_cpu <= -3)
+        score += (g_bias_cpu > 0 ? 1 : -1) *
+                 (bias_shape(hand[1]) / 4);
     if (g_bias_dora) {
         int dora_n = 0, k;
         for (k = 0; k < g->dora_indicator_count &&
                     k < MJG_MAX_DORA_INDICATORS; k++)
             dora_n += hand[0][mjg_dora_rank(g->dora_indicators[k])];
-        score += g_bias_dora * (dora_n * 2);
+        score += bias_eff(g_bias_dora) * (dora_n * 2);
     }
     if (g_bias_aka) {
         int aka_n = 0;
         for (i = 0; i < 13; i++) if (red_wall[2 * i]) aka_n++;
-        score += g_bias_aka * (aka_n * 3);
+        score += bias_eff(g_bias_aka) * (aka_n * 3);
     }
     if (g_bias_tsumo) {
         int useful = 0, first = (g->dealer == 0) ? 26 : 27;
-        for (i = 0; i < 3; i++) {
+        int draws = (g_bias_tsumo >= 3 || g_bias_tsumo <= -3) ? 6 : 3;
+        for (i = 0; i < draws; i++) {
             int pos = first + 2 * i;
             int c[MJ_RANKS];
             if (pos >= g->live_end) break;
@@ -552,7 +600,14 @@ static int bias_score(const MjGame *g, const int *wall,
         /* 有効牌だけ見ると「進む余地の大きい悪い手」が選ばれて
          * ツモを良くするほど配牌が悪く、悪くするほど聴牌だらけに
          * なっていた。手自体の良さも同じ重さで含める。 */
-        score += g_bias_tsumo * (useful - shanten[0] * 2);
+        if (draws > 3)
+            /* 極端な段階ではツモ自体の良さを主にする
+             * (手の良さが主になると聴牌だらけでツモが進まない) */
+            score += bias_eff(g_bias_tsumo) *
+                     (useful * 6 - shanten[0] * draws) / draws;
+        else
+            score += bias_eff(g_bias_tsumo) *
+                     (useful - shanten[0] * 2);
     }
     return score;
 }
@@ -563,16 +618,16 @@ static void apply_deal_bias(MjGame *g)
 {
     int best_wall[MJ_WALL_TILES], best_red[MJ_WALL_TILES];
     int attempt, i;
-    unsigned cum = 0;
+    double cum = 0;
     if (!g_bias_self && !g_bias_cpu && !g_bias_dora &&
         !g_bias_aka && !g_bias_tsumo)
         return;
     memcpy(best_wall, g->wall, sizeof(best_wall));
     memcpy(best_red, g->red_wall, sizeof(best_red));
-    for (attempt = 0; attempt < 48; attempt++) {
+    for (attempt = 0; attempt < bias_attempts(); attempt++) {
         int wall[MJ_WALL_TILES], red[MJ_WALL_TILES];
         int live = g->live_end;
-        unsigned w;
+        double w;
         if (live < 26) live = 26;
         if (live > MJ_WALL_TILES) live = MJ_WALL_TILES;
         memcpy(wall, g->wall, sizeof(wall));
@@ -587,7 +642,8 @@ static void apply_deal_bias(MjGame *g)
         /* 重み付き貯水池抽選: 候補を全部保持せずに重み比例で選ぶ */
         w = bias_weight(bias_score(g, wall, red));
         cum += w;
-        if (attempt == 0 || rng_next() % cum < w) {
+        if (attempt == 0 ||
+            (rng_next() / 32768.0) * cum < w) {
             memcpy(best_wall, wall, sizeof(best_wall));
             memcpy(best_red, red, sizeof(best_red));
         }

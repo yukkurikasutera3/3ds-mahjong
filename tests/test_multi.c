@@ -132,16 +132,17 @@ static void test_kita(void)
     CHECK(!mjm_can_kita(&g));
 }
 /* 配牌の偏り (隠し設定) が3人・4人でも項目ごとに効くこと。
- * 以前は3人・4人対局に選別処理が無く全く効いていなかった。 */
+ * 以前は3人・4人対局に選別処理が無く全く効いていなかった。
+ * -4 / -2 / 0 / +2 / +4 の平均が段階どおり並ぶか見る。 */
 static void test_deal_bias(void)
 {
     enum { N = 160 };
     int players, item, li;
     for (players = 3; players <= 4; players++) {
         for (item = 0; item < 5; item++) {
-            double metric[3];
-            for (li = 0; li < 3; li++) {
-                int lvl = li * 2 - 2, b[5] = { 0, 0, 0, 0, 0 }, i;
+            double metric[5];
+            for (li = 0; li < 5; li++) {
+                int lvl = li * 2 - 4, b[5] = { 0, 0, 0, 0, 0 }, i;
                 double sum = 0;
                 b[item] = lvl;
                 mjm_set_deal_bias(b[0], b[1], b[2], b[3], b[4]);
@@ -189,6 +190,8 @@ static void test_deal_bias(void)
             }
             CHECK(metric[0] < metric[1]);
             CHECK(metric[1] < metric[2]);
+            CHECK(metric[2] < metric[3]);
+            CHECK(metric[3] < metric[4]);
         }
     }
     mjm_set_deal_bias(0, 0, 0, 0, 0);

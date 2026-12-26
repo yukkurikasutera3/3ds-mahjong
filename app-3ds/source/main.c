@@ -1358,15 +1358,15 @@ static void settings_load(void)
                     v < 0 ? 0 : (v > 10 ? 10 : v);
         }
         else if (settings_parse_int(line, "opt_a", &v))
-            g_bias[0] = v < -2 ? -2 : (v > 2 ? 2 : v);
+            g_bias[0] = v < -4 ? -4 : (v > 4 ? 4 : v);
         else if (settings_parse_int(line, "opt_b", &v))
-            g_bias[1] = v < -2 ? -2 : (v > 2 ? 2 : v);
+            g_bias[1] = v < -4 ? -4 : (v > 4 ? 4 : v);
         else if (settings_parse_int(line, "opt_c", &v))
-            g_bias[2] = v < -2 ? -2 : (v > 2 ? 2 : v);
+            g_bias[2] = v < -4 ? -4 : (v > 4 ? 4 : v);
         else if (settings_parse_int(line, "opt_d", &v))
-            g_bias[3] = v < -2 ? -2 : (v > 2 ? 2 : v);
+            g_bias[3] = v < -4 ? -4 : (v > 4 ? 4 : v);
         else if (settings_parse_int(line, "opt_e", &v))
-            g_bias[4] = v < -2 ? -2 : (v > 2 ? 2 : v);
+            g_bias[4] = v < -4 ? -4 : (v > 4 ? 4 : v);
         else if (settings_parse_int(line, "opt_f", &v))
             g_debug_overlay = !!v;
         else if (settings_parse_u64(line, "local_yaku_mask", &uv)) {
@@ -10415,12 +10415,13 @@ static const char *const g_bias_labels[5] = {
     "自分の手の入り", "CPUの手の入り", "ドラの入り",
     "赤ドラの入り", "ツモの入り"
 };
-static const char *const g_bias_values[5] = {
-    "かなり悪い", "悪い", "普通", "良い", "かなり良い"
+static const char *const g_bias_values[9] = {
+    "最悪", "極端に悪い", "かなり悪い", "悪い", "普通",
+    "良い", "かなり良い", "極端に良い", "最高"
 };
 /* 一覧の説明 (上画面に選択中の項目の説明を出す) */
 static const char *const g_hidden_descs[8][2] = {
-    { "手の入りやツモの入りを", "5段階で調整できます。" },
+    { "手の入りやツモの入りを", "9段階で調整できます。" },
     { "効果音とBGMを", "その場で再生できます。" },
     { "通常役とローカル役の", "翻数を確認できます。" },
     { "CPU同士の対局を自動で進行します。", "STARTで終了します。" },
@@ -10501,7 +10502,7 @@ static void hidden_activate(void)
     } else if (g_hidden_page == 1) {
         if (g_hidden_sel < 5) {
             g_bias[g_hidden_sel]++;
-            if (g_bias[g_hidden_sel] > 2) g_bias[g_hidden_sel] = -2;
+            if (g_bias[g_hidden_sel] > 4) g_bias[g_hidden_sel] = -4;
             apply_bias();
             settings_save();
         } else if (g_hidden_sel == 5) {
@@ -10674,7 +10675,7 @@ static void draw_hidden_bottom(void)
                               g_debug_overlay ? "ON" : "OFF");
         if (g_hidden_page == 1 && i < 5)
             draw_text_vcenter(HIDDEN_ROW_X + 150, cy, scale, COL_ACCENT,
-                              "%s", g_bias_values[g_bias[i] + 2]);
+                              "%s", g_bias_values[g_bias[i] + 4]);
     }
 }
 
@@ -10717,8 +10718,8 @@ static void update_hidden(u32 down, int touch_down, int tx, int ty)
     if (g_hidden_page == 1 && g_hidden_sel < 5 &&
         (down & (KEY_DLEFT | KEY_DRIGHT))) {
         g_bias[g_hidden_sel] += (down & KEY_DRIGHT) ? 1 : -1;
-        if (g_bias[g_hidden_sel] > 2) g_bias[g_hidden_sel] = 2;
-        if (g_bias[g_hidden_sel] < -2) g_bias[g_hidden_sel] = -2;
+        if (g_bias[g_hidden_sel] > 4) g_bias[g_hidden_sel] = 4;
+        if (g_bias[g_hidden_sel] < -4) g_bias[g_hidden_sel] = -4;
         apply_bias();
         settings_save();
     }

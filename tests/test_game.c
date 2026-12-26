@@ -202,15 +202,16 @@ static void setup_ryuukyoku_case(MjGame *g, int dealer, int tenpai0, int tenpai1
 }
 
 /* 配牌の偏り (隠し設定) が項目ごとに効くこと。
- * 同じシード列で -2 / 0 / +2 を比べ、平均が段階どおり並ぶか見る。 */
+ * 同じシード列で -4 / -2 / 0 / +2 / +4 を比べ、
+ * 平均が段階どおり並ぶか見る (両端の外側も効くこと)。 */
 static void test_deal_bias(void)
 {
     enum { N = 240 };
     int item, li;
-    double metric[5][3];
+    double metric[5][5];
     for (item = 0; item < 5; item++) {
-        for (li = 0; li < 3; li++) {
-            int lvl = li * 2 - 2, b[5] = { 0, 0, 0, 0, 0 }, i;
+        for (li = 0; li < 5; li++) {
+            int lvl = li * 2 - 4, b[5] = { 0, 0, 0, 0, 0 }, i;
             double sum = 0;
             b[item] = lvl;
             mjg_set_deal_bias(b[0], b[1], b[2], b[3], b[4]);
@@ -244,6 +245,8 @@ static void test_deal_bias(void)
         }
         CHECK(metric[item][0] < metric[item][1]);
         CHECK(metric[item][1] < metric[item][2]);
+        CHECK(metric[item][2] < metric[item][3]);
+        CHECK(metric[item][3] < metric[item][4]);
     }
     mjg_set_deal_bias(0, 0, 0, 0, 0);
 }

@@ -275,29 +275,63 @@ static void draw_tile(MjmGame *g, int p, int rinshan)
     g->phase = MJM_PHASE_DISCARD;
     set_action(g, MJM_ACT_DRAW, p, t.tile, t.red);
 }
-/* 配牌の偏り (-2..2、隠しメニュー)。2人対局 (core/game.c) と同じ
- * 考え方で、候補の山48通りから良さに応じた重みで1つ選ぶ。
+/* 配牌の偏り (-4..4 の9段階、隠しメニュー)。2人対局
+ * (core/game.c) と同じ考え方で、候補の山から良さに応じた重みで
+ * 1つ選ぶ。±3, ±4 は係数を倍々 (4, 8) にし候補も増やす。
  * 以前は3人・4人対局にこの処理自体が無く、設定が効いていなかった。 */
 static int g_mbias[5] = { 0, 0, 0, 0, 0 }; /* 自分・CPU・ドラ・赤・ツモ */
 
 void mjm_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
 {
-    g_mbias[0] = clampi(self, -2, 2);
-    g_mbias[1] = clampi(cpu, -2, 2);
-    g_mbias[2] = clampi(dora, -2, 2);
-    g_mbias[3] = clampi(aka, -2, 2);
-    g_mbias[4] = clampi(tsumo, -2, 2);
+    g_mbias[0] = clampi(self, -4, 4);
+    g_mbias[1] = clampi(cpu, -4, 4);
+    g_mbias[2] = clampi(dora, -4, 4);
+    g_mbias[3] = clampi(aka, -4, 4);
+    g_mbias[4] = clampi(tsumo, -4, 4);
 }
 
-static unsigned mbias_weight(int score)
+static int mbias_eff(int v)
 {
-    static const unsigned table[49] = {
-        1, 1, 2, 2, 3, 4, 6, 8, 11, 15, 20, 27, 37, 49, 67, 90, 122, 164, 222, 299, 404, 546, 737, 995, 1343, 1813, 2447, 3304, 4460, 6021, 8129, 10974, 14814, 19999, 26999, 36449, 49206, 66428, 89677, 121065, 163437, 220640, 297864, 402117, 542857, 732858, 989358, 1335633, 1803104
-    };
-    int k = score + 24;
-    if (k < 0) k = 0;
-    if (k > 48) k = 48;
-    return table[k];
+    static const int eff[9] = { -8, -4, -2, -1, 0, 1, 2, 4, 8 };
+    return eff[clampi(v, -4, 4) + 4];
+}
+
+static int mbias_attempts(void)
+{
+    int m = 0, i;
+    for (i = 0; i < 5; i++) {
+        int a = g_mbias[i] < 0 ? -g_mbias[i] : g_mbias[i];
+        if (a > m) m = a;
+    }
+    return m >= 4 ? 384 : m == 3 ? 128 : 48;
+}
+
+/* 手の形の良さ (対子・搭子の数)。極端な段階で同じシャンテン
+ * 同士の優劣を付けるための安い近似。 */
+static int mbias_shape(const int *hand)
+{
+    int k, n = 0;
+    for (k = 0; k < 34; k++) {
+        if (hand[k] >= 2) n += 2;
+        if (hand[k] >= 3) n += 1;
+        if (k < 27) {
+            int r = k % 9;
+            if (r < 8 && hand[k] && hand[k + 1]) n += 2;
+            if (r < 7 && hand[k] && hand[k + 2]) n += 1;
+        }
+    }
+    return n;
+}
+
+static double mbias_weight(int score)
+{
+    double w = 1.0;
+    int i;
+    if (score > 200) score = 200;
+    if (score < -200) score = -200;
+    for (i = 0; i < score; i++) w *= 1.35;
+    for (i = 0; i < -score; i++) w /= 1.35;
+    return w;
 }
 
 /* 候補の山に対する良さ (0.25単位)。配牌位置は start_round の
@@ -315,29 +349,41 @@ static int mbias_score(const MjmGame *g, const MjmTile *wall)
         }
     for (p = 0; p < g->players; p++)
         shanten[p] = mj_shanten34(hand[p], 0);
-    score += g_mbias[0] * (-shanten[0] * 2);
+    score += mbias_eff(g_mbias[0]) * (-shanten[0] * 2);
+    if (g_mbias[0] >= 3 || g_mbias[0] <= -3)
+        score += (g_mbias[0] > 0 ? 1 : -1) *
+                 (mbias_shape(hand[0]) / 4);
     if (g_mbias[1]) {
         int sum = 0;
         for (p = 1; p < g->players; p++) sum += shanten[p];
-        score += g_mbias[1] * (-sum * 2 / (g->players - 1));
+        score += mbias_eff(g_mbias[1]) *
+                 (-sum * 2 / (g->players - 1));
+        if (g_mbias[1] >= 3 || g_mbias[1] <= -3) {
+            int uk = 0;
+            for (p = 1; p < g->players; p++)
+                uk += mbias_shape(hand[p]);
+            score += (g_mbias[1] > 0 ? 1 : -1) *
+                     (uk / (g->players - 1) / 4);
+        }
     }
     if (g_mbias[2]) {
         int dora_n = 0;
         for (i = 0; i < g->dora_count && i < 5; i++)
             dora_n += hand[0][sim_dora_from_indicator(g->dora_ind[i])];
-        score += g_mbias[2] * (dora_n * 2);
+        score += mbias_eff(g_mbias[2]) * (dora_n * 2);
     }
     if (g_mbias[3]) {
         int aka_n = 0, p0 = (g->players - g->dealer) % g->players;
         for (i = 0; i < 13; i++)
             if (wall[i * g->players + p0].red) aka_n++;
-        score += g_mbias[3] * (aka_n * 3);
+        score += mbias_eff(g_mbias[3]) * (aka_n * 3);
     }
     if (g_mbias[4]) {
         int useful = 0;
+        int draws = (g_mbias[4] >= 3 || g_mbias[4] <= -3) ? 6 : 3;
         int first = 13 * g->players +
                     (g->players - g->dealer) % g->players;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < draws; i++) {
             int pos = first + i * g->players;
             int c[34];
             if (pos >= g->live_end) break;
@@ -346,7 +392,12 @@ static int mbias_score(const MjmGame *g, const MjmTile *wall)
             if (mj_shanten34(c, 0) < shanten[0]) useful++;
         }
         /* 有効牌だけ見ると悪い手が選ばれるため手の良さも含める */
-        score += g_mbias[4] * (useful * 2 - shanten[0] * 2);
+        if (draws > 3)
+            score += mbias_eff(g_mbias[4]) *
+                     (useful * 12 - shanten[0] * draws) / (2 * draws);
+        else
+            score += mbias_eff(g_mbias[4]) *
+                     (useful * 2 - shanten[0] * 2);
     }
     return score;
 }
@@ -355,14 +406,14 @@ static void apply_mdeal_bias(MjmGame *g)
 {
     MjmTile best[MJM_WALL_MAX];
     int attempt, i;
-    unsigned cum = 0;
+    double cum = 0;
     if (!g_mbias[0] && !g_mbias[1] && !g_mbias[2] &&
         !g_mbias[3] && !g_mbias[4])
         return;
     memcpy(best, g->wall, sizeof(best));
-    for (attempt = 0; attempt < 48; attempt++) {
+    for (attempt = 0; attempt < mbias_attempts(); attempt++) {
         MjmTile wall[MJM_WALL_MAX];
-        unsigned w;
+        double w;
         memcpy(wall, g->wall, sizeof(wall));
         if (attempt > 0) {
             for (i = g->live_end - 1; i > 0; i--) {
@@ -372,7 +423,8 @@ static void apply_mdeal_bias(MjmGame *g)
         }
         w = mbias_weight(mbias_score(g, wall));
         cum += w;
-        if (attempt == 0 || rnd(g) % cum < w)
+        if (attempt == 0 ||
+            ((rnd(g) >> 8) / 16777216.0) * cum < w)
             memcpy(best, wall, sizeof(best));
     }
     memcpy(g->wall, best, sizeof(best));
