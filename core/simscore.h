@@ -111,6 +111,8 @@ typedef struct {
                                 役満時はドラを加えない) */
     int yakuman_count;       /* 役満の倍数 (数え役満は1)。0なら通常役 */
     int kazoe;               /* 数え役満なら1 */
+    int open_riichi_yakuman; /* オープンリーチへの非リーチ振り込みで
+                                役満払いになったなら1 (表示用) */
     const char *limit_name;  /* 満貫/跳満/倍満/三倍満/役満など。なければ "" */
     int dora_count;
     int ura_count;           /* リーチ時のみ数える */

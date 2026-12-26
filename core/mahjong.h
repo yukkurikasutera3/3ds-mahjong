@@ -252,6 +252,9 @@ typedef struct {
     int actual_uradora_count; /* 役満時も含めた実際の裏ドラ枚数 (祝儀用) */
     int actual_aka_count;     /* 役満時も含めた実際の赤ドラ枚数 (祝儀用) */
     int aotenjou;       /* 青天井で計算したなら 1 (表示用) */
+    int open_riichi_yakuman; /* オープンリーチへの非リーチ振り込みで
+                                役満払いになったなら 1 (表示用。
+                                役一覧では「2翻」でなく「役満払い」) */
     uint32_t custom_mask; /* 成立した自作役 (custom の添字ビット)。
                              通常役満時はマイナス自作役も残る (無効表示用)。
                              和了不可 (役なし/合計0翻以下) でも成立分は残し、

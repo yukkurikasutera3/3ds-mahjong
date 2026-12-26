@@ -196,8 +196,48 @@ static void test_deal_bias(void)
     }
     mjm_set_deal_bias(0, 0, 0, 0, 0);
 }
+static void test_open_riichi_defense(void)
+{
+    /* オープンリーチ: 普通以上は公開手牌の待ちを切らない。
+       p0 索子1119992346788 待ち5・7・8索、河は2索 (フリテンでない)。
+       CPU(p1) は萬子テンパイ形+5索 (待ち) で、旧実装は
+       テンパイ維持を優先して5索を切って放銃していた。 */
+    int level;
+    for (level = 0; level < 4; level++) {
+        MjmRules rules;
+        MjmGame m;
+        int tile;
+        memset(&rules, 0, sizeof(rules));
+        rules.players = 4; rules.dora_display = 1;
+        rules.aka_per_suit = 1; rules.shibari = 1;
+        rules.match_length = 1; rules.local_yaku_mask = MJ_LOCAL_ALL;
+        rules.cpu_level = level;  /* 0普通 1入門 2上級 3鬼 */
+        mjm_setup(&m, &rules, 999u);
+        memset(m.hand, 0, sizeof(m.hand));
+        memset(m.melds, 0, sizeof(m.melds));
+        m.meld_count[0] = m.meld_count[1] = 0;
+        m.meld_count[2] = m.meld_count[3] = 0;
+        m.hand[0][18] = 3; m.hand[0][26] = 3; m.hand[0][19] = 1;
+        m.hand[0][20] = 1; m.hand[0][21] = 1; m.hand[0][23] = 1;
+        m.hand[0][24] = 1; m.hand[0][25] = 2;
+        m.discard_count[0] = 1; m.discards[0][0].tile = 19;
+        m.discarded_mask[0] = 1ULL << 19;
+        m.riichi[0] = 1; m.open_riichi[0] = 1; m.riichi[1] = 0;
+        m.hand[1][1] = 2; m.hand[1][2] = 3; m.hand[1][3] = 3;
+        m.hand[1][4] = 1; m.hand[1][5] = 1; m.hand[1][6] = 1;
+        m.hand[1][7] = 2; m.hand[1][22] = 1;
+        m.turn = 1; m.phase = MJM_PHASE_DISCARD;
+        m.drawn_tile = 22; m.forbidden_mask = 0;
+        tile = mjm_cpu_discard_choice(&m, 1);
+        if (level == 1)
+            CHECK(tile >= 0);  /* 入門は降りないので振ってよい */
+        else
+            CHECK(tile != 22 && tile != 24 && tile != 25);  /* 待ち5・7・8索を切らない */
+    }
+}
 int main(void)
 {
+    test_open_riichi_defense();
     test_kita();
     test_deal_bias();
     test_players(4, 1000u);

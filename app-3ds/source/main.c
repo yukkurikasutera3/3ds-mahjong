@@ -5665,22 +5665,31 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             for (i = 0; i < r->yaku_name_count && i < 32; i++) {
                 int han = r->yaku_hans[i];
                 int is_yakuman = han >= 13;
-                int ci;
+                int open_pay, ci;
                 if (!r->yaku_names[i] || !r->yaku_names[i][0]) continue;
-                if (pass == 0 && !is_yakuman) continue;
-                if (pass == 1 && is_yakuman) continue;
-                if (!show_general && !is_yakuman) continue;
+                /* オープンリーチ振り込みの役満払いは「2翻」でなく
+                   「役満払い」と出し、一般役を隠す時もこの行は残す */
+                open_pay = r->open_riichi_yakuman &&
+                    (strcmp(r->yaku_names[i], "オープンリーチ") == 0 ||
+                     strcmp(r->yaku_names[i],
+                            "オープンダブルリーチ") == 0);
+                if (pass == 0 && !is_yakuman && !open_pay) continue;
+                if (pass == 1 && (is_yakuman || open_pay)) continue;
+                if (!show_general && !is_yakuman && !open_pay) continue;
                 if (n >= max_rows) return n;
                 snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                          r->yaku_names[i]);
-                rows[n].yakuman = is_yakuman;
+                rows[n].yakuman = is_yakuman || open_pay;
                 rows[n].minus = han < 0;
                 for (ci = 0; ci < g_custom_count &&
                      ci < CUSTOM_YAKU_MAX; ci++)
                     if (strcmp(g_custom_yaku[ci].name,
                                r->yaku_names[i]) == 0)
                         rows[n].custom = 1;
-                if (is_yakuman && !r->aotenjou)
+                if (open_pay)
+                    snprintf(rows[n].han, sizeof(rows[n].han),
+                             "役満払い");
+                else if (is_yakuman && !r->aotenjou)
                     snprintf(rows[n].han, sizeof(rows[n].han), "%s",
                              han >= 26 ? "ダブル役満" : "役満");
                 else
@@ -5730,10 +5739,14 @@ static int build_result_rows(ResultRow *rows, int max_rows)
             for (li = 0; li < MJ_LOCAL_COUNT; li++) {
                 MjLocalMask lbit = 1ULL << li;
                 int is_yakuman = mj_local_yaku_is_yakuman(lbit);
+                /* オープンリーチ振り込みは「2翻」でなく「役満払い」。
+                   一般役を隠す通常役満表示でもこの行は残す */
+                int open_pay = r->open_riichi_yakuman &&
+                               lbit == MJ_LOCAL_OPEN_RIICHI;
                 if (!(r->local_yaku_mask & lbit)) continue;
-                if (pass == 0 && !is_yakuman) continue;
-                if (pass == 1 && is_yakuman) continue;
-                if (!show_general && !is_yakuman) continue;
+                if (pass == 0 && !is_yakuman && !open_pay) continue;
+                if (pass == 1 && (is_yakuman || open_pay)) continue;
+                if (!show_general && !is_yakuman && !open_pay) continue;
                 if (n >= max_rows) return n;
                 /* オープンダブルは名前もその表記にする (翻数だけ3に
                  * しても「オープンリーチ 3翻」と出てしまうため) */
@@ -5742,8 +5755,11 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                           g->double_riichi[g->winner])
                              ? "オープンダブルリーチ"
                              : local_yaku_name(lbit));
-                rows[n].yakuman = is_yakuman;
-                if (is_yakuman && !r->aotenjou) {
+                rows[n].yakuman = is_yakuman || open_pay;
+                if (open_pay) {
+                    snprintf(rows[n].han, sizeof(rows[n].han),
+                             "役満払い");
+                } else if (is_yakuman && !r->aotenjou) {
                     int han = mj_local_yaku_han(lbit, menzen);
                     snprintf(rows[n].han, sizeof(rows[n].han), "%s",
                              han >= 26 ? "ダブル役満" : "役満");
@@ -12595,12 +12611,19 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
     SimResult *r = &g_multi.results[p];
     int n = 0, i;
     for (i = 0; i < r->yaku_count && n < max_rows; i++) {
+        /* オープンリーチ振り込みは「2翻」でなく「役満払い」 */
+        int open_pay = r->open_riichi_yakuman &&
+            (strcmp(r->yaku[i].name, "オープンリーチ") == 0 ||
+             strcmp(r->yaku[i].name, "オープンダブルリーチ") == 0);
         snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                  r->yaku[i].name);
-        snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
-                 r->yaku[i].han);
+        if (open_pay)
+            snprintf(rows[n].han, sizeof(rows[n].han), "役満払い");
+        else
+            snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
+                     r->yaku[i].han);
         rows[n].note[0] = '\0';
-        rows[n].yakuman = r->yaku[i].han >= 13;
+        rows[n].yakuman = r->yaku[i].han >= 13 || open_pay;
         rows[n].custom = 0;
         rows[n].minus = r->yaku[i].han < 0;
         n++;

@@ -307,6 +307,7 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
     if (!is_tsumo && !g->pending_chankan && g->open_riichi[player] &&
         !g->riichi[1 - player] &&
         (g->local_yaku_mask & MJ_LOCAL_OPEN_RIICHI)) {
+        out->open_riichi_yakuman = 1;
         if (out->yakuman_count < 1) out->yakuman_count = 1;
         out->is_yakuman = 1;
         if (out->han < 13 * out->yakuman_count)
@@ -1744,12 +1745,16 @@ static int cpu_is_dora_rank(const MjGame *g, int rank)
 }
 
 /* CPUがリーチすべきか。入門は待ちが1種だけならダマにしがち、
- * 普通以上は常にリーチする。 */
+ * 普通以上は常にリーチする。ただし相手がオープンリーチ中は、
+ * 宣言牌で役満払いの放銃になり得るため普通以上は宣言せず降りる。 */
 int mjg_cpu_should_riichi(const MjGame *g)
 {
     int ok[MJ_RANKS], r;
     if (!g || !mjg_can_riichi(g)) return 0;
-    if (g->cpu_level != MJG_CPU_BEGINNER) return 1;
+    if (g->cpu_level != MJG_CPU_BEGINNER) {
+        if (g->open_riichi[1 - g->turn]) return 0;
+        return 1;
+    }
     mjg_riichi_discards(g, ok);
     for (r = 0; r < MJ_RANKS; r++) {
         int counts[MJ_RANKS], waits[MJ_RANKS], kinds = 0, i;
@@ -1871,12 +1876,32 @@ int mjg_cpu_discard_decision(const MjGame *g)
         }
         return chosen;
     }
-    /* 降り: 危険度最優先、同危険度ではシャンテンが小さい牌 */
+    /* 降り: 危険度最優先、同危険度ではシャンテンが小さい牌。
+       オープンリーチは手牌が公開されているので、河からの推測
+       (現物・筋・壁) ではなく実際の待ち牌を避ける。待ちでない
+       牌 (または現物・フリテンでロンできない牌) が1枚でもあれば
+       待ち牌は切らない。全牌が待ちの時だけ仕方なく切る。 */
     {
         int chosen = -1, chosen_danger = 99, chosen_sh = 99;
+        int open_waits[MJ_RANKS];
+        int has_safe = 0;
+        memset(open_waits, 0, sizeof(open_waits));
+        if (g->open_riichi[opp] && !mjg_is_furiten(g, opp))
+            mj_waits_ex(g->hands[opp], g->meld_count[opp],
+                        mjg_max_copies(g), open_waits);
+        for (r = 0; r < MJ_RANKS; r++) {
+            if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            if (!open_waits[r] ||
+                (g->discarded_mask[opp] & (1 << r)))
+                has_safe = 1;
+        }
         for (r = 0; r < MJ_RANKS; r++) {
             int counts[MJ_RANKS], sh, danger;
             if (g->hands[me][r] == 0 || r == g->forbidden_discard)
+                continue;
+            if (has_safe && open_waits[r] &&
+                !(g->discarded_mask[opp] & (1 << r)))
                 continue;
             memcpy(counts, g->hands[me], sizeof(counts));
             counts[r]--;
@@ -1987,10 +2012,13 @@ int mjg_cpu_kan_decision(const MjGame *g)
     int cur_sh;
     if (!g || !valid_player(g->turn)) return -1;
     me = g->turn;
-    /* 相手リーチ中はテンパイでない限りカンしない (ドラを増やさない) */
+    /* 相手リーチ中はテンパイでない限りカンしない (ドラを増やさない)。
+       オープンリーチ相手はテンパイでもカンしない
+       (加槓の槍槓・嶺上ツモ後の放銃を避ける) */
     if (g->cpu_level != MJG_CPU_BEGINNER && g->riichi[1 - me] &&
         !g->riichi[me] &&
-        (g->cpu_level == MJG_CPU_ONI ||
+        (g->open_riichi[1 - me] ||
+         g->cpu_level == MJG_CPU_ONI ||
          mj_shanten(g->hands[me], g->meld_count[me]) > 0))
         return -1;
     n = mjg_kan_options(g, opts);

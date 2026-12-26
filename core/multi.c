@@ -168,8 +168,9 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
     /* オープンリーチへの非リーチ振り込みは役満払い (2人と同仕様) */
     if (!is_tsumo && (g->pending_kind & 15) == 0 && g->open_riichi[p] &&
         from >= 0 && !g->riichi[from] &&
-        (g->rules.local_yaku_mask & MJ_LOCAL_OPEN_RIICHI) &&
-        out->yakuman_count < 1) {
+        (g->rules.local_yaku_mask & MJ_LOCAL_OPEN_RIICHI))
+        out->open_riichi_yakuman = 1;
+    if (out->open_riichi_yakuman && out->yakuman_count < 1) {
         out->yakuman_count = 1;
         if (out->han < 13) out->han = 13;
         if (out->aotenjou_han < 13 + out->dora_count + out->ura_count +
@@ -231,6 +232,33 @@ int mjm_is_furiten(const MjmGame *g, int p)
             SimResult r;
             if (eval_win(g, p, i, 0, 0, -1, &r)) return 1;
         }
+    return 0;
+}
+/* オープンリーチ中の相手がいるか (自分は除く) */
+static int any_open_riichi_opp(const MjmGame *g, int p)
+{
+    int q;
+    for (q = 0; q < g->players; q++)
+        if (q != p && g->open_riichi[q]) return 1;
+    return 0;
+}
+/* tile がオープンリーチ相手の実際の待ちで、ロンされ得るか。
+   オープンリーチは手牌公開なので待ちは確定情報。現物 (フリテン)
+   とフリテン中はロンできないので安全扱い。 */
+static int open_riichi_wait(const MjmGame *g, int p, int tile)
+{
+    int q;
+    if (tile < 0 || tile >= 34) return 0;
+    for (q = 0; q < g->players; q++) {
+        int waits[34];
+        if (q == p || !g->open_riichi[q]) continue;
+        if (g->discarded_mask[q] & (1ULL << tile)) continue;
+        if (mjm_is_furiten(g, q)) continue;
+        if (mjm_hand_total(g, q) != 13 - 3 * g->meld_count[q])
+            continue;
+        waits_of(g, q, waits);
+        if (waits[tile]) return 1;
+    }
     return 0;
 }
 int mjm_can_tsumo(const MjmGame *g, SimResult *out)
@@ -849,6 +877,9 @@ static int cpu_wants_call(const MjmGame *g, int p, int action,
     int counts[34], before, after, tile = g->pending_tile;
     if (action == MJM_CALL_RON) return 1;
     if (g->rules.cpu_level == CPU_BEGINNER) return action != MJM_CALL_KAN;
+    /* オープンリーチ相手には鳴かない (鳴いた後の捨て牌で
+       役満払いの放銃になり得るため、普通以上は降りる) */
+    if (!g->riichi[p] && any_open_riichi_opp(g, p)) return 0;
     memcpy(counts, g->hand[p], sizeof(counts));
     before = mj_shanten34(counts, g->meld_count[p]);
     if (action == MJM_CALL_PON) {
@@ -1340,7 +1371,12 @@ static int danger_of(const MjmGame *g, int p, int tile)
         if (q == p || !g->riichi[q]) continue;
         if (g->discarded_mask[q] & (1ULL << tile)) genbutsu = 1;
         if (genbutsu) continue;
-        if (g->open_riichi[q]) { danger += 100; continue; }
+        /* オープンリーチは手牌公開で待ちが確定している。
+           待ち牌だけが危険で、待ちでない牌は安全 (推測しない) */
+        if (g->open_riichi[q]) {
+            if (open_riichi_wait(g, p, tile)) danger += 100;
+            continue;
+        }
         if (tile >= 27) {
             int seen = mjm_visible_count(g, p, tile);
             danger += seen >= 3 ? 2 : seen == 2 ? 8 : 20;
@@ -1381,14 +1417,28 @@ int mjm_cpu_discard_choice(const MjmGame *g, int p)
     int i, best = -1;
     long best_score = -100000000L;
     int any_riichi = 0, q;
+    /* 普通以上・自分がリーチしていない時は、オープンリーチの
+       待ち牌を絶対に切らない (安全牌が1枚でもあれば)。
+       入門は降りないので従来どおり振り込むことがある。 */
+    int avoid_open_wait = g->rules.cpu_level != CPU_BEGINNER &&
+                          !g->riichi[p] && any_open_riichi_opp(g, p);
+    int has_safe = 0;
     for (q = 0; q < g->players; q++)
         if (q != p && g->riichi[q]) any_riichi = 1;
+    if (avoid_open_wait)
+        for (i = 0; i < 34; i++) {
+            if (g->hand[p][i] <= 0) continue;
+            if (g->forbidden_mask & (1ULL << i)) continue;
+            if (!open_riichi_wait(g, p, i)) has_safe = 1;
+        }
     for (i = 0; i < 34; i++) {
         int counts[34], sh, uk, danger, dora_keep;
         long score;
         if (g->hand[p][i] <= 0) continue;
         if (g->forbidden_mask & (1ULL << i)) continue;
         if (g->riichi[p] && i != g->drawn_tile) continue;
+        if (avoid_open_wait && has_safe && open_riichi_wait(g, p, i))
+            continue;
         memcpy(counts, g->hand[p], sizeof(counts));
         counts[i]--;
         sh = mj_shanten34(counts, g->meld_count[p]);
@@ -1437,9 +1487,23 @@ int mjm_cpu_step(MjmGame *g)
         mjm_do_tsumo(g);
         return MJM_ACT_TSUMO;
     }
-    if (mjm_can_kita(g)) {
-        mjm_do_kita(g);
-        return MJM_ACT_KITA;
+    /* 普通以上はオープンリーチ相手に北抜き・カン・リーチ宣言を
+       しない (北が待ちなら北抜き自体が放銃、カンは槍槓と
+       嶺上ツモ後の放銃、宣言牌の放銃を避ける) */
+    {
+        int vs_open = g->rules.cpu_level != CPU_BEGINNER &&
+                      !g->riichi[p] && any_open_riichi_opp(g, p);
+        if (mjm_can_kita(g) &&
+            !(vs_open && open_riichi_wait(g, p, 30))) {
+            mjm_do_kita(g);
+            return MJM_ACT_KITA;
+        }
+        if (vs_open) {
+            tile = mjm_cpu_discard_choice(g, p);
+            if (tile < 0) tile = g->drawn_tile;
+            if (tile >= 0) mjm_discard(g, tile);
+            return MJM_ACT_DISCARD;
+        }
     }
     {
         int opts[34];

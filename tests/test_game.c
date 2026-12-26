@@ -1507,13 +1507,15 @@ int main(void)
         g.call_options = MJG_CALL_RON;
         CHECK(mjg_can_ron(&g, &r));
         CHECK(r.is_yakuman && r.yakuman_count == 1);
+        /* 表示用フラグ (役一覧で「2翻」でなく「役満払い」) */
+        CHECK(r.open_riichi_yakuman == 1);
         /* 親の役満ロン = 48000 */
         CHECK(mj_points_cmp(r.total_points,
                             mj_points_from_ll(48000)) == 0);
         /* 振り込んだ側もリーチなら通常点数に戻る */
         g.riichi[1] = 1;
         CHECK(mjg_can_ron(&g, &r));
-        CHECK(!r.is_yakuman);
+        CHECK(!r.is_yakuman && r.open_riichi_yakuman == 0);
         CHECK(mj_points_cmp(r.total_points,
                             mj_points_from_ll(48000)) < 0);
     }
@@ -1705,6 +1707,41 @@ int main(void)
         g.call_candidate = 1; g.last_discarder = 0; g.last_discard = 0;
         g.call_options = MJG_CALL_PON;
         CHECK(mjg_cpu_call_decision(&g, NULL) == MJG_ACT_PASS);
+    }
+    {
+        MjGame g;
+        int d, level;
+        /* オープンリーチ: 手牌公開で待ちが確定しているので、
+           普通以上は現物が無くても待ち牌を切らない。
+           相手 1119992346788 待ち5・7・8、河は2 (現物、フリテンでない)。
+           CPU手に現物2は無く、筋の5 (待ち) と安全な1・9・字牌。
+           旧実装は筋を最安全として5を切って放銃していた。 */
+        for (level = 0; level <= 3; level++) {
+            mjg_setup(&g, MJ_SUIT_SOU, 0, 12345u);
+            memset(g.hands, 0, sizeof(g.hands));
+            memset(g.melds, 0, sizeof(g.melds));
+            g.meld_count[0] = g.meld_count[1] = 0;
+            g.hands[0][0] = 3; g.hands[0][8] = 3; g.hands[0][1] = 1;
+            g.hands[0][2] = 1; g.hands[0][3] = 1; g.hands[0][5] = 1;
+            g.hands[0][6] = 1; g.hands[0][7] = 2;
+            g.discard_count[0] = 1; g.discards[0][0] = 1;
+            g.discarded_mask[0] = 1 << 1;
+            g.riichi[0] = 1; g.open_riichi[0] = 1; g.riichi[1] = 0;
+            g.hands[1][4] = 1; g.hands[1][0] = 2; g.hands[1][8] = 2;
+            g.hands[1][9] = 2; g.hands[1][10] = 2; g.hands[1][11] = 1;
+            g.hands[1][12] = 1; g.hands[1][13] = 1; g.hands[1][14] = 1;
+            g.hands[1][15] = 1;
+            g.turn = 1; g.phase = MJG_PHASE_DISCARD;
+            g.drawn_tile = 4; g.forbidden_discard = -1;
+            g.cpu_level = level == 0 ? MJG_CPU_NORMAL :
+                          level == 1 ? MJG_CPU_ADVANCED :
+                          level == 2 ? MJG_CPU_ONI : MJG_CPU_BEGINNER;
+            d = mjg_cpu_discard_decision(&g);
+            if (g.cpu_level == MJG_CPU_BEGINNER)
+                CHECK(d >= 0);  /* 入門は降りないので振ってよい */
+            else
+                CHECK(d != 4 && d != 6 && d != 7);  /* 待ち5・7・8を切らない */
+        }
     }
 
     test_deal_bias();
