@@ -216,7 +216,7 @@ static void draw_text_f(C2D_Font font, float x, float y, float scale,
     C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
 }
 /* 本文・数値 (明朝) */
-static void draw_text(float x, float y, float scale, u32 color, const char *fmt, ...)
+static void __attribute__((format(printf, 5, 6))) draw_text(float x, float y, float scale, u32 color, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -224,7 +224,7 @@ static void draw_text(float x, float y, float scale, u32 color, const char *fmt,
     va_end(ap);
 }
 /* 見出し・役名・スタンプ (筆文字)。小さい文字には使わない */
-static void draw_head(float x, float y, float scale, u32 color, const char *fmt, ...)
+static void __attribute__((format(printf, 5, 6))) draw_head(float x, float y, float scale, u32 color, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -244,14 +244,14 @@ static void draw_text_center_f(C2D_Font font, float cx, float y, float scale,
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     C2D_DrawText(&t, C2D_WithColor, cx - w / 2.0f, y, 0.5f, scale, scale, color);
 }
-static void draw_text_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
+static void __attribute__((format(printf, 5, 6))) draw_text_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
     draw_text_center_f(g_font_body, cx, y, scale, color, fmt, ap);
     va_end(ap);
 }
-static void draw_head_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
+static void __attribute__((format(printf, 5, 6))) draw_head_center(float cx, float y, float scale, u32 color, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -259,7 +259,7 @@ static void draw_head_center(float cx, float y, float scale, u32 color, const ch
     va_end(ap);
 }
 /* 中央寄せで、実測した文字高を使って cy に縦中央揃えする。 */
-static void draw_text_center_vcenter(float cx, float cy, float scale,
+static void __attribute__((format(printf, 5, 6))) draw_text_center_vcenter(float cx, float cy, float scale,
                                      u32 color, const char *fmt, ...)
 {
     char buf[256];
@@ -278,7 +278,7 @@ static void draw_text_center_vcenter(float cx, float cy, float scale,
 
 /* 左寄せで、実測した文字高を使って cy に縦中央揃えする。
  * 行の高さが通常と違う一覧でも文字が箱からはみ出さない。 */
-static void draw_text_vcenter(float x, float cy, float scale, u32 color,
+static void __attribute__((format(printf, 5, 6))) draw_text_vcenter(float x, float cy, float scale, u32 color,
                               const char *fmt, ...)
 {
     char buf[256];
@@ -1027,7 +1027,7 @@ static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既�
 static int g_voice_on = 1;      /* 役読み上げ ON/OFF (既定ON) */
 static int g_voice_id = 0;      /* 使用中ボイス 0..VOICE_COUNT-1 */
 static int g_voice_owned = 1; /* 所持マスク (デフォルトのみ所持。他はガチャ景品) */
-static void set_msg(const char *fmt, ...);
+static void __attribute__((format(printf, 1, 2))) set_msg(const char *fmt, ...);
 /* 効果音は設定OFFなら鳴らさない。素材が無いビルドでも無音で通る */
 static void play_se(SeId id) { if (g_se_volume > 0) se_play(id); }
 static void play_se_delayed(SeId id, int frames)
@@ -1757,7 +1757,7 @@ static int g_auto_timer = 0;    /* リーチ後自動ツモ切り用 */
 static int g_riichi_select = 0; /* リーチ宣言牌の選択中 (切れる牌だけ通常表示) */
 static int g_open_riichi_select = 0; /* リーチ宣言モード中のオープン切替 (宣言のたびOFFから) */
 
-static void set_msg(const char *fmt, ...)
+static void __attribute__((format(printf, 1, 2))) set_msg(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -7557,7 +7557,7 @@ static char g_sim_msg[96] = "";
 static SimUiState g_sim_undo[64];
 static int g_sim_undo_n = 0;
 
-static void sim_set_msg(const char *fmt, ...)
+static void __attribute__((format(printf, 1, 2))) sim_set_msg(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -11100,7 +11100,7 @@ static void draw_gacha_top(void)
         }
         draw_text(24, 82, 0.48f, COL_DIM_TEXT,
                   "所持 %d / %d (デフォルトは所持扱い)",
-                  gacha_owned_count(&g_gacha));
+                  gacha_owned_count(&g_gacha), GACHA_PRIZE_COUNT);
         {
             /* 選択中の景品の詳細 (CPUは性格パラメータと口癖) */
             int ids[GACHA_PRIZE_COUNT + 1];
@@ -11217,8 +11217,8 @@ static void draw_gacha_top(void)
               "ピックアップ (UR枠の半分がこれ)");
     draw_text(42, 82, 0.58f, gacha_rarity_color(GACHA_RARITY_UR),
               "UR %s「%s」", gacha_kind_name(pick->kind), pick->name);
-    draw_text(268, 84, 0.46f, COL_DIM_TEXT, "所持 %d/44",
-              gacha_owned_count(&g_gacha));
+    draw_text(268, 84, 0.46f, COL_DIM_TEXT, "所持 %d/%d",
+              gacha_owned_count(&g_gacha), GACHA_PRIZE_COUNT);
     draw_text(24, 124, 0.48f, COL_WHITE,
               "排出率 UR 0.5%% SSR 3%% SR 12%% R 34.5%% N 50%%");
     draw_text(24, 148, 0.48f, COL_DIM_TEXT,
@@ -12762,7 +12762,7 @@ static const char *multi_player_name(int p)
     if (g_multi.players == 3) return p == 1 ? "CPU下家" : "CPU上家";
     return p == 1 ? "CPU下家" : p == 2 ? "CPU対面" : "CPU上家";
 }
-static void multi_set_msg(const char *fmt, ...)
+static void __attribute__((format(printf, 1, 2))) multi_set_msg(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
