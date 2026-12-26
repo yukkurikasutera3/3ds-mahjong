@@ -62,6 +62,7 @@
 #include "updater.h"
 #include "bgm.h"
 #include "se.h"
+#include "voice.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -901,12 +902,40 @@ static int g_se_on = 1;
 static int g_bgm_volume = 100;  /* BGM音量 0..100 (v1.25、既定は従来の聞こえ方) */
 static int g_se_volume = 100;   /* 効果音音量 0..100 */
 static int g_aka_count = 1;     /* 赤ドラ枚数 0〜4 (対局ルール、既定1枚) */
+static int g_voice_on = 1;      /* 役読み上げ ON/OFF (既定ON) */
+static int g_voice_id = 0;      /* 使用中ボイス 0..VOICE_COUNT-1 */
+static int g_voice_owned = (1 << VOICE_COUNT) - 1; /* 所持マスク (ガチャ土台。導入までは全所持) */
 static void set_msg(const char *fmt, ...);
 /* 効果音は設定OFFなら鳴らさない。素材が無いビルドでも無音で通る */
 static void play_se(SeId id) { if (g_se_volume > 0) se_play(id); }
 static void play_se_delayed(SeId id, int frames)
 {
     if (g_se_volume > 0) se_play_delayed(id, frames);
+}
+/* 役一覧の1行を読み上げる。ドラ類のまとめ行 ("ドラ 2・裏ドラ 1" 等) は
+ * 種類ごとに分けて読む。自作役など対応クリップが無い名前は無音。 */
+static void play_voice_row(const char *name)
+{
+    if (!g_voice_on || g_se_volume <= 0 || !name) return;
+    if (strstr(name, "ドラ") || strstr(name, "北抜き")) {
+        if (strstr(name, "裏ドラ")) voice_play_name(g_voice_id, "裏ドラ");
+        if (strstr(name, "赤ドラ")) voice_play_name(g_voice_id, "赤ドラ");
+        if (strstr(name, "北抜き")) voice_play_name(g_voice_id, "北抜きドラ");
+        /* "ドラ" 単体 (裏・赤でない) が含まれるか */
+        {
+            const char *q = name;
+            while ((q = strstr(q, "ドラ")) != NULL) {
+                if (q == name || (strncmp(q - 3, "裏", 3) != 0 &&
+                                  strncmp(q - 3, "赤", 3) != 0)) {
+                    voice_play_name(g_voice_id, "ドラ");
+                    break;
+                }
+                q += 6;
+            }
+        }
+        return;
+    }
+    voice_play_name(g_voice_id, name);
 }
 static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
 
@@ -1067,6 +1096,9 @@ static void settings_save(void)
     fprintf(f, "se_on=%d\n", g_se_volume > 0);
     fprintf(f, "bgm_volume=%d\n", g_bgm_volume);
     fprintf(f, "se_volume=%d\n", g_se_volume);
+    fprintf(f, "voice_on=%d\n", g_voice_on);
+    fprintf(f, "voice_id=%d\n", g_voice_id);
+    fprintf(f, "voice_owned=%d\n", g_voice_owned);
     fprintf(f, "notice_seen=%d\n", g_notice_seen);
     fprintf(f, "last_players=%d\n", g_last_players);
     fprintf(f, "suit=%d\n", g_suit_sel);
@@ -1217,6 +1249,12 @@ static void settings_load(void)
             g_se_volume = v < 0 ? 0 : (v > 100 ? 100 : v);
             se_volume_seen = 1;
         }
+        else if (settings_parse_int(line, "voice_on", &v))
+            g_voice_on = !!v;
+        else if (settings_parse_int(line, "voice_id", &v))
+            g_voice_id = v < 0 ? 0 : (v >= VOICE_COUNT ? VOICE_COUNT - 1 : v);
+        else if (settings_parse_int(line, "voice_owned", &v))
+            g_voice_owned = v & ((1 << VOICE_COUNT) - 1) | 1;
         else if (settings_parse_int(line, "bgm_on", &v)) {
             g_bgm_on = !!v;
             if (!bgm_volume_seen && !v) g_bgm_volume = 0;
@@ -4597,14 +4635,14 @@ static void local_activate_entry(int idx)
  */
 #define SET_ROW_X 24
 #define SET_ROW_W 272
-#define SET_ROW_H 23
-#define SET_ROW_Y0 28
-#define SET_ROW_PITCH 25
+#define SET_ROW_H 19
+#define SET_ROW_Y0 26
+#define SET_ROW_PITCH 20
 #define SET_SEG_L_X 156
 #define SET_SEG_R_X 224
 #define SET_SEG_W 64
-#define SET_BACK_Y 206
-#define SET_BACK_H 28
+#define SET_BACK_Y 210
+#define SET_BACK_H 24
 
 static void draw_segment(float x, float y, const char *label, int sel)
 {
@@ -4639,7 +4677,10 @@ static void draw_settings_top(void)
         if (g_se_volume > 0) snprintf(se_buf, sizeof(se_buf), "%d", g_se_volume);
         else snprintf(se_buf, sizeof(se_buf), "OFF");
         draw_text_center(200, 184, 0.5f, COL_WHITE,
-                         "BGM音量: %s / 効果音音量: %s", bgm_buf, se_buf);
+                         "BGM音量: %s / 効果音音量: %s / 役読み上げ: %s",
+                         bgm_buf, se_buf,
+                         g_voice_on ? g_voice_defs[g_voice_id].name
+                                    : "OFF");
     }
     draw_text_center(200, 202, 0.5f, COL_ACCENT, "変更はすぐに保存されます");
     draw_text_center(200, 222, 0.45f, COL_WHITE, "B でもどる");
@@ -4672,30 +4713,33 @@ static void draw_volume_slider(float y, int volume)
 
 static void draw_settings_bottom(void)
 {
-    static const char *labels[7] = { "アシスト", "鳴きなし", "自動和了",
+    static const char *labels[9] = { "アシスト", "鳴きなし", "自動和了",
                                      "青天井", "赤ドラ", "BGM音量",
-                                     "効果音音量" };
-    static const char *descs[7] = {
+                                     "効果音音量", "役読み上げ", "ボイス" };
+    static const char *descs[9] = {
         "おすすめ切りの基準", "鳴きボタンを出さない",
         "和了できたら自動で和了", "初期100万点・倍々",
-        "赤5の枚数", "左右・スライダーで調整", "変更時に打牌音で試聴"
+        "赤5の枚数", "左右・スライダーで調整", "変更時に打牌音で試聴",
+        "結果画面で役名を読み上げ", "左右で切替・変更時に試聴"
     };
     int i;
     draw_background(320);
     draw_head(24, 12, 0.65f, COL_ACCENT, "設定");
     draw_text(236, 16, 0.42f, COL_WHITE, "B でもどる");
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < 9; i++) {
         float y = SET_ROW_Y0 + i * SET_ROW_PITCH;
         int val = i == 0 ? (int)g_assist_mode
                 : i == 1 ? g_naki_nashi
                 : i == 2 ? g_auto_win
                 : i == 3 ? g_aotenjou
                 : i == 4 ? g_aka_count
-                : i == 5 ? g_bgm_volume : g_se_volume;
+                : i == 5 ? g_bgm_volume
+                : i == 6 ? g_se_volume
+                : i == 7 ? g_voice_on : g_voice_id;
         draw_plate(SET_ROW_X, y, SET_ROW_W, SET_ROW_H,
                    g_settings_sel == i);
-        draw_text(38, y + 1, 0.5f, COL_WHITE, "%s", labels[i]);
-        draw_text(38, y + 15, 0.34f,
+        draw_text(38, y + 0, 0.46f, COL_WHITE, "%s", labels[i]);
+        draw_text(38, y + 12, 0.30f,
                   C2D_Color32(0xB8, 0xC8, 0xC0, 0xFF), "%s", descs[i]);
         if (i == 4) {
             /* 赤ドラ枚数 0〜4 の5択セグメント */
@@ -4717,16 +4761,22 @@ static void draw_settings_bottom(void)
         } else if (i == 0) {
             draw_segment(SET_SEG_L_X, y + 1, "標準", val == 0);
             draw_segment(SET_SEG_R_X, y + 1, "高打点", val == 1);
-        } else if (i >= 5) {
+        } else if (i == 5 || i == 6) {
             draw_volume_slider(y, val);
+        } else if (i == 8) {
+            /* ボイス名 + レアリティ (ガチャ景品の表記) */
+            draw_plate(152, y + 0, 136, 19, 1);
+            draw_text_center(220, y + 3, 0.46f, COL_ACCENT,
+                             "%s [%s]", g_voice_defs[val].name,
+                             g_voice_defs[val].rarity);
         } else {
             draw_segment(SET_SEG_L_X, y + 1, "OFF", val == 0);
             draw_segment(SET_SEG_R_X, y + 1, "ON", val == 1);
         }
     }
     draw_plate(SET_ROW_X, SET_BACK_Y, SET_ROW_W, SET_BACK_H,
-               g_settings_sel == 7);
-    draw_text_center(160, SET_BACK_Y + 5, 0.55f, COL_WHITE, "もどる");
+               g_settings_sel == 9);
+    draw_text_center(160, SET_BACK_Y + 3, 0.55f, COL_WHITE, "もどる");
 }
 
 /* 設定行の値を設定して保存する (row 0..3 は val 0/1、row 4 赤ドラは枚数、
@@ -4773,6 +4823,7 @@ static void settings_set_value(int row, int val)
             } else {
                 g_se_on = val > 0;
                 se_set_master_volume(val / 100.0f);
+                voice_set_master_volume(val / 100.0f);
             }
             settings_save();
             if (val > 0)
@@ -4780,6 +4831,29 @@ static void settings_set_value(int row, int val)
             else
                 set_msg("%s OFF", row == 5 ? "BGM" : "効果音");
         }
+    } else if (row == 7) {
+        if (g_voice_on != !!val) {
+            g_voice_on = !!val;
+            if (!g_voice_on) voice_stop();
+            settings_save();
+            set_msg("役読み上げ %s", g_voice_on ? "ON" : "OFF");
+            if (g_voice_on && g_se_volume > 0)
+                voice_preview(g_voice_id);
+        }
+    } else if (row == 8) {
+        /* ボイス切替 (所持マスクにあるものだけ。ガチャ導入までは全所持) */
+        int id = ((val % VOICE_COUNT) + VOICE_COUNT) % VOICE_COUNT;
+        int guard;
+        for (guard = 0; guard < VOICE_COUNT &&
+             !(g_voice_owned & (1 << id)); guard++)
+            id = (id + 1) % VOICE_COUNT;
+        if (g_voice_id != id) {
+            g_voice_id = id;
+            settings_save();
+        }
+        set_msg("ボイス %s [%s]", g_voice_defs[g_voice_id].name,
+                g_voice_defs[g_voice_id].rarity);
+        if (g_se_volume > 0) voice_preview(g_voice_id);
     }
 }
 
@@ -5851,7 +5925,15 @@ static int result_yaku_count(void)
 static int fx_yaku_interval(void)
 {
     int n = g_fx_yaku_n > 0 ? g_fx_yaku_n : 1;
-    int iv = 96 / n;
+    int iv;
+    if (g_voice_on && g_se_volume > 0) {
+        /* 読み上げが重ならないよう役の表示間隔を広げる */
+        iv = 30;
+        if (n > 8) iv = 22;
+        if (n > 16) iv = 15;
+        return iv;
+    }
+    iv = 96 / n;
     if (iv > 15) iv = 15;
     if (iv < 7) iv = 7;
     return iv;
@@ -10610,6 +10692,8 @@ static void draw_hidden_top(void)
                          "フォント: Yuji Syuku / Shippori Mincho");
         draw_text_center(200, 180, 0.5f, COL_DIM_TEXT,
                          "BGM: 本人提供");
+        draw_text_center(200, 204, 0.42f, COL_DIM_TEXT,
+                         "役読み上げ: HTS Voice Mei (CC BY 3.0) / Open JTalk");
         return;
     }
     draw_head_center(200, 28, 1.1f, COL_ACCENT, "麻雀");
@@ -12666,6 +12750,29 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
     }
     return n;
 }
+/* 結果演出で i 行目が出る時に読み上げる (2人・3人・4人共通)。
+ * ボイスON時は打牌音の代わりに読み上げ、OFF時は従来の打牌音。 */
+static void play_result_row_sound(int multi, int idx)
+{
+    static ResultRow rows[RESULT_MAX_ROWS];
+    int n = 0, p;
+    if (!g_voice_on || g_se_volume <= 0) {
+        play_se(SE_DAHAI);
+        return;
+    }
+    if (multi) {
+        for (p = 0; p < g_multi.players && n < RESULT_MAX_ROWS; p++)
+            if (g_multi.winner_mask & (1 << p))
+                n += multi_result_rows(p, rows + n,
+                                       RESULT_MAX_ROWS - n);
+    } else {
+        n = build_result_rows(rows, RESULT_MAX_ROWS);
+    }
+    if (idx >= 0 && idx < n)
+        play_voice_row(rows[idx].name);
+    else
+        play_se(SE_DAHAI);
+}
 static int multi_winner_count(void)
 {
     int p, n = 0;
@@ -13543,8 +13650,10 @@ int main(int argc, char *argv[])
     apply_bias();
     bgm_init();
     se_init();
+    voice_init();
     bgm_set_master_volume(g_bgm_volume / 100.0f);
     se_set_master_volume(g_se_volume / 100.0f);
+    voice_set_master_volume(g_se_volume / 100.0f);
     custom_yaku_load_file();
     if (!g_notice_seen) g_ui = UI_NOTICE;
     g_tiles = C2D_SpriteSheetLoad("romfs:/tiles.t3x");
@@ -13579,6 +13688,7 @@ int main(int argc, char *argv[])
         /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
          * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
         se_update();
+        voice_update();
         bgm_update(g_bgm_override >= 0 ? (BgmMode)g_bgm_override
                    : g_bgm_volume <= 0 ? BGM_OFF
                    : g_ui == UI_GAME
@@ -14076,10 +14186,10 @@ int main(int argc, char *argv[])
                 g_ui = UI_PLAYERS;
             } else {
                 if (down & KEY_DUP)
-                    g_settings_sel = (g_settings_sel + 7) % 8;
+                    g_settings_sel = (g_settings_sel + 9) % 10;
                 if (down & KEY_DDOWN)
-                    g_settings_sel = (g_settings_sel + 1) % 8;
-                if (g_settings_sel < 7) {
+                    g_settings_sel = (g_settings_sel + 1) % 10;
+                if (g_settings_sel < 9) {
                     if (g_settings_sel == 4) {
                         /* 赤ドラ枚数: 左右で増減、A で次の枚数へ循環 */
                         if (down & KEY_DLEFT)
@@ -14089,7 +14199,16 @@ int main(int argc, char *argv[])
                         if (down & KEY_A)
                             settings_set_value(4, (g_aka_count + 1) %
                                                (MJG_MAX_AKA + 1));
-                    } else if (g_settings_sel >= 5) {
+                    } else if (g_settings_sel == 8) {
+                        /* ボイス: 左右/Aで切替 (試聴付き) */
+                        if (down & KEY_DLEFT)
+                            settings_set_value(8, g_voice_id - 1);
+                        if (down & KEY_DRIGHT)
+                            settings_set_value(8, g_voice_id + 1);
+                        if (down & KEY_A)
+                            settings_set_value(8, g_voice_id + 1);
+                    } else if (g_settings_sel == 5 ||
+                               g_settings_sel == 6) {
                         /* 音量: 左右で5刻み、A で+5 (100の次は0=OFF) */
                         int cur = g_settings_sel == 5 ? g_bgm_volume
                                                       : g_se_volume;
@@ -14112,6 +14231,7 @@ int main(int argc, char *argv[])
                                 ? (int)g_assist_mode
                                 : g_settings_sel == 1 ? g_naki_nashi
                                 : g_settings_sel == 2 ? g_auto_win
+                                : g_settings_sel == 7 ? g_voice_on
                                 : g_aotenjou;
                             settings_set_value(g_settings_sel, !val);
                         }
@@ -14124,7 +14244,7 @@ int main(int argc, char *argv[])
                     if (tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W &&
                         ty >= SET_BACK_Y && ty < SET_BACK_Y + SET_BACK_H) {
                         g_ui = UI_PLAYERS;
-                    } else for (i = 0; i < 7; i++) {
+                    } else for (i = 0; i < 9; i++) {
                         int y = SET_ROW_Y0 + i * SET_ROW_PITCH;
                         if (ty >= y && ty < y + SET_ROW_H &&
                             tx >= SET_ROW_X && tx < SET_ROW_X + SET_ROW_W) {
@@ -14135,7 +14255,10 @@ int main(int argc, char *argv[])
                                     if (tx >= 152 + k * 27 &&
                                         tx < 152 + k * 27 + 26)
                                         settings_set_value(4, k);
-                            } else if (i >= 5) {
+                            } else if (i == 8) {
+                                if (tx >= 152)
+                                    settings_set_value(8, g_voice_id + 1);
+                            } else if (i == 5 || i == 6) {
                                 if (tx >= SET_SLIDER_X - 8 &&
                                     tx < SET_SLIDER_X + SET_SLIDER_W + 8) {
                                     int v = (tx - SET_SLIDER_X) * 100 /
@@ -14286,14 +14409,16 @@ int main(int argc, char *argv[])
         } else if (g_ui == UI_MULTI_RESULT) {
             if (g_fx_frame < g_fx_total) {
                 /* 演出中: 任意ボタン/タッチでスキップ (2人対局と同じ) */
-                if (down || touch_down) g_fx_frame = g_fx_total;
-                else {
+                if (down || touch_down) {
+                    g_fx_frame = g_fx_total;
+                    voice_stop();
+                } else {
                     int i;
                     g_fx_frame++;
                     for (i = 0; i < g_fx_yaku_n; i++)
                         if (g_fx_frame == fx_yaku_start() +
                                               i * fx_yaku_interval())
-                            play_se(SE_DAHAI);
+                            play_result_row_sound(1, i);
                 }
             } else if (down & KEY_A) {
                 if (mjm_match_is_over(&g_multi)) g_ui = UI_MULTI_END;
@@ -14354,15 +14479,17 @@ int main(int argc, char *argv[])
             if (g_fx_frame < g_fx_total) {
                 /* 演出中: 任意ボタン/タッチでスキップ (その入力では
                    次局へ進まない) */
-                if (down || touch_down) g_fx_frame = g_fx_total;
-                else {
+                if (down || touch_down) {
+                    g_fx_frame = g_fx_total;
+                    voice_stop();
+                } else {
                     int i;
                     g_fx_frame++;
-                    /* 役が1つ出てくるたびに短い打牌音を鳴らす */
+                    /* 役が1つ出てくるたびに読み上げ (OFF時は打牌音) */
                     for (i = 0; i < g_fx_yaku_n; i++)
                         if (g_fx_frame == fx_yaku_start() +
                                               i * fx_yaku_interval())
-                            play_se(SE_DAHAI);
+                            play_result_row_sound(0, i);
                 }
             } else if (g_watch && ++g_result_timer > 180) {
                 g_result_timer = 0;
@@ -14501,6 +14628,7 @@ int main(int argc, char *argv[])
     if (g_font_head && g_font_head != g_font_body)
         C2D_FontFree(g_font_head);
     if (g_font_body) C2D_FontFree(g_font_body);
+    voice_exit();
     se_exit();
     bgm_exit();
     romfsExit();
