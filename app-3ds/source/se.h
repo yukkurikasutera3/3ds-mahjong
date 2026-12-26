@@ -7,7 +7,8 @@
  * se_*.bin) だけを置き、.gitignore で git 管理外にする。ファイルが
  * 無いビルドでは無音で動く (se_init が失敗しても対局は止まらない)。
  * 抽出して別用途に使うことは禁止 (README/SPEC に明記)。
- * 効果音: 稿屋 隆 (打牌/点棒/洗牌/呑太鼓)・MATSU (拍子木) / OpenTracks */
+ * 効果音: 稿屋 隆 (打牌/点棒/洗牌/呑太鼓)・MATSU (拍子木) / OpenTracks
+ * 判定音 (ピンポン/ブブー): OtoLogic (CC BY 4.0、クレジット明記) */
 typedef enum {
     SE_DAHAI = 0,   /* 牌同士が当たる音: ツモ・捨て牌・鳴き */
     SE_DAHAI_STRONG,/* 強い打牌: ロン・カン等のここぞ */
@@ -17,6 +18,9 @@ typedef enum {
     SE_WASH,        /* 洗牌: 局開始 */
     SE_TAIKO,       /* 呑太鼓: 和了の締め */
     SE_HYOSHIGI,    /* 拍子木: 決定 */
+    SE_QUIZ_CORRECT,/* ピンポン: 練習の正解 (OtoLogic) */
+    SE_QUIZ_CLOSE,  /* ピンポン1回: 練習の惜しい (OtoLogic) */
+    SE_QUIZ_WRONG,  /* ブブー: 練習の不正解 (OtoLogic) */
     SE_COUNT
 } SeId;
 

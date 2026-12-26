@@ -20,11 +20,15 @@ static const char *const g_se_path[SE_COUNT] = {
     "romfs:/se_pay.bin",
     "romfs:/se_wash.bin",
     "romfs:/se_taiko.bin",
-    "romfs:/se_hyoshigi.bin"
+    "romfs:/se_hyoshigi.bin",
+    "romfs:/se_quiz_correct.bin",
+    "romfs:/se_quiz_close.bin",
+    "romfs:/se_quiz_wrong.bin"
 };
 /* 場面ごとの音量。打牌は頻繁なので控えめ、和了系は少し大きく */
 static const float g_se_volume[SE_COUNT] = {
-    0.55f, 0.80f, 0.70f, 0.75f, 0.60f, 0.50f, 0.85f, 0.55f
+    0.55f, 0.80f, 0.70f, 0.75f, 0.60f, 0.50f, 0.85f, 0.55f,
+    0.60f, 0.75f, 0.90f
 };
 
 typedef struct {

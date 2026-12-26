@@ -63,6 +63,7 @@
 #include "bgm.h"
 #include "se.h"
 #include "voice.h"
+#include "gacha.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -89,6 +90,44 @@ static int clamp_count(int v, int cap)
 #define COL_PIN        C2D_Color32(0x1A, 0x3F, 0x8B, 0xFF)
 #define COL_SOU        C2D_Color32(0x1E, 0x6B, 0x30, 0xFF)
 #define COL_GREEN_TILE C2D_Color32(0x00, 0x96, 0x3C, 0xFF)
+
+/* ---------- 雀玉ガチャ (v1.28.0) ---------- */
+static GachaState g_gacha;
+static int g_gacha_ready = 0;    /* gacha.txt 読み込み済みか */
+static int g_frame_counter = 0;  /* 虹色装備などのアニメーション用 */
+static char g_gacha_msg[96] = ""; /* ホーム/ガチャ画面の一時表示 */
+static void gacha_save_file(void);
+static void gacha_apply_equip(void);
+static const GachaPrize *gacha_equip_prize(int kind)
+{
+    int id;
+    if (!g_gacha_ready) return NULL;
+    id = g_gacha.equip[kind];
+    if (id < 0 || id >= GACHA_PRIZE_COUNT) return NULL;
+    return &g_gacha_prizes[id];
+}
+static u32 gacha_rgb_color(uint32_t rgb)
+{
+    return C2D_Color32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF,
+                       rgb & 0xFF, 0xFF);
+}
+/* 虹色 (白磁・虹箔 / 虹彩): 位置と時間で色相を回す */
+static u32 gacha_rainbow_color(float x, float y)
+{
+    static const uint8_t cols[6][3] = {
+        { 0xFF, 0x9A, 0x9A }, { 0xFF, 0xD0, 0x8A },
+        { 0xF0, 0xF0, 0x9A }, { 0x9A, 0xE8, 0xB0 },
+        { 0x9A, 0xC8, 0xFF }, { 0xD8, 0x9A, 0xFF }
+    };
+    int idx = ((int)(x + y) / 24 + g_frame_counter / 10) % 6;
+    if (idx < 0) idx += 6;
+    return C2D_Color32(cols[idx][0], cols[idx][1], cols[idx][2], 0xFF);
+}
+static const char *gacha_title_name(void)
+{
+    const GachaPrize *t = gacha_equip_prize(GACHA_KIND_TITLE);
+    return t ? t->name : "";
+}
 
 /* ---------- レイアウト (下画面 手牌) ---------- */
 /*
@@ -296,13 +335,35 @@ static void draw_background_frame(float w, int frame)
     int i;
     /* グラデーションは色差を小さくし、4px刻みで補間して
        帯の境目が目立たないようにする (v1.26.2 本人指示)。 */
+    {
+        /* 装備中の卓背景で色を替える (既定は深緑フェルト) */
+        const GachaPrize *felt = gacha_equip_prize(GACHA_KIND_FELT);
+        int tr = felt ? (int)((felt->rgb >> 16) & 0xFF) : 0x14;
+        int tg = felt ? (int)((felt->rgb >> 8) & 0xFF) : 0x37;
+        int tb = felt ? (int)(felt->rgb & 0xFF) : 0x27;
+        int br = tr * 3 / 4, bg = tg * 3 / 4, bb = tb * 3 / 4;
+        if (!felt) { br = 0x0F; bg = 0x2D; bb = 0x20; }
     for (i = 0; i < 60; i++) {
         float t = i / 59.0f;
-        int r = (int)(0x14 + (0x0F - 0x14) * t + 0.5f);
-        int g = (int)(0x37 + (0x2D - 0x37) * t + 0.5f);
-        int b = (int)(0x27 + (0x20 - 0x27) * t + 0.5f);
+        int r = (int)(tr + (br - tr) * t + 0.5f);
+        int g = (int)(tg + (bg - tg) * t + 0.5f);
+        int b = (int)(tb + (bb - tb) * t + 0.5f);
         C2D_DrawRectSolid(0, i * 4.0f, 0.5f, w, 4.0f,
                           C2D_Color32(r, g, b, 0xFF));
+    }
+    }
+    /* 星空の卓は星を散らす */
+    if (g_gacha_ready && g_gacha.equip[GACHA_KIND_FELT] == 5) {
+        int k;
+        for (k = 0; k < 70; k++) {
+            float sx = (float)((k * 73 + 31) % 400) * (w / 400.0f);
+            float sy = (float)((k * 47 + 13) % 236);
+            int tw = (k + g_frame_counter / 20) % 3;
+            C2D_DrawRectSolid(sx, sy, 0.5f, tw == 0 ? 2.0f : 1.0f,
+                              1.0f,
+                              C2D_Color32(0xFF, 0xFF, 0xE8,
+                                          tw == 0 ? 0xC0 : 0x70));
+        }
     }
     /* 上部の光 (真鍮色を薄く重ねた同心円) */
     C2D_DrawCircleSolid(w / 2.0f, -70.0f, 0.5f, 190.0f,
@@ -639,6 +700,16 @@ static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
         C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
         C2D_ImageTint tint;
         float scale = w / TILE_IMG_W;
+        /* 装備中の牌デザインで色味を替える (選択等のtintが優先) */
+        if (tint_blend <= 0.0f) {
+            const GachaPrize *tp = gacha_equip_prize(GACHA_KIND_TILE);
+            if (tp) {
+                tint_color = g_gacha.equip[GACHA_KIND_TILE] == 1
+                    ? gacha_rainbow_color(x, y)
+                    : gacha_rgb_color(tp->rgb);
+                tint_blend = 0.32f;
+            }
+        }
         C2D_PlainImageTint(&tint, tint_color, tint_blend);
         C2D_DrawImageAtRotated(img, x + w / 2.0f, y + h / 2.0f, 0.5f,
                                angle, &tint, scale, scale);
@@ -670,8 +741,21 @@ static int draw_img_button(float x, float y, int idx, int enabled, float scale)
      * (素材不足のシートでボタンが透明になるのを防ぐ) */
     if (idx >= (int)C2D_SpriteSheetCount(g_buttons)) return 0;
     img = C2D_SpriteSheetGetImage(g_buttons, idx);
-    C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
-                       enabled ? 0.0f : 0.65f);
+    if (enabled) {
+        /* 装備中のボタン色で色味を替える */
+        const GachaPrize *bp = gacha_equip_prize(GACHA_KIND_BUTTON);
+        if (bp)
+            C2D_PlainImageTint(&tint,
+                g_gacha.equip[GACHA_KIND_BUTTON] == 2
+                    ? gacha_rainbow_color(x, y)
+                    : gacha_rgb_color(bp->rgb), 0.45f);
+        else
+            C2D_PlainImageTint(&tint,
+                               C2D_Color32(0x40, 0x40, 0x40, 0xFF), 0.0f);
+    } else {
+        C2D_PlainImageTint(&tint, C2D_Color32(0x40, 0x40, 0x40, 0xFF),
+                           0.65f);
+    }
     C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
     return 1;
 }
@@ -830,7 +914,8 @@ typedef enum {
     UI_REPLAY_LIST, /* リプレイ一覧 (ホーム右側ボタン/R) */
     UI_REPLAY_VIEW, /* 牌譜検討 (1手送り) */
     UI_MATCH_END, /* 終局 (順位・最終点・通算成績) */
-    UI_MULTI, UI_MULTI_RESULT, UI_MULTI_END /* 3人・4人通常対局 */
+    UI_MULTI, UI_MULTI_RESULT, UI_MULTI_END, /* 3人・4人通常対局 */
+    UI_GACHA    /* 雀玉ガチャ (ホーム右側ボタン) */
 } UiState;
 
 static UiState g_ui = UI_PLAYERS;
@@ -933,22 +1018,19 @@ static void play_se_delayed(SeId id, int frames)
 {
     if (g_se_volume > 0) se_play_delayed(id, frames);
 }
-/* 1人モード練習の判定音 (2026-12-27 本人報告: 待ち牌あて・何切るに
- * 正解・不正解の音がなかった)。既存の生録音SE素材の流用のみで、
- * 合成はしない。判定値は3練習とも共通 (0=不正解, 1=惜しい, 2=正解)。
- * 正解=拍子木2回、惜しい=点棒一本1回、不正解=打牌2回で、
- * 音色と回数の両方で聞き分けられるようにする。 */
+/* 1人モード練習の判定音 (2026-12-27 本人指示でピンポン/ブブーに
+ * 差し替え)。素材は OtoLogic「クイズ ピンポン05/ブザー05」
+ * (CC BY 4.0、クレジットはゲーム内クレジットとREADMEに明記)。
+ * 合成はしない。判定値は全練習共通 (0=不正解, 1=惜しい, 2=正解)。
+ * 正解=ピンポン連打、惜しい=ピンポン1回、不正解=ブッ・ブー。 */
 static void play_practice_grade_se(int grade)
 {
-    if (grade >= 2) {
-        play_se(SE_HYOSHIGI);
-        play_se_delayed(SE_HYOSHIGI, 10);
-    } else if (grade == 1) {
-        play_se(SE_RIICHI);
-    } else {
-        play_se(SE_DAHAI);
-        play_se_delayed(SE_DAHAI, 12);
-    }
+    if (grade >= 2)
+        play_se(SE_QUIZ_CORRECT);
+    else if (grade == 1)
+        play_se(SE_QUIZ_CLOSE);
+    else
+        play_se(SE_QUIZ_WRONG);
 }
 /* 役一覧の1行を読み上げる。ドラ類のまとめ行 ("ドラ 2・裏ドラ 1" 等) は
  * 種類別に分けず、合わせた数だけを "ドラ、3" と読む ("枚" は付けない)。
@@ -1477,6 +1559,165 @@ static void settings_load(void)
     }
     fclose(f);
     if (!(g_voice_owned & (1 << g_voice_id))) g_voice_id = 0;
+}
+
+/* ---------- 雀玉ガチャの保存・入手・ゲームコイン ---------- */
+#define GACHA_PATH "sdmc:/3ds/mahjong-3ds/gacha.txt"
+#define GACHA_TMP_PATH "sdmc:/3ds/mahjong-3ds/gacha.txt.tmp"
+
+/* 装備を実物へ反映する: ボイス選択とCPU性格 (牌/ボタン/卓/称号は
+ * 描画時に g_gacha.equip を直接見る) */
+static void gacha_apply_equip(void)
+{
+    int ids[4];
+    const GachaPrize *vp = gacha_equip_prize(GACHA_KIND_VOICE);
+    if (vp && vp->voice_id >= 0 &&
+        (g_voice_owned & (1 << vp->voice_id)))
+        g_voice_id = vp->voice_id;
+    ids[0] = -1;
+    if (g_gacha.cpu_per_seat) {
+        ids[1] = g_gacha.cpu_seat[0];
+        ids[2] = g_gacha.cpu_seat[1];
+        ids[3] = g_gacha.cpu_seat[2];
+    } else {
+        ids[1] = ids[2] = ids[3] = g_gacha.equip[GACHA_KIND_CPU];
+    }
+    gacha_set_cpu_personas(ids);
+}
+
+/* 一時ファイルへ書いてから置き換える (書き込み中の電源断対策)。
+ * ボイス所持は設定 voice_owned と同期して両方保存する */
+static void gacha_save_file(void)
+{
+    char buf[512];
+    FILE *f;
+    if (!g_gacha_ready) return;
+    g_gacha.voice_owned |= g_voice_owned;
+    g_voice_owned = g_gacha.voice_owned;
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(SETTINGS_DIR, 0777);
+    f = fopen(GACHA_TMP_PATH, "w");
+    if (!f) return;
+    gacha_serialize(&g_gacha, buf, sizeof(buf));
+    fputs(buf, f);
+    fclose(f);
+    remove(GACHA_PATH);
+    rename(GACHA_TMP_PATH, GACHA_PATH);
+    settings_save();
+}
+
+static void gacha_load_file(void)
+{
+    FILE *f;
+    char buf[1024];
+    size_t n = 0;
+    time_t now;
+    struct tm *lt;
+    int today = 0;
+    gacha_init(&g_gacha, (uint32_t)time(NULL) * 2654435761u + 97u);
+    f = fopen(GACHA_PATH, "r");
+    if (f) {
+        n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        if (n > 0) gacha_parse(&g_gacha, buf);
+    }
+    /* ボイス所持は設定とガチャ保存のどちらかで持っていれば所持 */
+    g_gacha.voice_owned |= g_voice_owned;
+    g_voice_owned = g_gacha.voice_owned;
+    if (!(g_voice_owned & (1 << g_voice_id))) g_voice_id = 0;
+    g_gacha_ready = 1;
+    /* デイリーボーナス (日付が進んだ時だけ +200) */
+    now = time(NULL);
+    lt = localtime(&now);
+    if (lt)
+        today = (lt->tm_year + 1900) * 10000 + (lt->tm_mon + 1) * 100 +
+                lt->tm_mday;
+    if (today > 0 && gacha_daily_bonus(&g_gacha, today)) {
+        snprintf(g_gacha_msg, sizeof(g_gacha_msg),
+                 "デイリーボーナス +200玉 (残高 %d玉)", g_gacha.jantama);
+        gacha_save_file();
+    }
+    gacha_apply_equip();
+}
+
+/* 雀玉の入手 (対局・練習の節目で呼ぶ)。表示用メッセージも残す */
+static void gacha_gain(int amount, const char *why)
+{
+    int got;
+    if (!g_gacha_ready || amount <= 0) return;
+    got = gacha_add(&g_gacha, amount);
+    if (got > 0 && why)
+        snprintf(g_gacha_msg, sizeof(g_gacha_msg),
+                 "%s +%d玉 (残高 %d玉)", why, got, g_gacha.jantama);
+    gacha_save_file();
+}
+
+/* ゲームコイン (本体の歩数コイン)。NAND共有extdata 0xf000000b の
+ * /gamecoin.dat (20バイト) オフセット0x4 の u16 が残高 (0..300)。
+ * libctruに専用APIが無いので共有extdataを直接読み書きする。
+ * 失敗時は -1 を返し、雀玉は増やさない。 */
+static int gamecoin_read_write(int new_value, int *out_value)
+{
+    FS_Archive archive;
+    Handle file;
+    u32 archive_path[3] = { 0, 0xF000000Bu, 0 }; /* NAND, 共有extdata */
+    FS_Path low = { PATH_BINARY, sizeof(archive_path), archive_path };
+    u8 data[20];
+    u32 read = 0;
+    Result rc;
+    memset(&archive, 0, sizeof(archive));
+    rc = FSUSER_OpenArchive(&archive, ARCHIVE_SHARED_EXTDATA, low);
+    if (R_FAILED(rc)) return -1;
+    rc = FSUSER_OpenFile(&file, archive,
+                         fsMakePath(PATH_ASCII, "/gamecoin.dat"),
+                         new_value >= 0 ? FS_OPEN_READ | FS_OPEN_WRITE
+                                        : FS_OPEN_READ, 0);
+    if (R_FAILED(rc)) {
+        FSUSER_CloseArchive(archive);
+        return -1;
+    }
+    rc = FSFILE_Read(file, &read, 0, data, sizeof(data));
+    if (R_FAILED(rc) || read < 6) {
+        FSFILE_Close(file);
+        FSUSER_CloseArchive(archive);
+        return -1;
+    }
+    if (out_value) *out_value = data[4] | (data[5] << 8);
+    if (new_value >= 0) {
+        u32 written = 0;
+        int verify = -1;
+        if (new_value > 300) new_value = 300;
+        data[4] = (u8)(new_value & 0xFF);
+        data[5] = (u8)((new_value >> 8) & 0xFF);
+        rc = FSFILE_Write(file, &written, 4, data + 4, 2,
+                          FS_WRITE_FLUSH);
+        if (R_FAILED(rc) || written != 2) {
+            FSFILE_Close(file);
+            FSUSER_CloseArchive(archive);
+            return -1;
+        }
+        /* 書いた後に再読して検証する */
+        memset(data, 0, sizeof(data));
+        read = 0;
+        rc = FSFILE_Read(file, &read, 0, data, sizeof(data));
+        if (R_SUCCEEDED(rc) && read >= 6)
+            verify = data[4] | (data[5] << 8);
+        FSFILE_Close(file);
+        FSUSER_CloseArchive(archive);
+        if (verify != new_value) return -1;
+        if (out_value) *out_value = verify;
+    } else {
+        FSFILE_Close(file);
+        FSUSER_CloseArchive(archive);
+    }
+    return 0;
+}
+static int gamecoin_balance(void)
+{
+    int v = -1;
+    if (gamecoin_read_write(-1, &v) != 0) return -1;
+    return v;
 }
 
 static const char *assist_mode_name(MjAssistMode m)
@@ -2232,11 +2473,21 @@ static void draw_home_top(const char *sub)
               "何切る / 待ち牌あて / 点数申告 / 役あて");
     draw_text(28, 178, 0.5f, COL_DIM_TEXT,
               "ローカル役・自作役・青天井");
+    if (g_gacha_ready) {
+        const char *title = gacha_title_name();
+        if (title[0])
+            draw_text(28, 196, 0.5f, COL_ACCENT, "称号: %s", title);
+        draw_text(252, 196, 0.5f, COL_ACCENT, "雀玉 %d",
+                  g_gacha.jantama);
+        if (g_gacha_msg[0])
+            draw_text(28, 226, 0.4f, COL_PLATE_TEAL, "%s", g_gacha_msg);
+    }
     draw_text(28, 212, 0.45f, COL_DIM_TEXT, "v%s", APP_VERSION);
     draw_text(196, 212, 0.45f, COL_DIM_TEXT,
               "SELECT 更新確認 / START 終了");
-    draw_text(28, 226, 0.38f, COL_FAINT, "FONT: %s / アシスト: %s",
-              g_font_source, assist_mode_name(g_assist_mode));
+    if (!g_gacha_msg[0])
+        draw_text(28, 226, 0.38f, COL_FAINT, "FONT: %s / アシスト: %s",
+                  g_font_source, assist_mode_name(g_assist_mode));
 }
 
 /* --- 初回注意書き --- */
@@ -2264,23 +2515,27 @@ static void draw_notice_bottom(void)
 #define PL_ROW_Y0 38
 #define PL_ROW_PITCH 48
 /* 右側の独立ボタン列 (人数・モードとは別入口)。
- * 設定 / 点数計算 / リプレイ / 前回再開 を縦に並べる */
+ * 設定 / 点数計算 / リプレイ / ガチャ / 前回再開 を縦に並べる */
 #define PL_GEAR_X 272
 #define PL_GEAR_Y 38
 #define PL_GEAR_W 40
-#define PL_GEAR_H 40
+#define PL_GEAR_H 34
 #define PL_SIM_X 272
-#define PL_SIM_Y 84
+#define PL_SIM_Y 78
 #define PL_SIM_W 40
-#define PL_SIM_H 40
+#define PL_SIM_H 34
 #define PL_REPLAY_X 272
-#define PL_REPLAY_Y 130
+#define PL_REPLAY_Y 118
 #define PL_REPLAY_W 40
-#define PL_REPLAY_H 40
+#define PL_REPLAY_H 34
+#define PL_GACHA_X 272
+#define PL_GACHA_Y 158
+#define PL_GACHA_W 40
+#define PL_GACHA_H 34
 #define PL_RESUME_X 272
-#define PL_RESUME_Y 176
+#define PL_RESUME_Y 198
 #define PL_RESUME_W 40
-#define PL_RESUME_H 40
+#define PL_RESUME_H 34
 
 static const char *const g_player_labels[4] = { "1人", "2人", "3人", "4人" };
 static const char *const g_player_descs[4] = {
@@ -2311,23 +2566,29 @@ static void draw_players_bottom(void)
     draw_gear(PL_GEAR_X + PL_GEAR_W / 2.0f - 8,
               PL_GEAR_Y + PL_GEAR_H / 2.0f, 9.0f);
     draw_text_center(PL_GEAR_X + PL_GEAR_W / 2.0f + 9,
-                     PL_GEAR_Y + 13, 0.42f, COL_WHITE, "設定");
+                     PL_GEAR_Y + 10, 0.42f, COL_WHITE, "設定");
     /* 点数シミュレーション (Lでも入れる) */
     draw_plate(PL_SIM_X, PL_SIM_Y, PL_SIM_W, PL_SIM_H, 1);
-    draw_text_center(292, PL_SIM_Y + 3, 0.42f, COL_ACCENT, "点数");
-    draw_text_center(292, PL_SIM_Y + 17, 0.42f, COL_ACCENT, "計算");
-    draw_text_center(292, PL_SIM_Y + 29, 0.3f, COL_PLATE_TEAL, "L");
+    draw_text_center(292, PL_SIM_Y + 2, 0.42f, COL_ACCENT, "点数");
+    draw_text_center(292, PL_SIM_Y + 16, 0.42f, COL_ACCENT, "計算");
     /* リプレイ・牌譜検討 (Rでも入れる。人数・モード一覧には置かない) */
     draw_plate(PL_REPLAY_X, PL_REPLAY_Y, PL_REPLAY_W, PL_REPLAY_H, 1);
-    draw_text_center(292, PL_REPLAY_Y + 3, 0.42f, COL_ACCENT, "リプ");
-    draw_text_center(292, PL_REPLAY_Y + 17, 0.42f, COL_ACCENT, "レイ");
-    draw_text_center(292, PL_REPLAY_Y + 29, 0.3f, COL_PLATE_TEAL, "R");
+    draw_text_center(292, PL_REPLAY_Y + 2, 0.42f, COL_ACCENT, "リプ");
+    draw_text_center(292, PL_REPLAY_Y + 16, 0.42f, COL_ACCENT, "レイ");
+    /* 雀玉ガチャ (引ける残高がある時は ! 表示) */
+    draw_plate(PL_GACHA_X, PL_GACHA_Y, PL_GACHA_W, PL_GACHA_H, 1);
+    draw_text_center(292, PL_GACHA_Y + 2, 0.42f, COL_ACCENT, "ガチャ");
+    if (g_gacha_ready && g_gacha.jantama >= GACHA_SINGLE_COST)
+        draw_text_center(292, PL_GACHA_Y + 16, 0.42f,
+                         C2D_Color32(0xFF, 0x6A, 0x5A, 0xFF), "!");
+    else if (g_gacha_ready)
+        draw_text_center(292, PL_GACHA_Y + 16, 0.36f, COL_DIM_TEXT,
+                         "%d玉", g_gacha.jantama);
     /* 前回再開 (前回遊んだ人数が実働モードの時だけ) */
-    if (g_last_players == 2) {
+    if (g_last_players >= 2) {
         draw_plate(PL_RESUME_X, PL_RESUME_Y, PL_RESUME_W, PL_RESUME_H, 1);
-        draw_text_center(292, PL_RESUME_Y + 3, 0.42f, COL_ACCENT, "前回");
-        draw_text_center(292, PL_RESUME_Y + 17, 0.42f, COL_ACCENT, "再開");
-        draw_text_center(292, PL_RESUME_Y + 29, 0.3f, COL_PLATE_TEAL, "Y");
+        draw_text_center(292, PL_RESUME_Y + 2, 0.42f, COL_ACCENT, "前回");
+        draw_text_center(292, PL_RESUME_Y + 16, 0.42f, COL_ACCENT, "再開");
     }
 }
 
@@ -4934,6 +5195,15 @@ static void settings_set_value(int row, int val)
         }
         set_msg("ボイス %s [%s]", g_voice_defs[g_voice_id].name,
                 g_voice_defs[g_voice_id].rarity);
+        if (g_gacha_ready) {
+            int i;
+            g_gacha.equip[GACHA_KIND_VOICE] = -1;
+            for (i = 0; i < GACHA_PRIZE_COUNT; i++)
+                if (g_gacha_prizes[i].kind == GACHA_KIND_VOICE &&
+                    g_gacha_prizes[i].voice_id == g_voice_id)
+                    g_gacha.equip[GACHA_KIND_VOICE] = i;
+            gacha_save_file();
+        }
         if (g_se_volume > 0) voice_preview(g_voice_id);
     }
 }
@@ -6047,6 +6317,16 @@ static void enter_result(void)
     if (!g_result_counted) {
         g_result_counted = 1;
         g_match_rounds++;
+        /* 雀玉: 自分の満貫以上 +50 / 役満 +500 (観戦は除く) */
+        if (!g_watch && g_game.winner == 0) {
+            if (g_game.win_result.is_yakuman ||
+                g_game.win_result.yakuman_count > 0)
+                gacha_gain(500, "役満和了");
+            else if (g_game.win_result.han >= 5)
+                gacha_gain(50, "満貫以上の和了");
+        } else if (!g_watch && g_game.nagashi_points[0] > 0) {
+            gacha_gain(50, "流し満貫");
+        }
         if (g_game.winner >= 0) {
             g_match_wins[g_game.winner]++;
             if (mj_points_cmp(g_game.win_points,
@@ -6978,6 +7258,9 @@ static void draw_match_end_top(void)
     draw_head_center(200, 18, 0.9f, COL_ACCENT, "終局");
     draw_text_center_fit(200, 58, 352, 0.5f, COL_DIM_TEXT,
                          match_length_name(g->match_length));
+    if (gacha_title_name()[0])
+        draw_text_center(200, 196, 0.48f, COL_ACCENT, "称号: %s",
+                         gacha_title_name());
     draw_plate(40, 84, 320, 104, 0);
     snprintf(buf, sizeof(buf), "1位  %s  %s点",
              player_first ? "あなた" : "CPU",
@@ -8858,6 +9141,7 @@ static void nani_next(void)
         if (g_nani_correct_n > g_nani_best_correct[g_nani_sanma][d])
             g_nani_best_correct[g_nani_sanma][d] = g_nani_correct_n;
         settings_save();
+        gacha_gain(150, "何切る10問完了");
         g_nani_phase = NANI_RESULT;
     } else {
         g_nani_q_index++;
@@ -9474,6 +9758,7 @@ static void machi_next(void)
         if (g_machi_correct_n > g_machi_best_correct[t][d])
             g_machi_best_correct[t][d] = g_machi_correct_n;
         settings_save();
+        gacha_gain(150, "待ち牌あて10問完了");
         g_machi_phase = MACHI_RESULT;
     } else {
         g_machi_q_index++;
@@ -10090,6 +10375,7 @@ static void solo_next(void)
         if (g_solo_correct_n > g_solo_best_correct[g_solo_kind][d])
             g_solo_best_correct[g_solo_kind][d] = g_solo_correct_n;
         settings_save();
+        gacha_gain(150, "1人練習10問完了");
         g_solo_phase = SOLO_RESULT;
     } else {
         g_solo_q_index++;
@@ -10606,10 +10892,833 @@ static void update_solo(u32 down, int touch_down, int tx, int ty)
 }
 
 
+
+/* ---------- 雀玉ガチャ画面 (v1.28.0) ---------- */
+/* モックv2準拠: ピックアップ・天井2段 (100連SSR確定/300連UR交換)・
+ * 景品一覧44個・コレクション着せ替え・ゲームコイン交換。
+ * 結果は引いた瞬間に保存してから演出する。 */
+typedef enum {
+    GACHA_PAGE_MAIN = 0, GACHA_PAGE_LIST, GACHA_PAGE_COLLECTION,
+    GACHA_PAGE_HOWTO, GACHA_PAGE_ANIM, GACHA_PAGE_RESULT,
+    GACHA_PAGE_EXCHANGE, GACHA_PAGE_COIN
+} GachaPage;
+static int g_gacha_page = GACHA_PAGE_MAIN;
+static int g_gacha_sel = 0;
+static int g_gacha_scroll = 0;
+static int g_gacha_kind = 0;        /* コレクションの種類タブ */
+static int g_gacha_seat = 0;        /* CPU席ごと設定の対象席 0..2 */
+static int g_gacha_preview_id = -1; /* ボイス試聴済みの景品ID */
+static GachaResult g_gacha_results[10];
+static int g_gacha_result_count = 0;
+static int g_gacha_anim_frame = 0;
+static int g_gacha_revealed = 0;
+static int g_gacha_coin_balance = -2; /* -2=未読 -1=読めない */
+static int g_gacha_coin_amount = 1;
+static char g_gacha_note[128] = "";
+
+static void enter_gacha(void)
+{
+    g_gacha_page = GACHA_PAGE_MAIN;
+    g_gacha_sel = 0;
+    g_gacha_scroll = 0;
+    g_gacha_note[0] = '\0';
+    g_ui = UI_GACHA;
+}
+
+static u32 gacha_rarity_color(int rarity)
+{
+    switch (rarity) {
+    case GACHA_RARITY_UR:
+        return gacha_rainbow_color((float)g_frame_counter, 0);
+    case GACHA_RARITY_SSR: return C2D_Color32(0xFF, 0xD7, 0x5E, 0xFF);
+    case GACHA_RARITY_SR: return C2D_Color32(0xC8, 0x9A, 0xFF, 0xFF);
+    case GACHA_RARITY_R: return C2D_Color32(0x8A, 0xC8, 0xFF, 0xFF);
+    default: return C2D_Color32(0xC8, 0xCC, 0xC8, 0xFF);
+    }
+}
+
+static void gacha_bar(float x, float y, float w, int value, int max,
+                      u32 color)
+{
+    float frac = max > 0 ? (float)value / (float)max : 0.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    C2D_DrawRectSolid(x, y, 0.4f, w, 8, C2D_Color32(0x2A, 0x2A, 0x2A, 0xFF));
+    C2D_DrawRectSolid(x, y, 0.45f, w * frac, 8, color);
+}
+
+static void gacha_draw_card(float x, float y, float w, float h,
+                            const GachaResult *r, int revealed)
+{
+    const GachaPrize *p = &g_gacha_prizes[r->prize_id];
+    u32 col = gacha_rarity_color(p->rarity);
+    draw_plate(x, y, w, h, revealed && p->rarity >= GACHA_RARITY_SSR);
+    if (!revealed) {
+        draw_tile_tex(x + w / 2.0f - 13, y + h / 2.0f - 18, 26, 0,
+                      MJ_SUIT_SOU, 0, 0.0f, COL_WHITE, 0.0f);
+        return;
+    }
+    /* レアリティ色の縁 */
+    C2D_DrawRectSolid(x + 2, y + 2, 0.55f, w - 4, 3, col);
+    C2D_DrawRectSolid(x + 2, y + h - 5, 0.55f, w - 4, 3, col);
+    draw_text_center(x + w / 2.0f, y + 7, w > 90 ? 0.6f : 0.44f, col,
+                     "%s", gacha_rarity_name(p->rarity));
+    draw_text_center(x + w / 2.0f, y + h * 0.34f, w > 90 ? 0.62f : 0.4f,
+                     COL_WHITE, "%s", p->name);
+    draw_text_center(x + w / 2.0f, y + h * 0.58f, 0.36f, COL_DIM_TEXT,
+                     "%s", gacha_kind_name(p->kind));
+    if (r->is_new)
+        draw_text_center(x + w / 2.0f, y + h - 20, 0.42f,
+                         C2D_Color32(0xFF, 0x6A, 0x5A, 0xFF), "NEW");
+    else
+        draw_text_center(x + w / 2.0f, y + h - 20, 0.38f, COL_DIM_TEXT,
+                         "重複 +%d玉", r->refund);
+}
+
+static void gacha_draw_cards_top(int revealed)
+{
+    int i;
+    if (g_gacha_result_count == 1) {
+        gacha_draw_card(140, 40, 120, 150, &g_gacha_results[0],
+                        revealed >= 1);
+        return;
+    }
+    for (i = 0; i < g_gacha_result_count; i++) {
+        float x = 16 + (i % 5) * 74.0f;
+        float y = 24 + (i / 5) * 104.0f;
+        gacha_draw_card(x, y, 68, 96, &g_gacha_results[i], i < revealed);
+    }
+}
+
+#define GACHA_ROW_X 24
+#define GACHA_ROW_W 272
+#define GACHA_ROW_H 24
+#define GACHA_ROW_Y0 8
+#define GACHA_ROW_PITCH 27
+
+static void gacha_draw_rows(const char *const *labels, int n, int sel)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        float y = GACHA_ROW_Y0 + i * GACHA_ROW_PITCH;
+        draw_plate(GACHA_ROW_X, y, GACHA_ROW_W, GACHA_ROW_H, i == sel);
+        draw_text_vcenter(GACHA_ROW_X + 14, y + GACHA_ROW_H / 2.0f,
+                          0.5f, i == sel ? COL_ACCENT : COL_WHITE,
+                          "%s", labels[i]);
+    }
+}
+
+static const char *const g_gacha_main_labels[8] = {
+    "1回引く (100玉)", "10連引く (1,000玉・SR以上確定)",
+    "景品一覧 (44個)", "コレクション・着せ替え", "玉の集め方",
+    "ゲームコイン交換", "UR交換 (300連)", "戻る"
+};
+
+static void draw_gacha_top(void)
+{
+    const GachaPrize *pick;
+    draw_background(400);
+    if (g_gacha_page == GACHA_PAGE_ANIM ||
+        g_gacha_page == GACHA_PAGE_RESULT) {
+        int i, news = 0, refund = 0;
+        draw_head_center(200, 2, 0.55f, COL_ACCENT, "雀玉ガチャ");
+        gacha_draw_cards_top(g_gacha_page == GACHA_PAGE_RESULT
+                                 ? g_gacha_result_count
+                                 : g_gacha_revealed);
+        if (g_gacha_page == GACHA_PAGE_RESULT) {
+            for (i = 0; i < g_gacha_result_count; i++) {
+                if (g_gacha_results[i].is_new) news++;
+                refund += g_gacha_results[i].refund;
+            }
+            draw_text_center(200, 218, 0.46f, COL_WHITE,
+                             "新規 %d件 / 重複変換 +%d玉 / 残高 %d玉",
+                             news, refund, g_gacha.jantama);
+        }
+        return;
+    }
+    draw_head(24, 10, 0.9f, COL_ACCENT, "雀玉ガチャ");
+    draw_text(268, 16, 0.58f, COL_ACCENT, "%d 玉", g_gacha.jantama);
+    if (g_gacha_page == GACHA_PAGE_LIST) {
+        const GachaPrize *p = &g_gacha_prizes[g_gacha_sel];
+        int rate10 = gacha_rarity_rate10(p->rarity);
+        int cnt = gacha_rarity_count(p->rarity);
+        draw_plate(24, 52, 352, 118, 0);
+        draw_text(42, 62, 0.58f, gacha_rarity_color(p->rarity),
+                  "%s %s「%s」", gacha_rarity_name(p->rarity),
+                  gacha_kind_name(p->kind), p->name);
+        draw_text(42, 92, 0.5f, COL_WHITE, "%s", p->desc);
+        draw_text(42, 120, 0.48f, COL_DIM_TEXT,
+                  "排出率: %s枠 %d.%d%% の %d個中1個 (約 %.3f%%)",
+                  gacha_rarity_name(p->rarity), rate10 / 10, rate10 % 10,
+                  cnt, rate10 / 10.0 / cnt);
+        draw_text(42, 144, 0.48f, COL_DIM_TEXT, "%s",
+                  gacha_is_owned(&g_gacha, g_gacha_sel)
+                      ? "所持しています"
+                      : "未所持");
+        if (p->rarity == GACHA_RARITY_UR)
+            draw_text(42, 144, 0.48f, COL_ACCENT,
+                      "%s", g_gacha.pickup_id == g_gacha_sel
+                                ? "ピックアップ中 (UR枠の50%)"
+                                : "Aでピックアップにする");
+        draw_text_center(200, 190, 0.46f, COL_DIM_TEXT,
+                         "上下で選択・L/Rでページ・Bで戻る");
+        if (g_gacha_note[0])
+            draw_text_center(200, 214, 0.46f, COL_PLATE_TEAL, "%s",
+                             g_gacha_note);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_COLLECTION) {
+        int i;
+        /* 種類タブ */
+        for (i = 0; i < GACHA_KIND_COUNT; i++) {
+            float x = 16 + i * 62.0f;
+            draw_plate(x, 46, 58, 24, i == g_gacha_kind);
+            draw_text_center(x + 29, 51, 0.36f,
+                             i == g_gacha_kind ? COL_ACCENT : COL_WHITE,
+                             "%s", gacha_kind_name(i));
+        }
+        draw_text(24, 82, 0.48f, COL_DIM_TEXT,
+                  "所持 %d / 44 (デフォルトは所持扱い)",
+                  gacha_owned_count(&g_gacha));
+        if (g_gacha_kind == GACHA_KIND_CPU) {
+            draw_text(24, 106, 0.48f, COL_WHITE,
+                      "席の設定: %s (Xで切替)",
+                      g_gacha.cpu_per_seat ? "席ごとに別" : "全員同じ");
+            if (g_gacha.cpu_per_seat)
+                draw_text(24, 128, 0.48f, COL_DIM_TEXT,
+                          "対象席: %s (左右で切替)",
+                          g_gacha_seat == 0 ? "下家"
+                          : g_gacha_seat == 1 ? "対面" : "上家");
+        }
+        if (g_gacha_note[0])
+            draw_text(24, 196, 0.46f, COL_PLATE_TEAL, "%s",
+                      g_gacha_note);
+        draw_text(24, 218, 0.42f, COL_DIM_TEXT,
+                  "Aで装備/解除・L/Rで種類・Bで戻る");
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_HOWTO) {
+        static const char *const lines[] = {
+            "対局終了 +100玉 / 1位で終局 +150玉",
+            "満貫以上の和了 +50玉 / 役満 +500玉",
+            "1人練習10問完了 +150玉",
+            "デイリーボーナス +200玉 (日付が変わって初回)",
+            "ゲームコイン1枚 = 30玉 (1回1〜10枚)",
+            "重複景品は玉に変換 (N10/R30/SR100/SSR300/UR1000)",
+            "単発100玉 / 10連1,000玉 (10枠目はSR以上確定)",
+            "課金はありません。残高上限 999,999玉"
+        };
+        int i;
+        draw_plate(24, 52, 352, 164, 0);
+        for (i = 0; i < 8; i++)
+            draw_text(42, 62 + i * 19, 0.48f, COL_WHITE, "%s", lines[i]);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_EXCHANGE) {
+        draw_plate(24, 52, 352, 110, 0);
+        draw_text(42, 64, 0.55f, COL_WHITE,
+                  "300連ごとに好きなURと交換できます");
+        draw_text(42, 94, 0.52f, COL_DIM_TEXT,
+                  "交換カウンタ: %d / 300連", g_gacha.exchange_pulls);
+        gacha_bar(42, 124, 316,
+                  g_gacha.exchange_pulls > 300 ? 300
+                                               : g_gacha.exchange_pulls,
+                  300, COL_ACCENT);
+        if (g_gacha_note[0])
+            draw_text_center(200, 190, 0.48f, COL_PLATE_TEAL, "%s",
+                             g_gacha_note);
+        draw_text_center(200, 216, 0.44f, COL_DIM_TEXT,
+                         "Aで交換・Bで戻る");
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_COIN) {
+        draw_plate(24, 52, 352, 128, 0);
+        draw_text(42, 64, 0.55f, COL_WHITE,
+                  "ゲームコイン1枚 = 雀玉30玉");
+        if (g_gacha_coin_balance >= 0)
+            draw_text(42, 94, 0.52f, COL_DIM_TEXT,
+                      "本体のコイン残高: %d枚 (上限300枚)",
+                      g_gacha_coin_balance);
+        else
+            draw_text(42, 94, 0.52f, COL_DIM_TEXT,
+                      "本体のコイン残高を読めませんでした");
+        draw_text(42, 122, 0.48f, COL_DIM_TEXT,
+                  "すれちがいMii広場などと共通の財布です");
+        draw_text(42, 146, 0.48f, COL_DIM_TEXT,
+                  "交換すると本体のコインが減ります");
+        if (g_gacha_note[0])
+            draw_text_center(200, 196, 0.48f, COL_PLATE_TEAL, "%s",
+                             g_gacha_note);
+        draw_text_center(200, 218, 0.44f, COL_DIM_TEXT,
+                         "左右で枚数・Aで交換・Bで戻る");
+        return;
+    }
+    /* メイン */
+    pick = &g_gacha_prizes[g_gacha.pickup_id];
+    draw_plate(24, 50, 352, 62, 1);
+    draw_text(42, 58, 0.5f, COL_DIM_TEXT,
+              "ピックアップ (UR枠の半分がこれ)");
+    draw_text(42, 82, 0.58f, gacha_rarity_color(GACHA_RARITY_UR),
+              "UR %s「%s」", gacha_kind_name(pick->kind), pick->name);
+    draw_text(268, 84, 0.46f, COL_DIM_TEXT, "所持 %d/44",
+              gacha_owned_count(&g_gacha));
+    draw_text(24, 124, 0.48f, COL_WHITE,
+              "排出率 UR 0.5%% SSR 3%% SR 12%% R 34.5%% N 50%%");
+    draw_text(24, 148, 0.48f, COL_DIM_TEXT,
+              "SSR天井まで あと%d連 (100連でSSR以上確定)",
+              GACHA_PITY_LIMIT - g_gacha.pity);
+    gacha_bar(24, 170, 352, g_gacha.pity, GACHA_PITY_LIMIT,
+              C2D_Color32(0xFF, 0xD7, 0x5E, 0xFF));
+    draw_text(24, 184, 0.48f, COL_DIM_TEXT,
+              "UR交換まで あと%d連 (300連で好きなURと交換)",
+              g_gacha.exchange_pulls >= GACHA_EXCHANGE_PULLS
+                  ? 0
+                  : GACHA_EXCHANGE_PULLS - g_gacha.exchange_pulls);
+    gacha_bar(24, 206, 352,
+              g_gacha.exchange_pulls > 300 ? 300 : g_gacha.exchange_pulls,
+              300, gacha_rarity_color(GACHA_RARITY_UR));
+    if (g_gacha_note[0])
+        draw_text_center(200, 222, 0.44f, COL_PLATE_TEAL, "%s",
+                         g_gacha_note);
+}
+
+/* コレクションの行一覧: 先頭が既定 (-1)、続いてその種類の景品 */
+static int gacha_collection_rows(int *ids, int cap)
+{
+    int i, n = 0;
+    if (n < cap) ids[n++] = -1;
+    for (i = 0; i < GACHA_PRIZE_COUNT && n < cap; i++)
+        if (g_gacha_prizes[i].kind == g_gacha_kind) ids[n++] = i;
+    return n;
+}
+
+static void draw_gacha_bottom(void)
+{
+    draw_background(320);
+    if (g_gacha_page == GACHA_PAGE_MAIN) {
+        gacha_draw_rows(g_gacha_main_labels, 8, g_gacha_sel);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_ANIM) {
+        draw_text_center(160, 100, 0.55f, COL_WHITE,
+                         "タップ / A でスキップ");
+        draw_text_center(160, 130, 0.44f, COL_DIM_TEXT,
+                         "結果は保存済みです");
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_RESULT) {
+        static const char *const labels[3] = {
+            "もう一度引く", "コレクションへ", "ガチャへ戻る"
+        };
+        char buf[64];
+        const char *labs[3];
+        snprintf(buf, sizeof(buf), "もう一度引く (%s)",
+                 g_gacha_result_count == 10 ? "10連 1,000玉"
+                                            : "1回 100玉");
+        labs[0] = buf;
+        labs[1] = labels[1];
+        labs[2] = labels[2];
+        gacha_draw_rows(labs, 3, g_gacha_sel);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_HOWTO) {
+        static const char *const labels[1] = { "戻る" };
+        gacha_draw_rows(labels, 1, 0);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_COIN) {
+        char buf[64];
+        const char *labs[3];
+        snprintf(buf, sizeof(buf), "交換する (%d枚 → %d玉)",
+                 g_gacha_coin_amount, g_gacha_coin_amount * 30);
+        labs[0] = buf;
+        labs[1] = "枚数を変える (左右)";
+        labs[2] = "戻る";
+        gacha_draw_rows(labs, 3, g_gacha_sel);
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_LIST ||
+        g_gacha_page == GACHA_PAGE_EXCHANGE) {
+        int i, start, total;
+        int ids[GACHA_PRIZE_COUNT], n = 0;
+        if (g_gacha_page == GACHA_PAGE_EXCHANGE) {
+            for (i = 0; i < GACHA_PRIZE_COUNT; i++)
+                if (g_gacha_prizes[i].rarity == GACHA_RARITY_UR)
+                    ids[n++] = i;
+        } else {
+            for (i = 0; i < GACHA_PRIZE_COUNT; i++) ids[n++] = i;
+        }
+        total = n;
+        if (g_gacha_sel < g_gacha_scroll) g_gacha_scroll = g_gacha_sel;
+        if (g_gacha_sel >= g_gacha_scroll + 8)
+            g_gacha_scroll = g_gacha_sel - 7;
+        start = g_gacha_scroll;
+        for (i = 0; i < 8 && start + i < total; i++) {
+            int id = ids[start + i];
+            const GachaPrize *p = &g_gacha_prizes[id];
+            float y = GACHA_ROW_Y0 + i * GACHA_ROW_PITCH;
+            int sel = start + i == g_gacha_sel;
+            draw_plate(GACHA_ROW_X, y, GACHA_ROW_W, GACHA_ROW_H, sel);
+            draw_text_vcenter(GACHA_ROW_X + 12, y + GACHA_ROW_H / 2.0f,
+                              0.46f, gacha_rarity_color(p->rarity),
+                              "%s", gacha_rarity_name(p->rarity));
+            draw_text_vcenter(GACHA_ROW_X + 58, y + GACHA_ROW_H / 2.0f,
+                              0.46f, sel ? COL_ACCENT : COL_WHITE,
+                              "%s「%s」", gacha_kind_name(p->kind),
+                              p->name);
+            draw_text_vcenter(GACHA_ROW_X + 228, y + GACHA_ROW_H / 2.0f,
+                              0.42f, COL_DIM_TEXT, "%s",
+                              g_gacha.pickup_id == id ? "ピックアップ"
+                              : gacha_is_owned(&g_gacha, id) ? "所持"
+                                                             : "");
+        }
+        return;
+    }
+    if (g_gacha_page == GACHA_PAGE_COLLECTION) {
+        int ids[GACHA_PRIZE_COUNT + 1];
+        int n = gacha_collection_rows(ids, GACHA_PRIZE_COUNT + 1);
+        int i, start;
+        if (g_gacha_sel >= n) g_gacha_sel = n - 1;
+        if (g_gacha_sel < g_gacha_scroll) g_gacha_scroll = g_gacha_sel;
+        if (g_gacha_sel >= g_gacha_scroll + 8)
+            g_gacha_scroll = g_gacha_sel - 7;
+        start = g_gacha_scroll;
+        for (i = 0; i < 8 && start + i < n; i++) {
+            int id = ids[start + i];
+            float y = GACHA_ROW_Y0 + i * GACHA_ROW_PITCH;
+            int sel = start + i == g_gacha_sel;
+            int equipped, owned;
+            draw_plate(GACHA_ROW_X, y, GACHA_ROW_W, GACHA_ROW_H, sel);
+            if (id < 0) {
+                equipped = g_gacha.equip[g_gacha_kind] < 0 &&
+                           !(g_gacha_kind == GACHA_KIND_CPU &&
+                             g_gacha.cpu_per_seat);
+                draw_text_vcenter(GACHA_ROW_X + 12,
+                                  y + GACHA_ROW_H / 2.0f, 0.46f,
+                                  COL_DIM_TEXT, "既定");
+                draw_text_vcenter(GACHA_ROW_X + 58,
+                                  y + GACHA_ROW_H / 2.0f, 0.46f,
+                                  sel ? COL_ACCENT : COL_WHITE, "%s",
+                                  g_gacha_kind == GACHA_KIND_VOICE
+                                      ? "デフォルト"
+                                  : g_gacha_kind == GACHA_KIND_TITLE
+                                      ? "称号なし"
+                                      : "いつもの");
+                if (equipped)
+                    draw_text_vcenter(GACHA_ROW_X + 228,
+                                      y + GACHA_ROW_H / 2.0f, 0.42f,
+                                      COL_ACCENT, "使用中");
+                continue;
+            }
+            owned = gacha_is_owned(&g_gacha, id);
+            equipped = g_gacha.equip[g_gacha_kind] == id ||
+                       (g_gacha_kind == GACHA_KIND_CPU &&
+                        g_gacha.cpu_per_seat &&
+                        g_gacha.cpu_seat[g_gacha_seat] == id);
+            draw_text_vcenter(GACHA_ROW_X + 12, y + GACHA_ROW_H / 2.0f,
+                              0.46f,
+                              gacha_rarity_color(
+                                  g_gacha_prizes[id].rarity),
+                              "%s",
+                              gacha_rarity_name(
+                                  g_gacha_prizes[id].rarity));
+            draw_text_vcenter(GACHA_ROW_X + 58, y + GACHA_ROW_H / 2.0f,
+                              0.46f,
+                              owned ? (sel ? COL_ACCENT : COL_WHITE)
+                                    : COL_FAINT,
+                              "%s",
+                              owned ? g_gacha_prizes[id].name : "？？？");
+            draw_text_vcenter(GACHA_ROW_X + 228, y + GACHA_ROW_H / 2.0f,
+                              0.42f, COL_ACCENT, "%s",
+                              equipped ? "使用中"
+                              : owned ? "所持" : "未所持");
+        }
+        return;
+    }
+}
+
+static void gacha_start_pull(int count)
+{
+    if (!gacha_pull(&g_gacha, count, g_gacha_results)) {
+        snprintf(g_gacha_note, sizeof(g_gacha_note),
+                 "雀玉が足りません (残高 %d玉)", g_gacha.jantama);
+        play_se(SE_QUIZ_WRONG);
+        return;
+    }
+    /* 演出の前に結果を確定保存する */
+    gacha_save_file();
+    g_gacha_result_count = count;
+    g_gacha_anim_frame = 0;
+    g_gacha_revealed = 0;
+    g_gacha_page = GACHA_PAGE_ANIM;
+    play_se(SE_WASH);
+}
+
+static void gacha_collection_activate(void)
+{
+    int ids[GACHA_PRIZE_COUNT + 1];
+    int n = gacha_collection_rows(ids, GACHA_PRIZE_COUNT + 1);
+    int id;
+    if (g_gacha_sel < 0 || g_gacha_sel >= n) return;
+    id = ids[g_gacha_sel];
+    if (id < 0) {
+        if (g_gacha_kind == GACHA_KIND_CPU && g_gacha.cpu_per_seat)
+            g_gacha.cpu_seat[g_gacha_seat] = -1;
+        else
+            g_gacha.equip[g_gacha_kind] = -1;
+        if (g_gacha_kind == GACHA_KIND_VOICE) g_voice_id = 0;
+        gacha_apply_equip();
+        gacha_save_file();
+        snprintf(g_gacha_note, sizeof(g_gacha_note), "既定に戻しました");
+        play_se(SE_HYOSHIGI);
+        return;
+    }
+    if (!gacha_is_owned(&g_gacha, id)) {
+        snprintf(g_gacha_note, sizeof(g_gacha_note),
+                 "未所持です。ガチャで入手できます");
+        play_se(SE_QUIZ_WRONG);
+        return;
+    }
+    /* ボイスは1回目で試聴、もう一度で装備 */
+    if (g_gacha_kind == GACHA_KIND_VOICE &&
+        g_gacha_preview_id != id) {
+        g_gacha_preview_id = id;
+        if (g_se_volume > 0)
+            voice_preview(g_gacha_prizes[id].voice_id);
+        snprintf(g_gacha_note, sizeof(g_gacha_note),
+                 "「%s」試聴中。もう一度Aで装備",
+                 g_gacha_prizes[id].name);
+        return;
+    }
+    if (g_gacha_kind == GACHA_KIND_CPU && g_gacha.cpu_per_seat) {
+        g_gacha.cpu_seat[g_gacha_seat] =
+            g_gacha.cpu_seat[g_gacha_seat] == id ? -1 : id;
+    } else {
+        gacha_toggle_equip(&g_gacha, id);
+    }
+    gacha_apply_equip();
+    gacha_save_file();
+    snprintf(g_gacha_note, sizeof(g_gacha_note), "%s「%s」%s",
+             gacha_kind_name(g_gacha_kind), g_gacha_prizes[id].name,
+             g_gacha.equip[g_gacha_kind] == id ||
+                     (g_gacha_kind == GACHA_KIND_CPU &&
+                      g_gacha.cpu_per_seat &&
+                      g_gacha.cpu_seat[g_gacha_seat] == id)
+                 ? "を装備しました"
+                 : "の装備を外しました");
+    play_se(SE_HYOSHIGI);
+}
+
+static void update_gacha(u32 down, int touch_down, int tx, int ty)
+{
+    int row = -1;
+    if (touch_down && tx >= GACHA_ROW_X && tx < GACHA_ROW_X + GACHA_ROW_W) {
+        int i;
+        for (i = 0; i < 8; i++) {
+            float y = GACHA_ROW_Y0 + i * GACHA_ROW_PITCH;
+            if (ty >= y && ty < y + GACHA_ROW_H) row = i;
+        }
+    }
+    switch (g_gacha_page) {
+    case GACHA_PAGE_MAIN: {
+        if (down & KEY_B) { g_ui = UI_PLAYERS; return; }
+        if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + 7) % 8;
+        if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % 8;
+        if (row >= 0) {
+            if (g_gacha_sel == row) down |= KEY_A;
+            else g_gacha_sel = row;
+        }
+        if (down & KEY_A) {
+            g_gacha_note[0] = '\0';
+            switch (g_gacha_sel) {
+            case 0: gacha_start_pull(1); break;
+            case 1: gacha_start_pull(10); break;
+            case 2:
+                g_gacha_page = GACHA_PAGE_LIST;
+                g_gacha_sel = 0;
+                g_gacha_scroll = 0;
+                break;
+            case 3:
+                g_gacha_page = GACHA_PAGE_COLLECTION;
+                g_gacha_sel = 0;
+                g_gacha_scroll = 0;
+                g_gacha_preview_id = -1;
+                break;
+            case 4: g_gacha_page = GACHA_PAGE_HOWTO; break;
+            case 5:
+                g_gacha_page = GACHA_PAGE_COIN;
+                g_gacha_sel = 0;
+                g_gacha_coin_amount = 1;
+                g_gacha_coin_balance = gamecoin_balance();
+                break;
+            case 6:
+                g_gacha_page = GACHA_PAGE_EXCHANGE;
+                g_gacha_sel = 0;
+                g_gacha_scroll = 0;
+                break;
+            default: g_ui = UI_PLAYERS; break;
+            }
+        }
+        break;
+    }
+    case GACHA_PAGE_LIST: {
+        if (down & KEY_B) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 2;
+            return;
+        }
+        if (down & KEY_DUP)
+            g_gacha_sel = (g_gacha_sel + GACHA_PRIZE_COUNT - 1) %
+                          GACHA_PRIZE_COUNT;
+        if (down & KEY_DDOWN)
+            g_gacha_sel = (g_gacha_sel + 1) % GACHA_PRIZE_COUNT;
+        if (down & KEY_L)
+            g_gacha_sel = g_gacha_sel >= 8 ? g_gacha_sel - 8 : 0;
+        if (down & KEY_R)
+            g_gacha_sel = g_gacha_sel + 8 < GACHA_PRIZE_COUNT
+                              ? g_gacha_sel + 8
+                              : GACHA_PRIZE_COUNT - 1;
+        if (row >= 0 && g_gacha_scroll + row < GACHA_PRIZE_COUNT) {
+            if (g_gacha_sel == g_gacha_scroll + row) down |= KEY_A;
+            else g_gacha_sel = g_gacha_scroll + row;
+        }
+        if (down & KEY_A) {
+            if (g_gacha_prizes[g_gacha_sel].rarity ==
+                GACHA_RARITY_UR) {
+                g_gacha.pickup_id = g_gacha_sel;
+                gacha_save_file();
+                snprintf(g_gacha_note, sizeof(g_gacha_note),
+                         "ピックアップを「%s」にしました",
+                         g_gacha_prizes[g_gacha_sel].name);
+                play_se(SE_HYOSHIGI);
+            } else {
+                snprintf(g_gacha_note, sizeof(g_gacha_note),
+                         "ピックアップにできるのはURだけです");
+            }
+        }
+        break;
+    }
+    case GACHA_PAGE_COLLECTION: {
+        int ids[GACHA_PRIZE_COUNT + 1];
+        int n = gacha_collection_rows(ids, GACHA_PRIZE_COUNT + 1);
+        if (down & KEY_B) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 3;
+            return;
+        }
+        if (down & KEY_L) {
+            g_gacha_kind = (g_gacha_kind + GACHA_KIND_COUNT - 1) %
+                           GACHA_KIND_COUNT;
+            g_gacha_sel = 0;
+            g_gacha_scroll = 0;
+            g_gacha_preview_id = -1;
+        }
+        if (down & KEY_R) {
+            g_gacha_kind = (g_gacha_kind + 1) % GACHA_KIND_COUNT;
+            g_gacha_sel = 0;
+            g_gacha_scroll = 0;
+            g_gacha_preview_id = -1;
+        }
+        if (g_gacha_kind == GACHA_KIND_CPU &&
+            (down & (KEY_DLEFT | KEY_DRIGHT)))
+            g_gacha_seat = (g_gacha_seat +
+                            ((down & KEY_DRIGHT) ? 1 : 2)) % 3;
+        if (down & KEY_X && g_gacha_kind == GACHA_KIND_CPU) {
+            g_gacha.cpu_per_seat = !g_gacha.cpu_per_seat;
+            gacha_apply_equip();
+            gacha_save_file();
+            snprintf(g_gacha_note, sizeof(g_gacha_note),
+                     "CPUキャラ: %s",
+                     g_gacha.cpu_per_seat ? "席ごとに別" : "全員同じ");
+        }
+        if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + n - 1) % n;
+        if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % n;
+        if (row >= 0 && g_gacha_scroll + row < n) {
+            if (g_gacha_sel == g_gacha_scroll + row) down |= KEY_A;
+            else {
+                g_gacha_sel = g_gacha_scroll + row;
+                g_gacha_preview_id = -1;
+            }
+        }
+        if (down & KEY_A) gacha_collection_activate();
+        break;
+    }
+    case GACHA_PAGE_HOWTO:
+        if (down & (KEY_B | KEY_A) || row == 0) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 4;
+        }
+        break;
+    case GACHA_PAGE_ANIM: {
+        int want;
+        g_gacha_anim_frame++;
+        want = g_gacha_anim_frame < 30
+                   ? 0
+                   : (g_gacha_anim_frame - 30) / 22 + 1;
+        if (want > g_gacha_result_count) want = g_gacha_result_count;
+        while (g_gacha_revealed < want) {
+            const GachaPrize *p =
+                &g_gacha_prizes[g_gacha_results[g_gacha_revealed]
+                                    .prize_id];
+            play_se(SE_DAHAI);
+            if (p->rarity >= GACHA_RARITY_SSR) play_se(SE_TAIKO);
+            if (p->kind == GACHA_KIND_VOICE && g_se_volume > 0)
+                voice_preview(p->voice_id);
+            g_gacha_revealed++;
+        }
+        if (g_gacha_revealed >= g_gacha_result_count &&
+            g_gacha_anim_frame > 30 + g_gacha_result_count * 22 + 30) {
+            g_gacha_page = GACHA_PAGE_RESULT;
+            g_gacha_sel = 0;
+        }
+        if (down & (KEY_A | KEY_B) || touch_down) {
+            g_gacha_revealed = g_gacha_result_count;
+            g_gacha_page = GACHA_PAGE_RESULT;
+            g_gacha_sel = 0;
+        }
+        break;
+    }
+    case GACHA_PAGE_RESULT: {
+        if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + 2) % 3;
+        if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % 3;
+        if (row >= 0 && row < 3) {
+            if (g_gacha_sel == row) down |= KEY_A;
+            else g_gacha_sel = row;
+        }
+        if (down & KEY_B) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 0;
+            return;
+        }
+        if (down & KEY_A) {
+            if (g_gacha_sel == 0) {
+                g_gacha_page = GACHA_PAGE_MAIN;
+                gacha_start_pull(g_gacha_result_count);
+                if (g_gacha_page != GACHA_PAGE_ANIM)
+                    g_gacha_sel = g_gacha_result_count == 10 ? 1 : 0;
+            } else if (g_gacha_sel == 1) {
+                g_gacha_page = GACHA_PAGE_COLLECTION;
+                g_gacha_sel = 0;
+                g_gacha_scroll = 0;
+            } else {
+                g_gacha_page = GACHA_PAGE_MAIN;
+                g_gacha_sel = 0;
+            }
+        }
+        break;
+    }
+    case GACHA_PAGE_EXCHANGE: {
+        int ids[6], n = 0, i;
+        for (i = 0; i < GACHA_PRIZE_COUNT; i++)
+            if (g_gacha_prizes[i].rarity == GACHA_RARITY_UR)
+                ids[n++] = i;
+        if (down & KEY_B) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 6;
+            return;
+        }
+        if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + n - 1) % n;
+        if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % n;
+        if (row >= 0 && row < n) {
+            if (g_gacha_sel == row) down |= KEY_A;
+            else g_gacha_sel = row;
+        }
+        if (down & KEY_A) {
+            GachaResult r;
+            if (gacha_exchange_ur(&g_gacha, ids[g_gacha_sel], &r)) {
+                gacha_save_file();
+                if (r.is_new)
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "「%s」を入手しました",
+                             g_gacha_prizes[r.prize_id].name);
+                else
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "所持済みのため +%d玉に変換しました",
+                             r.refund);
+                play_se(SE_TAIKO);
+                if (g_gacha_prizes[r.prize_id].kind ==
+                        GACHA_KIND_VOICE &&
+                    g_se_volume > 0)
+                    voice_preview(g_gacha_prizes[r.prize_id].voice_id);
+            } else {
+                snprintf(g_gacha_note, sizeof(g_gacha_note),
+                         "あと%d連で交換できます",
+                         GACHA_EXCHANGE_PULLS - g_gacha.exchange_pulls);
+                play_se(SE_QUIZ_WRONG);
+            }
+        }
+        break;
+    }
+    case GACHA_PAGE_COIN: {
+        if (down & KEY_B) {
+            g_gacha_page = GACHA_PAGE_MAIN;
+            g_gacha_sel = 5;
+            return;
+        }
+        if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + 2) % 3;
+        if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % 3;
+        if (down & KEY_DLEFT)
+            g_gacha_coin_amount =
+                g_gacha_coin_amount > 1 ? g_gacha_coin_amount - 1 : 10;
+        if (down & KEY_DRIGHT)
+            g_gacha_coin_amount =
+                g_gacha_coin_amount < 10 ? g_gacha_coin_amount + 1 : 1;
+        if (row >= 0 && row < 3) {
+            if (g_gacha_sel == row) down |= KEY_A;
+            else g_gacha_sel = row;
+        }
+        if (down & KEY_A) {
+            if (g_gacha_sel == 2) {
+                g_gacha_page = GACHA_PAGE_MAIN;
+                g_gacha_sel = 5;
+            } else if (g_gacha_sel == 1) {
+                g_gacha_coin_amount =
+                    g_gacha_coin_amount < 10 ? g_gacha_coin_amount + 1
+                                             : 1;
+            } else {
+                int bal = gamecoin_balance();
+                int after = -1;
+                g_gacha_coin_balance = bal;
+                if (bal < 0) {
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "コイン残高を読めませんでした");
+                    play_se(SE_QUIZ_WRONG);
+                } else if (bal < g_gacha_coin_amount) {
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "コインが足りません (残高 %d枚)", bal);
+                    play_se(SE_QUIZ_WRONG);
+                } else if (gamecoin_read_write(
+                               bal - g_gacha_coin_amount, &after) != 0) {
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "交換に失敗しました (雀玉は増えていません)");
+                    play_se(SE_QUIZ_WRONG);
+                } else {
+                    /* コイン減算の検証が済んでから雀玉を増やす */
+                    g_gacha_coin_balance = after;
+                    gacha_add(&g_gacha, g_gacha_coin_amount * 30);
+                    gacha_save_file();
+                    snprintf(g_gacha_note, sizeof(g_gacha_note),
+                             "%d枚 → %d玉に交換しました (残高 %d玉)",
+                             g_gacha_coin_amount,
+                             g_gacha_coin_amount * 30, g_gacha.jantama);
+                    play_se(SE_PAY);
+                }
+            }
+        }
+        break;
+    }
+    }
+}
+
+
 /* ---------- 隠しメニュー ---------- */
-static const char *const g_hidden_items[8] = {
+static const char *const g_hidden_items[9] = {
     "設定", "サウンドテスト", "役図鑑", "CPU観戦",
-    "統計", "デバッグ表示", "クレジット", "戻る"
+    "統計", "デバッグ表示", "雀玉", "クレジット", "戻る"
+};
+static const char *const g_hidden_gacha_items[6] = {
+    "雀玉 +1,000", "雀玉 +10,000", "雀玉 MAX",
+    "ゲームコインを300枚にする", "残高を表示", "戻る"
 };
 static const char *const g_bias_labels[5] = {
     "自分の手の入り", "CPUの手の入り", "ドラの入り",
@@ -10620,13 +11729,14 @@ static const char *const g_bias_values[9] = {
     "良い", "かなり良い", "極端に良い", "最高"
 };
 /* 一覧の説明 (上画面に選択中の項目の説明を出す) */
-static const char *const g_hidden_descs[8][2] = {
+static const char *const g_hidden_descs[9][2] = {
     { "手の入りやツモの入りを", "9段階で調整できます。" },
     { "効果音とBGMを", "その場で再生できます。" },
     { "通常役とローカル役の", "翻数を確認できます。" },
     { "CPU同士の対局を自動で進行します。", "STARTで終了します。" },
     { "1人モードの最高記録を", "難易度別に表示します。" },
     { "FPSや版などの情報を", "画面に重ねて表示します。" },
+    { "雀玉とゲームコインを", "増やし放題にできます。" },
     { "素材とフォントの", "出典を表示します。" },
     { "人数選択へ戻ります。", "" }
 };
@@ -10672,7 +11782,8 @@ static int hidden_row_count(void)
     switch (g_hidden_page) {
     case 1: return 7;   /* 設定5+全部普通+戻る */
     case 2: return 13;  /* サウンド */
-    default: return 8;  /* 一覧 */
+    case 6: return 6;   /* 雀玉 */
+    default: return 9;  /* 一覧 */
     }
 }
 
@@ -10693,7 +11804,8 @@ static void hidden_activate(void)
             g_debug_overlay = !g_debug_overlay;
             settings_save();
             break;
-        case 6: g_hidden_page = 5; g_hidden_sel = 0; break;
+        case 6: g_hidden_page = 6; g_hidden_sel = 0; break;
+        case 7: g_hidden_page = 5; g_hidden_sel = 0; break;
         default:
             g_bgm_override = -1;
             g_ui = UI_PLAYERS;
@@ -10713,6 +11825,39 @@ static void hidden_activate(void)
         } else {
             g_hidden_page = 0;
             g_hidden_sel = 0;
+        }
+    } else if (g_hidden_page == 6) {
+        switch (g_hidden_sel) {
+        case 0:
+            gacha_add(&g_gacha, 1000);
+            gacha_save_file();
+            play_se(SE_PAY);
+            break;
+        case 1:
+            gacha_add(&g_gacha, 10000);
+            gacha_save_file();
+            play_se(SE_PAY);
+            break;
+        case 2:
+            g_gacha.jantama = GACHA_JANTAMA_MAX;
+            gacha_save_file();
+            play_se(SE_TAIKO);
+            break;
+        case 3: {
+            int after = -1;
+            if (gamecoin_read_write(300, &after) == 0)
+                play_se(SE_PAY);
+            else
+                play_se(SE_QUIZ_WRONG);
+            break;
+        }
+        case 4:
+            play_se(SE_HYOSHIGI);
+            break;
+        default:
+            g_hidden_page = 0;
+            g_hidden_sel = 6;
+            break;
         }
     } else if (g_hidden_page == 2) {
         if (g_hidden_sel < 8) {
@@ -10784,27 +11929,45 @@ static void draw_hidden_top(void)
     }
     if (g_hidden_page == 5) {
         draw_head_center(200, 24, 1.0f, COL_ACCENT, "クレジット");
-        draw_text_center(200, 76, 0.55f, COL_WHITE,
+        draw_text_center(200, 62, 0.55f, COL_WHITE,
                          "3DS麻雀 v%s", APP_VERSION);
-        draw_text_center(200, 108, 0.5f, COL_DIM_TEXT,
+        draw_text_center(200, 92, 0.5f, COL_DIM_TEXT,
                          "牌画像: FluffyStuff (CC0)");
-        draw_text_center(200, 132, 0.5f, COL_DIM_TEXT,
+        draw_text_center(200, 114, 0.5f, COL_DIM_TEXT,
                          "効果音: 稿屋隆・MATSU / OpenTracks");
-        draw_text_center(200, 156, 0.5f, COL_DIM_TEXT,
+        draw_text_center(200, 136, 0.5f, COL_DIM_TEXT,
                          "フォント: Yuji Syuku / Shippori Mincho");
-        draw_text_center(200, 180, 0.5f, COL_DIM_TEXT,
+        draw_text_center(200, 158, 0.5f, COL_DIM_TEXT,
                          "BGM: 本人提供");
-        draw_text_center(200, 196, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 176, 0.42f, COL_DIM_TEXT,
                          "役読み上げ: HTS Voice Mei (CC BY 3.0) / Open JTalk");
-        draw_text_center(200, 214, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 192, 0.42f, COL_DIM_TEXT,
                          "VOICEVOX:ずんだもん / VOICEVOX:四国めたん");
-        draw_text_center(200, 230, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 208, 0.42f, COL_DIM_TEXT,
                          "VOICEVOX:春日部つむぎ");
+        draw_text_center(200, 224, 0.42f, COL_DIM_TEXT,
+                         "判定音: OtoLogic (CC BY 4.0)");
+        return;
+    }
+    if (g_hidden_page == 6) {
+        int coin = gamecoin_balance();
+        draw_head_center(200, 28, 1.0f, COL_ACCENT, "雀玉");
+        draw_text_center(200, 84, 0.62f, COL_WHITE,
+                         "雀玉 %d / %d", g_gacha.jantama,
+                         GACHA_JANTAMA_MAX);
+        if (coin >= 0)
+            draw_text_center(200, 118, 0.55f, COL_DIM_TEXT,
+                             "ゲームコイン %d / 300枚", coin);
+        else
+            draw_text_center(200, 118, 0.55f, COL_DIM_TEXT,
+                             "ゲームコイン残高を読めません");
+        draw_text_center(200, 152, 0.48f, COL_DIM_TEXT,
+                         "増やし放題です");
         return;
     }
     draw_head_center(200, 28, 1.1f, COL_ACCENT, "麻雀");
     if (g_hidden_page == 0) {
-        int sel = g_hidden_sel < 0 ? 0 : g_hidden_sel > 7 ? 7
+        int sel = g_hidden_sel < 0 ? 0 : g_hidden_sel > 8 ? 8
                                                         : g_hidden_sel;
         draw_text_center(200, 88, 0.62f, COL_WHITE, "%s",
                          g_hidden_items[sel]);
@@ -10854,7 +12017,7 @@ static void draw_hidden_bottom(void)
 {
     int i, rows;
     draw_background(320);
-    if (g_hidden_page >= 3) {
+    if (g_hidden_page >= 3 && g_hidden_page != 6) {
         draw_plate(86, 96, 148, 44, 1);
         draw_head_center(160, 105, 0.65f, COL_ACCENT, "戻る");
         return;
@@ -10868,6 +12031,7 @@ static void draw_hidden_bottom(void)
         int sel = i == g_hidden_sel;
         const char *label;
         if (g_hidden_page == 0) label = g_hidden_items[i];
+        else if (g_hidden_page == 6) label = g_hidden_gacha_items[i];
         else if (g_hidden_page == 1)
             label = i < 5 ? g_bias_labels[i] :
                     i == 5 ? "全部普通に戻す" : "戻る";
@@ -10888,7 +12052,7 @@ static void draw_hidden_bottom(void)
 static void update_hidden(u32 down, int touch_down, int tx, int ty)
 {
     int rows = hidden_row_count();
-    if (g_hidden_page >= 3) {
+    if (g_hidden_page >= 3 && g_hidden_page != 6) {
         if (g_hidden_page == 3) {
             int total = ZUKAN_STD_N + MJ_LOCAL_COUNT;
             int pages = (total + ZUKAN_PER_PAGE - 1) / ZUKAN_PER_PAGE;
@@ -11530,6 +12694,7 @@ static int g_multi_players = 4;
 static int g_multi_selected = -1;
 static int g_multi_timer = 0;
 static int g_multi_result_timer = 0;
+static int g_multi_income_counted = 0; /* この局の雀玉付与済みか */
 static int g_multi_riichi_select = 0;
 static int g_multi_open_select = 0;
 static char g_multi_msg[128] = "";
@@ -11635,6 +12800,7 @@ static void start_multi_game(void)
     g_multi_selected = -1;
     g_multi_timer = 0;
     g_multi_result_timer = 0;
+    g_multi_income_counted = 0;
     g_multi_riichi_select = 0;
     play_se(SE_WASH);
     g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
@@ -11663,6 +12829,7 @@ static void multi_next_round(void)
     g_multi_selected = -1;
     g_multi_timer = 0;
     g_multi_result_timer = 0;
+    g_multi_income_counted = 0;
     g_multi_riichi_select = 0;
     g_fx_frame = g_fx_yaku_frame = g_fx_total = 0;
     g_fx_count_start = -1;
@@ -11845,6 +13012,17 @@ static void update_multi(u32 down, int touch_down, int tx, int ty)
         /* 和了/流局の宣言を少し見せてから結果演出へ (2人対局と同じ) */
         if (++g_multi_result_timer > 18) {
             int p, rows = 0;
+            if (!g_multi_income_counted) {
+                g_multi_income_counted = 1;
+                if (g_multi.winner_mask & 1) {
+                    if (g_multi.results[0].yakuman_count > 0)
+                        gacha_gain(500, "役満和了");
+                    else if (g_multi.results[0].han >= 5)
+                        gacha_gain(50, "満貫以上の和了");
+                } else if (g_multi.nagashi[0]) {
+                    gacha_gain(50, "流し満貫");
+                }
+            }
             play_se(SE_OPEN);
             if (g_multi.winner_mask != 0) {
                 play_se_delayed(SE_TAIKO, 24);
@@ -13846,6 +15024,7 @@ int main(int argc, char *argv[])
      * 本体フォントには頼らない。片方だけ読めたらもう片方も代用する。 */
     romfsInit();
     settings_load();
+    gacha_load_file();
     apply_bias();
     bgm_init();
     se_init();
@@ -13883,6 +15062,7 @@ int main(int argc, char *argv[])
         int touch_held = 0, hx = 0, hy = 0;
 
         hidScanInput();
+        g_frame_counter++;
         down = hidKeysDown();
         /* メニュー系画面は1曲目、対局中リーチなしは2曲目 (控えめ)、
          * どちらかがリーチしたら3曲目。結果画面ではフェードアウト。 */
@@ -13992,6 +15172,11 @@ int main(int argc, char *argv[])
                            ty >= PL_REPLAY_Y &&
                            ty < PL_REPLAY_Y + PL_REPLAY_H) {
                     enter_replay_list();   /* リプレイ・牌譜検討 */
+                } else if (tx >= PL_GACHA_X &&
+                           tx < PL_GACHA_X + PL_GACHA_W &&
+                           ty >= PL_GACHA_Y &&
+                           ty < PL_GACHA_Y + PL_GACHA_H) {
+                    enter_gacha();         /* 雀玉ガチャ */
                 } else if (g_last_players >= 2 &&
                            tx >= PL_RESUME_X &&
                            tx < PL_RESUME_X + PL_RESUME_W &&
@@ -14587,6 +15772,10 @@ int main(int argc, char *argv[])
             update_machiate(down, touch_down, tx, ty);
         } else if (g_ui == UI_SOLO) {
             update_solo(down, touch_down, tx, ty);
+        } else if (g_ui == UI_GACHA) {
+            update_gacha(down, touch_down, tx, ty);
+        } else if (g_ui == UI_GACHA) {
+            update_gacha(down, touch_down, tx, ty);
         } else if (g_ui == UI_HIDDEN) {
             update_hidden(down, touch_down, tx, ty);
         } else if (g_ui == UI_HO17) {
@@ -14741,6 +15930,29 @@ int main(int argc, char *argv[])
             }
         }
 
+        /* 雀玉: 終局 +100 / 1位で終局 +150。途中終了では付かない。
+         * 終局画面へ入る遷移で1回だけ付ける (観戦は除く) */
+        {
+            static UiState prev_end_ui = UI_PLAYERS;
+            if (!g_watch && prev_end_ui != UI_MATCH_END &&
+                g_ui == UI_MATCH_END) {
+                gacha_gain(100, "対局終了");
+                if (mj_points_cmp(g_game.scores[0],
+                                  g_game.scores[1]) >= 0)
+                    gacha_gain(150, "1位で終局");
+            }
+            if (prev_end_ui != UI_MULTI_END && g_ui == UI_MULTI_END) {
+                int p, first = 1;
+                gacha_gain(100, "対局終了");
+                for (p = 1; p < g_multi.players; p++)
+                    if (mj_points_cmp(g_multi.scores[0],
+                                      g_multi.scores[p]) < 0)
+                        first = 0;
+                if (first) gacha_gain(150, "1位で終局");
+            }
+            prev_end_ui = g_ui;
+        }
+
         /* リプレイ記録: 盤面が変わった手だけを積む。
          * 終局に入ったら自動保存 (設定ON時)、対局系画面を離れたら
          * 未保存分を保存する (途中終了でも牌譜が残る)。 */
@@ -14777,6 +15989,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_top();
         else if (g_ui == UI_MACHIATE) draw_machiate_top();
         else if (g_ui == UI_SOLO) draw_solo_top();
+        else if (g_ui == UI_GACHA) draw_gacha_top();
         else if (g_ui == UI_HIDDEN) draw_hidden_top();
         else if (g_ui == UI_HO17) draw_ho17_top();
         else if (g_ui == UI_REPLAY_LIST) draw_replay_list_top();
@@ -14820,6 +16033,7 @@ int main(int argc, char *argv[])
         else if (g_ui == UI_NANIKIRU) draw_nanikiru_bottom();
         else if (g_ui == UI_MACHIATE) draw_machiate_bottom();
         else if (g_ui == UI_SOLO) draw_solo_bottom();
+        else if (g_ui == UI_GACHA) draw_gacha_bottom();
         else if (g_ui == UI_HIDDEN) draw_hidden_bottom();
         else if (g_ui == UI_HO17) draw_ho17_bottom();
         else if (g_ui == UI_REPLAY_LIST) draw_replay_list_bottom();

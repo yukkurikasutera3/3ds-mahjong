@@ -16,6 +16,13 @@
     senpai1.mp3       洗牌 Track1
     taiko1.mp3        呑太鼓 Track1
     hyoshigi.mp3      拍子木の音
+    quiz_correct.mp3  OtoLogic「クイズ ピンポン05-2(速 長)」(CC BY 4.0)
+    quiz_close.mp3    OtoLogic「クイズ ピンポン05-3(速 シングル)」(CC BY 4.0)
+    quiz_wrong.mp3    OtoLogic「クイズ ブザー05-4(マルチ)」(CC BY 4.0)
+
+判定音は OtoLogic (https://otologic.jp/free/se/quiz01.html) の素材で、
+CC BY 4.0 (クレジット表記で無料・商用可・改変可)。クレジットは
+README/SPEC とゲーム内クレジットに明記する。
 
 出力は app-3ds/romfs/se_*.bin (PCM16ステレオ22050Hzを簡易XORしたもの。
 素材をそのまま取り出せないようにするための変換で、.gitignore 対象)。
@@ -42,6 +49,12 @@ ITEMS = [
     ("senpai1.mp3", "se_wash.bin", 1.4, 0.80, 0.18),
     ("taiko1.mp3", "se_taiko.bin", 2.5, 0.95, 0.03),
     ("hyoshigi.mp3", "se_hyoshigi.bin", 1.5, 0.85, 0.03),
+    # 1人練習の判定音 (OtoLogic CC BY 4.0)。正解=ピンポン連打、
+    # 惜しい=ピンポン1回 (シングル)、不正解=ブッ・ブー (マルチ)。
+    # 余韻が長いので短めに切って末尾フェードで馴染ませる
+    ("quiz_correct.mp3", "se_quiz_correct.bin", 1.7, 0.85, 0.12),
+    ("quiz_close.mp3", "se_quiz_close.bin", 1.2, 0.85, 0.12),
+    ("quiz_wrong.mp3", "se_quiz_wrong.bin", 0.9, 0.85, 0.05),
 ]
 
 

@@ -40,6 +40,7 @@ AccessControlInfo:
    - Debug
    - DirectSdmc
    - DirectSdmcWrite
+   - CategorySystemApplication
 
   IdealProcessor          : 0
   AffinityMask            : 1

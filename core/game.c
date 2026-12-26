@@ -3,6 +3,7 @@
  */
 #include <string.h>
 #include "game.h"
+#include "gacha.h"
 
 static unsigned long rng_state;
 static unsigned rng_next(void)
@@ -1834,9 +1835,12 @@ int mjg_cpu_discard_decision(const MjGame *g)
             score = cpu_ukeire_tiles(g, me, counts, best_sh) * 10;
             if (cpu_is_dora_rank(g, r)) score -= 35;
             if (r == 4 && g->red_in_hand[me] > 0) score -= 30;
-            if (g->cpu_level == MJG_CPU_ONI && opp_threat &&
-                !g->riichi[opp])
-                score -= cpu_tile_danger(g, me, r) * 12;
+            if (opp_threat && !g->riichi[opp] &&
+                (g->cpu_level == MJG_CPU_ONI)) {
+                int atk, def, rd, nk;
+                gacha_cpu_persona(me, &atk, &def, &rd, &nk);
+                score -= cpu_tile_danger(g, me, r) * (6 + rd / 10);
+            }
             if (score > chosen_score) {
                 chosen = r;
                 chosen_score = score;
@@ -1849,16 +1853,29 @@ int mjg_cpu_discard_decision(const MjGame *g)
     /* 降り判断: オープンリーチ (役満払い) は強く降りる。
        2シャンテン以上は降り、テンパイは押す。
        1シャンテンはドラ/赤があれば押す寄り、無ければ降りる。 */
-    if (g->open_riichi[opp]) fold = 1;
-    else if (best_sh >= 2) fold = 1;
-    else if (best_sh == 0)
-        /* 鬼は待ちが狭くドラも無いテンパイでは安全牌優先に回る */
-        fold = g->cpu_level == MJG_CPU_ONI &&
-               mjg_dora_count(g, me) == 0 && mjg_aka_count(g, me) == 0 &&
-               best_uk <= 2;
-    else if (g->cpu_level == MJG_CPU_ONI)
-        fold = !(mjg_dora_count(g, me) >= 2 || mjg_aka_count(g, me) > 0);
-    else fold = !(mjg_dora_count(g, me) > 0 || mjg_aka_count(g, me) > 0);
+    {
+        /* CPUキャラの性格 (ガチャ景品)。既定は全て50で従来どおり。
+         * 攻めが高いと1シャンテンでも押し、守りが高いと降りる */
+        int atk, def, rd, nk;
+        gacha_cpu_persona(me, &atk, &def, &rd, &nk);
+        if (g->open_riichi[opp]) fold = 1;
+        else if (best_sh >= 2) fold = atk < 90;
+        else if (best_sh == 0)
+            /* 鬼・守り屋は待ちが狭くドラも無いテンパイでは安全牌優先 */
+            fold = (g->cpu_level == MJG_CPU_ONI || def >= 85) &&
+                   atk < 80 &&
+                   mjg_dora_count(g, me) == 0 &&
+                   mjg_aka_count(g, me) == 0 && best_uk <= 2;
+        else if (atk >= 80) fold = 0;
+        else if (def >= 80)
+            fold = !(mjg_dora_count(g, me) >= 2 ||
+                     mjg_aka_count(g, me) > 0);
+        else if (g->cpu_level == MJG_CPU_ONI)
+            fold = !(mjg_dora_count(g, me) >= 2 ||
+                     mjg_aka_count(g, me) > 0);
+        else fold = !(mjg_dora_count(g, me) > 0 ||
+                      mjg_aka_count(g, me) > 0);
+    }
     if (!fold) {
         /* 押す場合も、同じシャンテンで安全な牌があればそちらを選ぶ */
         int chosen = best_rank, chosen_danger =
@@ -1985,6 +2002,14 @@ MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
                 }
             }
         }
+    }
+    {
+        int atk, def, rd, nk;
+        gacha_cpu_persona(me, &atk, &def, &rd, &nk);
+        /* 鳴きが低いキャラは遠い手では鳴かない */
+        if (best_act != MJG_ACT_PASS && nk < 35 && best_sh > 0 &&
+            cur_sh > 1)
+            return MJG_ACT_PASS;
     }
     /* テンパイ維持の鳴きもする (門前テンパイを崩さない場合) */
     if (best_act == MJG_ACT_PASS && cur_sh == 0 &&

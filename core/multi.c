@@ -1,4 +1,5 @@
 #include "multi.h"
+#include "gacha.h"
 #include <string.h>
 
 /* MJG_* 定数は game.h と同じ値を使う (循環参照を避けて数値で持つ) */
@@ -911,7 +912,14 @@ static int cpu_wants_call(const MjmGame *g, int p, int action,
         return before <= 1;
     } else return 0;
     after = mj_shanten34(counts, g->meld_count[p] + 1);
-    if (after < before) return 1;
+    {
+        int atk, def, rd, nk;
+        gacha_cpu_persona(p, &atk, &def, &rd, &nk);
+        /* 鳴きが低いキャラは遠い手では鳴かず、高いキャラは
+           シャンテン維持でも鳴く */
+        if (after < before) return !(nk < 35 && after > 0 && before > 1);
+        if (after == before && nk >= 80 && before <= 1) return 1;
+    }
     return after == before && before == 0 &&
            (g->rules.cpu_level >= CPU_ADVANCED &&
              g->rules.cpu_level != CPU_NO_TSUMO);
@@ -1478,8 +1486,14 @@ int mjm_cpu_discard_choice(const MjmGame *g, int p)
             score -= 25L * dora_keep;
         if (any_riichi && g->rules.cpu_level != CPU_BEGINNER) {
             int weight = sh >= 2 ? 60 : sh == 1 ? 25 : 8;
+            int atk, def, rd, nk, pct;
             if (g->rules.cpu_level == CPU_ONI) weight *= 2;
-            score -= (long)danger * weight;
+            /* CPUキャラの性格: 守り・読みが高いほど危険牌を避け、
+               攻めが高いほど押す (既定50で従来どおり) */
+            gacha_cpu_persona(p, &atk, &def, &rd, &nk);
+            pct = 75 + def / 2 + rd / 2 - atk / 2;
+            if (pct < 20) pct = 20;
+            score -= (long)danger * weight * pct / 100;
         }
         /* 端牌・字牌の孤立を少し優先して切る */
         if (g->hand[p][i] == 1 && is_terminal_honor(i)) score += 3;
