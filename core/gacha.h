@@ -6,6 +6,9 @@
  * SR以上確定、100連でSSR以上確定 (天井)、UR枠の50%はピックアップ、
  * 300連ごとに好きなURと交換できる。重複は雀玉へ変換する。
  * 景品IDは連番固定 (所持ビット互換のため並び替え・削除をしない)。
+ * CPUキャラ22個は v1.28.4 で景品から外した (強さ設定で変えられる
+ * ため)。IDと所持ビットは互換のため残し、排出・一覧・所持数
+ * からは除外する。所持していた分は読み込み時に雀玉で補填する。
  * ボイス所持は設定 voice_owned が正本で、ここでは状態に写して扱い、
  * UI側が両方を保存する。
  */
@@ -16,6 +19,7 @@
 #include <stddef.h>
 
 #define GACHA_PRIZE_COUNT 128
+#define GACHA_ACTIVE_PRIZE_COUNT 106 /* CPU22個を除いた現行景品数 */
 #define GACHA_JANTAMA_MAX 999999
 #define GACHA_SINGLE_COST 100
 #define GACHA_TEN_COST 1000
@@ -74,8 +78,10 @@ typedef struct {
     uint64_t owned[2];    /* ボイス以外の所持ビット (景品ID 0..127) */
     int voice_owned;      /* ボイス所持マスク (設定と同期) */
     int equip[GACHA_KIND_COUNT]; /* 種類ごとの装備景品ID (-1=既定) */
-    int cpu_per_seat;     /* CPUキャラを席ごとに別にするか */
-    int cpu_seat[3];      /* 下家/対面/上家のCPU景品ID (-1=既定) */
+    int cpu_per_seat;     /* 旧CPUキャラ設定 (互換のため残す) */
+    int cpu_seat[3];      /* 旧CPUキャラ席設定 (互換のため残す) */
+    int cpu_compensated;  /* CPU景品削除の補填済みか */
+    int cpu_comp_paid;    /* 今回の読み込みで払った補填額 (保存しない) */
     uint32_t seed;        /* ガチャ専用乱数の種 */
     int daily;            /* デイリー最終取得日 YYYYMMDD */
 } GachaState;
@@ -89,6 +95,11 @@ typedef struct {
 void gacha_init(GachaState *s, uint32_t seed);
 /* 雀玉を加算する (上限で切り捨て)。実際に増えた分を返す */
 int gacha_add(GachaState *s, int amount);
+/* 現行景品か (CPUキャラは対象外) */
+int gacha_prize_active(int prize_id);
+/* レアリティ順 (UR→N、同レアリティはID順) の景品ID一覧。
+ * kind が -1 なら全種類、それ以外はその種類だけ。戻り値は件数 */
+int gacha_sorted_ids(int *ids, int cap, int kind);
 int gacha_is_owned(const GachaState *s, int prize_id);
 int gacha_owned_count(const GachaState *s);
 /* count=1 か 10 を引く。残高不足なら 0 を返して何もしない。
@@ -108,10 +119,8 @@ int gacha_daily_bonus(GachaState *s, int today);
 int gacha_serialize(const GachaState *s, char *buf, size_t cap);
 void gacha_parse(GachaState *s, const char *text);
 
-/* CPU性格の適用先。UIが装備から席ごとの景品IDを設定し、
- * core/game.c・core/multi.c がプレイヤー番号で引く。
- * player 0 は自分 (使わない)、1=下家/対面(2人)、2=対面、3=上家。
- * 既定キャラは全て50で、従来の打ち筋と変わらない。 */
+/* CPU性格の適用先 (旧CPU景品の互換用。現在は常に既定50)。
+ * core/game.c・core/multi.c がプレイヤー番号で引く。 */
 void gacha_set_cpu_personas(const int prize_ids[4]);
 void gacha_cpu_persona(int player, int *attack, int *defense,
                        int *read, int *naki);

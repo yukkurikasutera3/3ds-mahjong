@@ -957,17 +957,18 @@ static int g_copies_honors = 8;  /* 字牌の各種最大枚数 4..16 (既定8) 
 static int g_cpu_level = MJG_CPU_NORMAL; /* CPUの強さ (MJG_CPU_*) */
 static int g_replay_autosave = 1; /* リプレイ自動保存 */
 static int g_assist_reason = 1;   /* アシスト理由 0=なし 1=簡易 2=詳しく */
-/* ルール設定の表示順 (入門/普通/上級/鬼/和了禁) と MJG_CPU_* の対応 */
+/* ルール設定の表示順 (和了禁/入門/普通/上級/鬼) と MJG_CPU_* の対応。
+ * 和了禁は入門より左 (弱い側) に置く (2026-12-27 本人指示) */
 static const int g_cpu_level_by_sel[5] = {
-    MJG_CPU_BEGINNER, MJG_CPU_NORMAL, MJG_CPU_ADVANCED, MJG_CPU_ONI,
-    MJG_CPU_NO_TSUMO
+    MJG_CPU_NO_TSUMO, MJG_CPU_BEGINNER, MJG_CPU_NORMAL,
+    MJG_CPU_ADVANCED, MJG_CPU_ONI
 };
 static int cpu_level_sel(void)
 {
     int i;
     for (i = 0; i < 5; i++)
         if (g_cpu_level_by_sel[i] == g_cpu_level) return i;
-    return 1;
+    return 2; /* 普通 */
 }
 static const char *cpu_level_name(int level)
 {
@@ -1051,14 +1052,30 @@ static void play_practice_grade_se(int grade)
 /* 役一覧の1行を読み上げる。ドラ類のまとめ行 ("ドラ 2・裏ドラ 1" 等) は
  * 種類別に分けず、合わせた数だけを "ドラ、3" と読む ("枚" は付けない)。
  * 自作役など対応クリップが無い名前は無音。 */
-static void play_voice_row(const char *name)
+/* CPUごとの声: 自分 (actor 0) は装備ボイス、CPUは席ごとに違う声を
+ * 割り当てる。自分の声と重ならない順に、ずんだもん・四国めたん・
+ * 春日部つむぎ・あまい・ひくい・はやくち…の順で配る。
+ * 2人対局のCPUは actor 1、観戦の自分側CPUは actor 2 として扱う。 */
+static int actor_voice_id(int actor)
+{
+    static const int pool[9] = { 6, 7, 8, 2, 4, 5, 1, 3, 0 };
+    int i, n = 0;
+    if (actor <= 0) return g_voice_id;
+    for (i = 0; i < 9; i++) {
+        if (pool[i] == g_voice_id) continue;
+        n++;
+        if (n == actor) return pool[i];
+    }
+    return g_voice_id;
+}
+static void play_voice_row_actor(int actor, const char *name)
 {
     const char *q;
     int total = 0, has_digit = 0;
     if (!g_voice_on || g_se_volume <= 0 || !name) return;
     if ((!strstr(name, "ドラ") && !strstr(name, "北抜き")) ||
         !strpbrk(name, "0123456789")) {
-        voice_play_name(g_voice_id, name);
+        voice_play_name(actor_voice_id(actor), name);
         return;
     }
     for (q = name; *q; q++) {
@@ -1075,16 +1092,16 @@ static void play_voice_row(const char *name)
     if (total > 40) total = 40;
     {
         char buf[16];
-        voice_play_name(g_voice_id, "ドラ");
+        voice_play_name(actor_voice_id(actor), "ドラ");
         snprintf(buf, sizeof(buf), "数%d", total);
-        voice_play_name(g_voice_id, buf);
+        voice_play_name(actor_voice_id(actor), buf);
     }
 }
-/* 鳴き・リーチの読み上げ (チー/ポン/カン/リーチ系) */
-static void play_call_voice(const char *name)
+/* 鳴き・リーチ・北抜きの読み上げ (actor 0=自分、1..=CPU席) */
+static void play_call_voice(int actor, const char *name)
 {
     if (!g_voice_on || g_se_volume <= 0) return;
-    voice_play_name(g_voice_id, name);
+    voice_play_name(actor_voice_id(actor), name);
 }
 static MjAssistMode g_assist_mode = MJ_ASSIST_STANDARD; /* アシスト設定 */
 
@@ -1581,8 +1598,8 @@ static void settings_load(void)
 #define GACHA_PATH "sdmc:/3ds/mahjong-3ds/gacha.txt"
 #define GACHA_TMP_PATH "sdmc:/3ds/mahjong-3ds/gacha.txt.tmp"
 
-/* 装備を実物へ反映する: ボイス選択とCPU性格 (牌/ボタン/卓/称号は
- * 描画時に g_gacha.equip を直接見る) */
+/* 装備を実物へ反映する: ボイス選択 (牌/ボタン/卓/称号は描画時に
+ * g_gacha.equip を直接見る)。CPU性格は景品廃止で常に既定 */
 static void gacha_apply_equip(void)
 {
     int ids[4];
@@ -1594,14 +1611,7 @@ static void gacha_apply_equip(void)
         g_voice_id = vp->voice_id;
     else
         g_voice_id = 0;
-    ids[0] = -1;
-    if (g_gacha.cpu_per_seat) {
-        ids[1] = g_gacha.cpu_seat[0];
-        ids[2] = g_gacha.cpu_seat[1];
-        ids[3] = g_gacha.cpu_seat[2];
-    } else {
-        ids[1] = ids[2] = ids[3] = g_gacha.equip[GACHA_KIND_CPU];
-    }
+    ids[0] = ids[1] = ids[2] = ids[3] = -1;
     gacha_set_cpu_personas(ids);
 }
 
@@ -1647,6 +1657,12 @@ static void gacha_load_file(void)
     g_voice_owned = g_gacha.voice_owned;
     if (!(g_voice_owned & (1 << g_voice_id))) g_voice_id = 0;
     g_gacha_ready = 1;
+    if (g_gacha.cpu_comp_paid > 0) {
+        snprintf(g_gacha_msg, sizeof(g_gacha_msg),
+                 "CPU景品の削除補填 +%d玉 (残高 %d玉)",
+                 g_gacha.cpu_comp_paid, g_gacha.jantama);
+        gacha_save_file();
+    }
     /* デイリーボーナス (日付が進んだ時だけ +200) */
     now = time(NULL);
     lt = localtime(&now);
@@ -2028,17 +2044,23 @@ static void cpu_act(void)
             set_msg("CPU のロン！"); break;
         case MJG_ACT_PON: {
             int rank = g->last_discard;
-            mjg_do_pon(g); play_se(SE_DAHAI); play_call_voice("ポン");
+            mjg_do_pon(g); play_se(SE_DAHAI);
+            play_call_voice(g->call_candidate ? g->call_candidate : 2,
+                            "ポン");
             set_msg("CPU がポン！ %s", tile_name(rank, g->suit)); break;
         }
         case MJG_ACT_CHI: {
             int rank = g->last_discard;
-            mjg_do_chi(g, chi_start); play_se(SE_DAHAI); play_call_voice("チー");
+            mjg_do_chi(g, chi_start); play_se(SE_DAHAI);
+            play_call_voice(g->call_candidate ? g->call_candidate : 2,
+                            "チー");
             set_msg("CPU がチー！ %s", tile_name(rank, g->suit)); break;
         }
         case MJG_ACT_KAN: {
             int rank = g->last_discard;
-            mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); play_call_voice("カン");
+            mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG);
+            play_call_voice(g->call_candidate ? g->call_candidate : 2,
+                            "カン");
             set_msg("CPU が大明槓！ %s", tile_name(rank, g->suit)); break;
         }
         default:
@@ -2059,7 +2081,8 @@ static void cpu_act(void)
         if (mjg_declare_riichi(g, &d)) {
             play_se(SE_DAHAI);
             play_se_delayed(SE_RIICHI, 12);
-            play_call_voice(g->double_riichi[g->turn]
+            play_call_voice(g->turn ? g->turn : 2,
+                            g->double_riichi[g->turn]
                                 ? "ダブルリーチ" : "リーチ");
             set_msg(g->double_riichi[g->turn] ? "CPU がダブルリーチ！ %s を捨てた"
                                     : "CPU がリーチ！ %s を捨てた",
@@ -2071,7 +2094,8 @@ static void cpu_act(void)
         int kan_rank = mjg_cpu_kan_decision(g);
         if (kan_rank >= 0 && g->hands[g->turn][kan_rank] >= 4 &&
             mjg_do_kan_closed(g, kan_rank)) {
-            play_se(SE_DAHAI_STRONG); play_call_voice("カン");
+            play_se(SE_DAHAI_STRONG);
+            play_call_voice(g->turn ? g->turn : 2, "カン");
             set_msg("CPU が暗槓！ %s", tile_name(kan_rank, g->suit));
             return;
         }
@@ -2092,7 +2116,8 @@ static void cpu_act(void)
             int ok = closed ? mjg_do_kan_closed(g, kan_rank)
                             : mjg_do_kan_added(g, kan_rank);
             if (ok) {
-                play_se(SE_DAHAI_STRONG); play_call_voice("カン");
+                play_se(SE_DAHAI_STRONG);
+                play_call_voice(g->turn ? g->turn : 2, "カン");
                 set_msg(closed ? "CPU が暗槓！ %s" : "CPU が加槓！ %s",
                         tile_name(kan_rank, g->suit));
                 return;
@@ -2139,7 +2164,7 @@ static void player_discard_selected(void)
                 open_riichi_enabled() && g_open_riichi_select)) {
             play_se(SE_DAHAI);
             play_se_delayed(SE_RIICHI, 12);
-            play_call_voice(g->open_riichi[0]
+            play_call_voice(0, g->open_riichi[0]
                                 ? (g->double_riichi[0]
                                        ? "オープンダブルリーチ"
                                        : "オープンリーチ")
@@ -2207,7 +2232,7 @@ static int player_do_kan(void)
         int closed = g->hands[0][r] >= 4;
         ok = closed ? mjg_do_kan_closed(g, r) : mjg_do_kan_added(g, r);
         if (ok) {
-            play_se(SE_DAHAI_STRONG); play_call_voice("カン");
+            play_se(SE_DAHAI_STRONG); play_call_voice(0, "カン");
             set_msg(closed ? "暗槓！ %s 嶺上ツモ" : "加槓！ %s 嶺上ツモ",
                     tile_name(r, g->suit));
             g_selected = -1;
@@ -2283,9 +2308,9 @@ static void update_game(u32 down, int touch_down, int tx, int ty)
                     ty >= btns[idx].y && ty < btns[idx].y + btns[idx].h) {
                     int opt = btns[idx].opt;
                     if (opt == MJG_CALL_RON) { mjg_do_ron(g); play_se(SE_DAHAI_STRONG); set_msg("ロン！"); }
-                    else if (opt == MJG_CALL_PON) { int rank = g->last_discard; mjg_do_pon(g); play_se(SE_DAHAI); play_call_voice("ポン"); set_msg("ポン！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
-                    else if (opt == MJG_CALL_KAN) { int rank = g->last_discard; mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); play_call_voice("カン"); set_msg("大明槓！ %s 嶺上ツモ", tile_name(rank, g->suit)); g_selected = -1; }
-                    else if (opt >= 100) { int rank = g->last_discard; mjg_do_chi(g, opt - 100); play_se(SE_DAHAI); play_call_voice("チー"); set_msg("チー！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
+                    else if (opt == MJG_CALL_PON) { int rank = g->last_discard; mjg_do_pon(g); play_se(SE_DAHAI); play_call_voice(0, "ポン"); set_msg("ポン！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
+                    else if (opt == MJG_CALL_KAN) { int rank = g->last_discard; mjg_do_kan_open(g); play_se(SE_DAHAI_STRONG); play_call_voice(0, "カン"); set_msg("大明槓！ %s 嶺上ツモ", tile_name(rank, g->suit)); g_selected = -1; }
+                    else if (opt >= 100) { int rank = g->last_discard; mjg_do_chi(g, opt - 100); play_se(SE_DAHAI); play_call_voice(0, "チー"); set_msg("チー！ %s 捨ててください", tile_name(rank, g->suit)); g_selected = -1; }
                     else { mjg_decline_call(g); set_msg("見送った"); }
                     return;
                 }
@@ -3269,7 +3294,7 @@ static const RuleDef g_rule_defs[RULE_COUNT] = {
       "同じ牌が何枚まであるかです。",
       "左右で1枚ずつ変えられます。",
       "数牌は3〜16枚、字牌は4〜16枚です。" },
-    { "CPUの強さ", 5, { "入門", "普通", "上級", "鬼", "和了禁" },
+    { "CPUの強さ", 5, { "和了禁", "入門", "普通", "上級", "鬼" },
       "入門はシャンテンだけで降りません。",
       "上級はドラ保持と打点、鬼は待ち読みと",
       "危険度推定まで。和了禁は絶対に和了しません。" },
@@ -10914,7 +10939,7 @@ static void update_solo(u32 down, int touch_down, int tx, int ty)
 
 /* ---------- 雀玉ガチャ画面 (v1.28.0) ---------- */
 /* モックv2準拠: ピックアップ・天井2段 (100連SSR確定/300連UR交換)・
- * 景品一覧128個・コレクション着せ替え・ゲームコイン交換。
+ * 景品一覧106個 (レアリティ順)・コレクション着せ替え・ゲームコイン交換。
  * 結果は引いた瞬間に保存してから演出する。 */
 typedef enum {
     GACHA_PAGE_MAIN = 0, GACHA_PAGE_LIST, GACHA_PAGE_COLLECTION,
@@ -10925,7 +10950,6 @@ static int g_gacha_page = GACHA_PAGE_MAIN;
 static int g_gacha_sel = 0;
 static int g_gacha_scroll = 0;
 static int g_gacha_kind = 0;        /* コレクションの種類タブ */
-static int g_gacha_seat = 0;        /* CPU席ごと設定の対象席 0..2 */
 static int g_gacha_preview_id = -1; /* ボイス試聴済みの景品ID */
 static GachaResult g_gacha_results[10];
 static int g_gacha_result_count = 0;
@@ -11029,11 +11053,105 @@ static void gacha_draw_rows(const char *const *labels, int n, int sel)
 
 static const char *const g_gacha_main_labels[8] = {
     "1回引く (100玉)", "10連引く (1,000玉・SR以上確定)",
-    "景品一覧 (128個)", "コレクション・着せ替え", "玉の集め方",
+    "景品一覧 (106個)", "コレクション・着せ替え", "玉の集め方",
     "ゲームコイン交換", "UR交換 (300連)", "戻る"
 };
 
 static int gacha_collection_rows(int *ids, int cap);
+
+/* コレクション上画面の空き (右側) に、選択中の景品を装備した
+ * ときの見た目サンプルを出す。選択中の種類だけ候補に差し替え、
+ * 他の種類は現在の装備のまま組み合わせて見せる。未所持でも
+ * 色味は見せるが名前・口癖は伏せる。 */
+static void gacha_draw_preview(int sel_id)
+{
+    const GachaPrize *cand =
+        sel_id >= 0 ? &g_gacha_prizes[sel_id] : NULL;
+    const GachaPrize *eff[GACHA_KIND_COUNT];
+    int k, i, owned = sel_id < 0 || gacha_is_owned(&g_gacha, sel_id);
+    float px = 208, py = 74, pw = 176, ph = 70;
+    float sx = px + 8, sy = py + 20, sw = pw - 16, sh = 42;
+    static const int ranks[5] = { 0, 3, 4, 7, 8 };
+    static const MjSuit suits[5] = {
+        MJ_SUIT_MAN, MJ_SUIT_PIN, MJ_SUIT_SOU, MJ_SUIT_PIN, MJ_SUIT_MAN
+    };
+    char cap[160];
+    for (k = 0; k < GACHA_KIND_COUNT; k++)
+        eff[k] = cand && cand->kind == k ? cand
+                                         : gacha_equip_prize(k);
+    /* 既定行を選んでいる種類は既定の見た目に戻して見せる */
+    if (!cand) eff[g_gacha_kind] = NULL;
+
+    draw_plate(px, py, pw, ph, 0);
+    draw_text(px + 8, py + 3, 0.36f, COL_DIM_TEXT, "装備サンプル");
+    if (cand && !owned)
+        draw_text(px + 112, py + 3, 0.36f, COL_DIM_TEXT, "未所持");
+    /* 卓背景 */
+    {
+        const GachaPrize *felt = eff[GACHA_KIND_FELT];
+        int tr = felt ? (int)((felt->rgb >> 16) & 0xFF) : 0x14;
+        int tg = felt ? (int)((felt->rgb >> 8) & 0xFF) : 0x37;
+        int tb = felt ? (int)(felt->rgb & 0xFF) : 0x27;
+        C2D_DrawRectSolid(sx, sy, 0.5f, sw, sh / 2,
+                          C2D_Color32(tr, tg, tb, 0xFF));
+        C2D_DrawRectSolid(sx, sy + sh / 2, 0.5f, sw, sh - sh / 2,
+                          C2D_Color32(tr * 3 / 4, tg * 3 / 4,
+                                      tb * 3 / 4, 0xFF));
+        if (felt && felt == &g_gacha_prizes[5]) {
+            for (i = 0; i < 24; i++) {
+                float starx = sx + (float)((i * 37 + 11) % 156);
+                float stary = sy + (float)((i * 23 + 5) % 38);
+                C2D_DrawRectSolid(starx, stary, 0.5f, 1.5f, 1.5f,
+                                  C2D_Color32(0xFF, 0xFF, 0xE8, 0xC0));
+            }
+        }
+    }
+    /* 牌5枚 */
+    for (i = 0; i < 5; i++) {
+        float tx = sx + 6 + i * 19.0f;
+        const GachaPrize *tp = eff[GACHA_KIND_TILE];
+        u32 tint = COL_WHITE;
+        float blend = 0.01f; /* 装備中tintへ落ちないための最小値 */
+        if (tp) {
+            tint = tp == &g_gacha_prizes[1]
+                       ? gacha_rainbow_color(tx, sy)
+                       : gacha_rgb_color(tp->rgb);
+            blend = 0.32f;
+        }
+        draw_tile_tex(tx, sy + 4, 18, ranks[i], suits[i], 1, 0.0f,
+                      tint, blend);
+    }
+    /* ボタン見本 */
+    {
+        float bx = sx + 106, by = sy + 6, bw = 48, bh = 20;
+        const GachaPrize *bp = eff[GACHA_KIND_BUTTON];
+        draw_plate(bx, by, bw, bh, 0);
+        if (bp) {
+            u32 col = bp == &g_gacha_prizes[2]
+                          ? gacha_rainbow_color(bx, by)
+                          : gacha_rgb_color(bp->rgb);
+            draw_rounded(bx + 2, by + 2, bw - 4, bh - 4, 6.0f,
+                         (col & 0x00FFFFFFu) | 0x73000000u);
+        }
+        draw_text_center(bx + bw / 2.0f, by + 3, 0.4f, COL_WHITE,
+                         "ロン");
+    }
+    /* 種類ごとの一言 (称号・声・CPUは文字で見せる) */
+    if (!cand) {
+        snprintf(cap, sizeof(cap), "既定の見た目");
+    } else if (!owned) {
+        snprintf(cap, sizeof(cap), "%s: ？？？",
+                 gacha_kind_name(cand->kind));
+    } else if (cand->kind == GACHA_KIND_VOICE) {
+        snprintf(cap, sizeof(cap), "声: %s「リーチ」", cand->name);
+    } else if (cand->kind == GACHA_KIND_TITLE) {
+        snprintf(cap, sizeof(cap), "称号: %s", cand->name);
+    } else {
+        snprintf(cap, sizeof(cap), "%s: %s",
+                 gacha_kind_name(cand->kind), cand->name);
+    }
+    draw_text_fit(sx + 4, sy + sh - 14, sw - 8, 0.38f, COL_WHITE, cap);
+}
 
 static void draw_gacha_top(void)
 {
@@ -11060,7 +11178,11 @@ static void draw_gacha_top(void)
     draw_head(24, 10, 0.9f, COL_ACCENT, "雀玉ガチャ");
     draw_text(268, 16, 0.58f, COL_ACCENT, "%d 玉", g_gacha.jantama);
     if (g_gacha_page == GACHA_PAGE_LIST) {
-        const GachaPrize *p = &g_gacha_prizes[g_gacha_sel];
+        int ids[GACHA_PRIZE_COUNT];
+        int n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, -1);
+        int sel_id = g_gacha_sel >= 0 && g_gacha_sel < n
+                         ? ids[g_gacha_sel] : 0;
+        const GachaPrize *p = &g_gacha_prizes[sel_id];
         int rate10 = gacha_rarity_rate10(p->rarity);
         int cnt = gacha_rarity_count(p->rarity);
         draw_plate(24, 52, 352, 118, 0);
@@ -11073,12 +11195,12 @@ static void draw_gacha_top(void)
                   gacha_rarity_name(p->rarity), rate10 / 10, rate10 % 10,
                   cnt, rate10 / 10.0 / cnt);
         draw_text(42, 144, 0.48f, COL_DIM_TEXT, "%s",
-                  gacha_is_owned(&g_gacha, g_gacha_sel)
+                  gacha_is_owned(&g_gacha, sel_id)
                       ? "所持しています"
                       : "未所持");
         if (p->rarity == GACHA_RARITY_UR)
             draw_text(42, 144, 0.48f, COL_ACCENT,
-                      "%s", g_gacha.pickup_id == g_gacha_sel
+                      "%s", g_gacha.pickup_id == sel_id
                                 ? "ピックアップ中 (UR枠の50%)"
                                 : "Aでピックアップにする");
         draw_text_center(200, 190, 0.46f, COL_DIM_TEXT,
@@ -11090,19 +11212,24 @@ static void draw_gacha_top(void)
     }
     if (g_gacha_page == GACHA_PAGE_COLLECTION) {
         int i;
-        /* 種類タブ */
-        for (i = 0; i < GACHA_KIND_COUNT; i++) {
-            float x = 16 + i * 62.0f;
-            draw_plate(x, 46, 58, 24, i == g_gacha_kind);
-            draw_text_center(x + 29, 51, 0.36f,
-                             i == g_gacha_kind ? COL_ACCENT : COL_WHITE,
-                             "%s", gacha_kind_name(i));
+        /* 種類タブ (CPUキャラは景品から外した) */
+        static const int tab_kinds[5] = {
+            GACHA_KIND_VOICE, GACHA_KIND_TILE, GACHA_KIND_BUTTON,
+            GACHA_KIND_TITLE, GACHA_KIND_FELT
+        };
+        for (i = 0; i < 5; i++) {
+            float x = 16 + i * 74.0f;
+            draw_plate(x, 46, 70, 24, tab_kinds[i] == g_gacha_kind);
+            draw_text_center(x + 35, 51, 0.36f,
+                             tab_kinds[i] == g_gacha_kind ? COL_ACCENT
+                                                          : COL_WHITE,
+                             "%s", gacha_kind_name(tab_kinds[i]));
         }
         draw_text(24, 82, 0.48f, COL_DIM_TEXT,
-                  "所持 %d / %d (デフォルトは所持扱い)",
-                  gacha_owned_count(&g_gacha), GACHA_PRIZE_COUNT);
+                  "所持 %d / %d (既定は所持扱い)",
+                  gacha_owned_count(&g_gacha), GACHA_ACTIVE_PRIZE_COUNT);
         {
-            /* 選択中の景品の詳細 (CPUは性格パラメータと口癖) */
+            /* 選択中の景品の詳細 */
             int ids[GACHA_PRIZE_COUNT + 1];
             int n = gacha_collection_rows(ids, GACHA_PRIZE_COUNT + 1);
             int id = g_gacha_sel >= 0 && g_gacha_sel < n
@@ -11117,35 +11244,8 @@ static void draw_gacha_top(void)
                 if (owned)
                     draw_text(24, 172, 0.46f, COL_DIM_TEXT, "%s",
                               pr->desc);
-                if (owned && pr->kind == GACHA_KIND_CPU) {
-                    static const char *const plabels[4] = {
-                        "攻め", "守り", "読み", "鳴き"
-                    };
-                    int vals[4], k;
-                    vals[0] = pr->attack; vals[1] = pr->defense;
-                    vals[2] = pr->read; vals[3] = pr->naki;
-                    for (k = 0; k < 4; k++) {
-                        float x = 216 + (k % 2) * 92.0f;
-                        float y = 146 + (k / 2) * 26.0f;
-                        draw_text(x, y, 0.4f, COL_DIM_TEXT, "%s %d",
-                                  plabels[k], vals[k]);
-                        gacha_bar(x, y + 15, 80, vals[k], 100,
-                                  COL_ACCENT);
-                    }
-                    draw_text(24, 184, 0.44f, COL_WHITE,
-                              "口癖: 「%s」", pr->quote);
-                }
             }
-        }
-        if (g_gacha_kind == GACHA_KIND_CPU) {
-            draw_text(24, 104, 0.48f, COL_WHITE,
-                      "席の設定: %s (Xで切替)",
-                      g_gacha.cpu_per_seat ? "席ごとに別" : "全員同じ");
-            if (g_gacha.cpu_per_seat)
-                draw_text(220, 104, 0.48f, COL_DIM_TEXT,
-                          "対象席: %s (左右)",
-                          g_gacha_seat == 0 ? "下家"
-                          : g_gacha_seat == 1 ? "対面" : "上家");
+            gacha_draw_preview(id);
         }
         if (g_gacha_note[0])
             draw_text(24, 196, 0.46f, COL_PLATE_TEAL, "%s",
@@ -11218,7 +11318,7 @@ static void draw_gacha_top(void)
     draw_text(42, 82, 0.58f, gacha_rarity_color(GACHA_RARITY_UR),
               "UR %s「%s」", gacha_kind_name(pick->kind), pick->name);
     draw_text(268, 84, 0.46f, COL_DIM_TEXT, "所持 %d/%d",
-              gacha_owned_count(&g_gacha), GACHA_PRIZE_COUNT);
+              gacha_owned_count(&g_gacha), GACHA_ACTIVE_PRIZE_COUNT);
     draw_text(24, 124, 0.48f, COL_WHITE,
               "排出率 UR 0.5%% SSR 3%% SR 12%% R 34.5%% N 50%%");
     draw_text(24, 148, 0.48f, COL_DIM_TEXT,
@@ -11239,13 +11339,13 @@ static void draw_gacha_top(void)
                          g_gacha_note);
 }
 
-/* コレクションの行一覧: 先頭が既定 (-1)、続いてその種類の景品 */
+/* コレクションの行一覧: 先頭が既定 (-1)、続いてその種類の景品を
+ * レアリティ順 (UR→N) に並べる */
 static int gacha_collection_rows(int *ids, int cap)
 {
-    int i, n = 0;
+    int n = 0;
     if (n < cap) ids[n++] = -1;
-    for (i = 0; i < GACHA_PRIZE_COUNT && n < cap; i++)
-        if (g_gacha_prizes[i].kind == g_gacha_kind) ids[n++] = i;
+    n += gacha_sorted_ids(ids + n, cap - n, g_gacha_kind);
     return n;
 }
 
@@ -11299,11 +11399,13 @@ static void draw_gacha_bottom(void)
         int i, start, total;
         int ids[GACHA_PRIZE_COUNT], n = 0;
         if (g_gacha_page == GACHA_PAGE_EXCHANGE) {
-            for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-                if (g_gacha_prizes[i].rarity == GACHA_RARITY_UR)
-                    ids[n++] = i;
+            int all[GACHA_PRIZE_COUNT];
+            int m = gacha_sorted_ids(all, GACHA_PRIZE_COUNT, -1);
+            for (i = 0; i < m; i++)
+                if (g_gacha_prizes[all[i]].rarity == GACHA_RARITY_UR)
+                    ids[n++] = all[i];
         } else {
-            for (i = 0; i < GACHA_PRIZE_COUNT; i++) ids[n++] = i;
+            n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, -1);
         }
         total = n;
         if (g_gacha_sel < g_gacha_scroll) g_gacha_scroll = g_gacha_sel;
@@ -11347,9 +11449,7 @@ static void draw_gacha_bottom(void)
             int equipped, owned;
             draw_plate(GACHA_ROW_X, y, GACHA_ROW_W, GACHA_ROW_H, sel);
             if (id < 0) {
-                equipped = g_gacha.equip[g_gacha_kind] < 0 &&
-                           !(g_gacha_kind == GACHA_KIND_CPU &&
-                             g_gacha.cpu_per_seat);
+                equipped = g_gacha.equip[g_gacha_kind] < 0;
                 draw_text_vcenter(GACHA_ROW_X + 12,
                                   y + GACHA_ROW_H / 2.0f, 0.46f,
                                   COL_DIM_TEXT, "既定");
@@ -11368,10 +11468,7 @@ static void draw_gacha_bottom(void)
                 continue;
             }
             owned = gacha_is_owned(&g_gacha, id);
-            equipped = g_gacha.equip[g_gacha_kind] == id ||
-                       (g_gacha_kind == GACHA_KIND_CPU &&
-                        g_gacha.cpu_per_seat &&
-                        g_gacha.cpu_seat[g_gacha_seat] == id);
+            equipped = g_gacha.equip[g_gacha_kind] == id;
             draw_text_vcenter(GACHA_ROW_X + 12, y + GACHA_ROW_H / 2.0f,
                               0.46f,
                               gacha_rarity_color(
@@ -11419,10 +11516,7 @@ static void gacha_collection_activate(void)
     if (g_gacha_sel < 0 || g_gacha_sel >= n) return;
     id = ids[g_gacha_sel];
     if (id < 0) {
-        if (g_gacha_kind == GACHA_KIND_CPU && g_gacha.cpu_per_seat)
-            g_gacha.cpu_seat[g_gacha_seat] = -1;
-        else
-            g_gacha.equip[g_gacha_kind] = -1;
+        g_gacha.equip[g_gacha_kind] = -1;
         if (g_gacha_kind == GACHA_KIND_VOICE) g_voice_id = 0;
         gacha_apply_equip();
         gacha_save_file();
@@ -11447,20 +11541,12 @@ static void gacha_collection_activate(void)
                  g_gacha_prizes[id].name);
         return;
     }
-    if (g_gacha_kind == GACHA_KIND_CPU && g_gacha.cpu_per_seat) {
-        g_gacha.cpu_seat[g_gacha_seat] =
-            g_gacha.cpu_seat[g_gacha_seat] == id ? -1 : id;
-    } else {
-        gacha_toggle_equip(&g_gacha, id);
-    }
+    gacha_toggle_equip(&g_gacha, id);
     gacha_apply_equip();
     gacha_save_file();
     snprintf(g_gacha_note, sizeof(g_gacha_note), "%s「%s」%s",
              gacha_kind_name(g_gacha_kind), g_gacha_prizes[id].name,
-             g_gacha.equip[g_gacha_kind] == id ||
-                     (g_gacha_kind == GACHA_KIND_CPU &&
-                      g_gacha.cpu_per_seat &&
-                      g_gacha.cpu_seat[g_gacha_seat] == id)
+             g_gacha.equip[g_gacha_kind] == id
                  ? "を装備しました"
                  : "の装備を外しました");
     play_se(SE_HYOSHIGI);
@@ -11525,28 +11611,33 @@ static void update_gacha(u32 down, int touch_down, int tx, int ty)
             return;
         }
         if (down & KEY_DUP)
-            g_gacha_sel = (g_gacha_sel + GACHA_PRIZE_COUNT - 1) %
-                          GACHA_PRIZE_COUNT;
+            g_gacha_sel = (g_gacha_sel + GACHA_ACTIVE_PRIZE_COUNT - 1) %
+                          GACHA_ACTIVE_PRIZE_COUNT;
         if (down & KEY_DDOWN)
-            g_gacha_sel = (g_gacha_sel + 1) % GACHA_PRIZE_COUNT;
+            g_gacha_sel = (g_gacha_sel + 1) % GACHA_ACTIVE_PRIZE_COUNT;
         if (down & KEY_L)
             g_gacha_sel = g_gacha_sel >= 8 ? g_gacha_sel - 8 : 0;
         if (down & KEY_R)
-            g_gacha_sel = g_gacha_sel + 8 < GACHA_PRIZE_COUNT
+            g_gacha_sel = g_gacha_sel + 8 < GACHA_ACTIVE_PRIZE_COUNT
                               ? g_gacha_sel + 8
-                              : GACHA_PRIZE_COUNT - 1;
-        if (row >= 0 && g_gacha_scroll + row < GACHA_PRIZE_COUNT) {
+                              : GACHA_ACTIVE_PRIZE_COUNT - 1;
+        if (row >= 0 &&
+            g_gacha_scroll + row < GACHA_ACTIVE_PRIZE_COUNT) {
             if (g_gacha_sel == g_gacha_scroll + row) down |= KEY_A;
             else g_gacha_sel = g_gacha_scroll + row;
         }
         if (down & KEY_A) {
-            if (g_gacha_prizes[g_gacha_sel].rarity ==
-                GACHA_RARITY_UR) {
-                g_gacha.pickup_id = g_gacha_sel;
+            int ids[GACHA_PRIZE_COUNT];
+            int n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, -1);
+            int sel_id = g_gacha_sel >= 0 && g_gacha_sel < n
+                             ? ids[g_gacha_sel] : -1;
+            if (sel_id >= 0 &&
+                g_gacha_prizes[sel_id].rarity == GACHA_RARITY_UR) {
+                g_gacha.pickup_id = sel_id;
                 gacha_save_file();
                 snprintf(g_gacha_note, sizeof(g_gacha_note),
                          "ピックアップを「%s」にしました",
-                         g_gacha_prizes[g_gacha_sel].name);
+                         g_gacha_prizes[sel_id].name);
                 play_se(SE_HYOSHIGI);
             } else {
                 snprintf(g_gacha_note, sizeof(g_gacha_note),
@@ -11563,30 +11654,20 @@ static void update_gacha(u32 down, int touch_down, int tx, int ty)
             g_gacha_sel = 3;
             return;
         }
-        if (down & KEY_L) {
-            g_gacha_kind = (g_gacha_kind + GACHA_KIND_COUNT - 1) %
-                           GACHA_KIND_COUNT;
+        if (down & (KEY_L | KEY_R)) {
+            /* CPUキャラを飛ばして種類を巡回する */
+            static const int kinds[5] = {
+                GACHA_KIND_VOICE, GACHA_KIND_TILE, GACHA_KIND_BUTTON,
+                GACHA_KIND_TITLE, GACHA_KIND_FELT
+            };
+            int idx = 0, i;
+            for (i = 0; i < 5; i++)
+                if (kinds[i] == g_gacha_kind) idx = i;
+            idx = (idx + ((down & KEY_R) ? 1 : 4)) % 5;
+            g_gacha_kind = kinds[idx];
             g_gacha_sel = 0;
             g_gacha_scroll = 0;
             g_gacha_preview_id = -1;
-        }
-        if (down & KEY_R) {
-            g_gacha_kind = (g_gacha_kind + 1) % GACHA_KIND_COUNT;
-            g_gacha_sel = 0;
-            g_gacha_scroll = 0;
-            g_gacha_preview_id = -1;
-        }
-        if (g_gacha_kind == GACHA_KIND_CPU &&
-            (down & (KEY_DLEFT | KEY_DRIGHT)))
-            g_gacha_seat = (g_gacha_seat +
-                            ((down & KEY_DRIGHT) ? 1 : 2)) % 3;
-        if (down & KEY_X && g_gacha_kind == GACHA_KIND_CPU) {
-            g_gacha.cpu_per_seat = !g_gacha.cpu_per_seat;
-            gacha_apply_equip();
-            gacha_save_file();
-            snprintf(g_gacha_note, sizeof(g_gacha_note),
-                     "CPUキャラ: %s",
-                     g_gacha.cpu_per_seat ? "席ごとに別" : "全員同じ");
         }
         if (down & KEY_DUP) g_gacha_sel = (g_gacha_sel + n - 1) % n;
         if (down & KEY_DDOWN) g_gacha_sel = (g_gacha_sel + 1) % n;
@@ -11665,10 +11746,14 @@ static void update_gacha(u32 down, int touch_down, int tx, int ty)
         break;
     }
     case GACHA_PAGE_EXCHANGE: {
-        int ids[6], n = 0, i;
-        for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-            if (g_gacha_prizes[i].rarity == GACHA_RARITY_UR)
-                ids[n++] = i;
+        int ids[GACHA_PRIZE_COUNT], n = 0, i;
+        {
+            int all[GACHA_PRIZE_COUNT];
+            int m = gacha_sorted_ids(all, GACHA_PRIZE_COUNT, -1);
+            for (i = 0; i < m; i++)
+                if (g_gacha_prizes[all[i]].rarity == GACHA_RARITY_UR)
+                    ids[n++] = all[i];
+        }
         if (down & KEY_B) {
             g_gacha_page = GACHA_PAGE_MAIN;
             g_gacha_sel = 6;
@@ -12786,7 +12871,8 @@ static void multi_action_msg(void)
                                  ? "ダブル" : ""),
                       tile);
         play_se_delayed(SE_RIICHI, 12);
-        play_call_voice(g_multi.open_riichi[g_multi.last_actor]
+        play_call_voice(g_multi.last_actor,
+                        g_multi.open_riichi[g_multi.last_actor]
                             ? (g_multi.double_riichi[g_multi.last_actor]
                                    ? "オープンダブルリーチ"
                                    : "オープンリーチ")
@@ -12795,10 +12881,10 @@ static void multi_action_msg(void)
         break;
     case MJM_ACT_PON:
         multi_set_msg("%sがポン！ %s", name, tile);
-        play_call_voice("ポン"); break;
+        play_call_voice(g_multi.last_actor, "ポン"); break;
     case MJM_ACT_CHI:
         multi_set_msg("%sがチー！ %s", name, tile);
-        play_call_voice("チー"); break;
+        play_call_voice(g_multi.last_actor, "チー"); break;
     case MJM_ACT_KAN: {
         const char *kind = "カン";
         int i;
@@ -12810,11 +12896,13 @@ static void multi_action_msg(void)
             else if (m->kind == SIM_MELD_KAN_OPEN) kind = "大明槓";
         }
         multi_set_msg("%sが%s！ %s", name, kind, tile);
-        play_call_voice("カン");
+        play_call_voice(g_multi.last_actor, "カン");
         break;
     }
     case MJM_ACT_KITA:
-        multi_set_msg("%sが北を抜いた", name); break;
+        multi_set_msg("%sが北を抜いた", name);
+        play_call_voice(g_multi.last_actor, "北抜き"); /* 「ペイ」 */
+        break;
     case MJM_ACT_RON: multi_set_msg("ロン！"); break;
     case MJM_ACT_TSUMO: multi_set_msg("%sのツモ！", name); break;
     case MJM_ACT_RYUUKYOKU: multi_set_msg("流局"); break;
@@ -14200,6 +14288,7 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
 static void play_result_row_sound(int multi, int idx)
 {
     static ResultRow rows[RESULT_MAX_ROWS];
+    static int owners[RESULT_MAX_ROWS];
     int n = 0, p;
     if (!g_voice_on || g_se_volume <= 0) {
         play_se(SE_DAHAI);
@@ -14207,14 +14296,22 @@ static void play_result_row_sound(int multi, int idx)
     }
     if (multi) {
         for (p = 0; p < g_multi.players && n < RESULT_MAX_ROWS; p++)
-            if (g_multi.winner_mask & (1 << p))
-                n += multi_result_rows(p, rows + n,
-                                       RESULT_MAX_ROWS - n);
+            if (g_multi.winner_mask & (1 << p)) {
+                int m = multi_result_rows(p, rows + n,
+                                          RESULT_MAX_ROWS - n);
+                int i;
+                for (i = 0; i < m; i++) owners[n + i] = p;
+                n += m;
+            }
     } else {
+        int i;
         n = build_result_rows(rows, RESULT_MAX_ROWS);
+        for (i = 0; i < n; i++)
+            owners[i] = g_game.winner == 0 && !g_watch ? 0
+                        : g_game.winner == 0 ? 2 : 1;
     }
     if (idx >= 0 && idx < n)
-        play_voice_row(rows[idx].name);
+        play_voice_row_actor(owners[idx], rows[idx].name);
     else
         play_se(SE_DAHAI);
 }

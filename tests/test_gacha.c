@@ -15,11 +15,13 @@ int main(void)
 
     /* 景品128個の内訳 (先頭44個はモックv2、v1.28.2で84個追加) */
     CHECK(GACHA_PRIZE_COUNT == 128);
-    CHECK(gacha_rarity_count(GACHA_RARITY_UR) == 12);
-    CHECK(gacha_rarity_count(GACHA_RARITY_SSR) == 20);
-    CHECK(gacha_rarity_count(GACHA_RARITY_SR) == 28);
-    CHECK(gacha_rarity_count(GACHA_RARITY_R) == 36);
-    CHECK(gacha_rarity_count(GACHA_RARITY_N) == 32);
+    /* CPU22個は景品から除外 (現行106個) */
+    CHECK(GACHA_ACTIVE_PRIZE_COUNT == 106);
+    CHECK(gacha_rarity_count(GACHA_RARITY_UR) == 10);
+    CHECK(gacha_rarity_count(GACHA_RARITY_SSR) == 17);
+    CHECK(gacha_rarity_count(GACHA_RARITY_SR) == 23);
+    CHECK(gacha_rarity_count(GACHA_RARITY_R) == 30);
+    CHECK(gacha_rarity_count(GACHA_RARITY_N) == 26);
     for (i = 0; i < GACHA_PRIZE_COUNT; i++)
         kind_count[g_gacha_prizes[i].kind]++;
     CHECK(kind_count[GACHA_KIND_VOICE] == 8);
@@ -114,7 +116,7 @@ int main(void)
     {
         int ur = 0, pick = 0;
         gacha_init(&s, 999);
-        s.pickup_id = 4; /* 黒猫の化身 */
+        s.pickup_id = 3; /* 雀神 */
         for (i = 0; i < 200000 && ur < 400; i++) {
             s.pity = GACHA_PITY_LIMIT - 1; /* SSR以上確定枠で回す */
             s.jantama = GACHA_JANTAMA_MAX;
@@ -122,7 +124,7 @@ int main(void)
             if (g_gacha_prizes[r[0].prize_id].rarity ==
                 GACHA_RARITY_UR) {
                 ur++;
-                if (r[0].prize_id == 4) pick++;
+                if (r[0].prize_id == 3) pick++;
             }
         }
         CHECK(ur >= 400);
@@ -227,17 +229,77 @@ int main(void)
         CHECK(gacha_is_owned(&t, 3) && !gacha_is_owned(&t, 100));
     }
 
-    /* CPU性格 */
+    /* CPU性格は景品廃止で常に既定50 */
     {
-        int ids[4] = { -1, 20, -1, 12 }; /* 亀田 / 朱音 */
+        int ids[4] = { -1, 20, -1, 12 };
         int a, d, rd, nk;
         gacha_set_cpu_personas(ids);
         gacha_cpu_persona(1, &a, &d, &rd, &nk);
-        CHECK(a == 25 && d == 90 && rd == 70 && nk == 30);
-        gacha_cpu_persona(2, &a, &d, &rd, &nk);
         CHECK(a == 50 && d == 50 && rd == 50 && nk == 50);
         gacha_cpu_persona(3, &a, &d, &rd, &nk);
-        CHECK(a == 95 && d == 20);
+        CHECK(a == 50 && d == 50 && rd == 50 && nk == 50);
+    }
+
+    /* レアリティ順一覧 (コレクション・景品一覧) */
+    {
+        int ids[GACHA_PRIZE_COUNT];
+        int n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, -1);
+        CHECK(n == GACHA_ACTIVE_PRIZE_COUNT);
+        for (i = 1; i < n; i++)
+            CHECK(g_gacha_prizes[ids[i - 1]].rarity >=
+                  g_gacha_prizes[ids[i]].rarity);
+        for (i = 0; i < n; i++)
+            CHECK(g_gacha_prizes[ids[i]].kind != GACHA_KIND_CPU);
+        n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, GACHA_KIND_TILE);
+        CHECK(n == 27);
+        for (i = 1; i < n; i++)
+            CHECK(g_gacha_prizes[ids[i - 1]].rarity >=
+                  g_gacha_prizes[ids[i]].rarity);
+    }
+
+    /* CPU景品は引けず、交換・装備もできない */
+    {
+        gacha_init(&s, 20261227);
+        s.jantama = GACHA_JANTAMA_MAX;
+        s.exchange_pulls = GACHA_EXCHANGE_PULLS;
+        CHECK(gacha_exchange_ur(&s, 4, r) == 0); /* 黒猫の化身 */
+        s.owned[0] |= 1ULL << 4;
+        CHECK(gacha_toggle_equip(&s, 4) == -2);
+        for (i = 0; i < 20000; i++) {
+            s.pity = 0;
+            s.jantama = GACHA_JANTAMA_MAX;
+            CHECK(gacha_pull(&s, 1, r) == 1);
+            CHECK(g_gacha_prizes[r[0].prize_id].kind !=
+                  GACHA_KIND_CPU);
+        }
+    }
+
+    /* CPU景品の削除補填: 全部所持で3,640玉、一度だけ */
+    {
+        GachaState t;
+        char buf[512];
+        uint64_t cpu_bits[2] = {0, 0};
+        for (i = 0; i < GACHA_PRIZE_COUNT; i++)
+            if (g_gacha_prizes[i].kind == GACHA_KIND_CPU)
+                cpu_bits[i >> 6] |= 1ULL << (i & 63);
+        snprintf(buf, sizeof(buf),
+                 "jantama=100\nowned=%llx\nowned2=%llx\n"
+                 "pickup=4\nequip=-1,-1,-1,-1,4,-1\n"
+                 "cpu_per_seat=1\ncpu_seat=4,12,20\n",
+                 (unsigned long long)cpu_bits[0],
+                 (unsigned long long)cpu_bits[1]);
+        gacha_parse(&t, buf);
+        CHECK(t.cpu_comp_paid == 3640);
+        CHECK(t.jantama == 100 + 3640);
+        CHECK(t.owned[0] == 0 && t.owned[1] == 0);
+        CHECK(t.equip[GACHA_KIND_CPU] == -1 && t.cpu_per_seat == 0);
+        CHECK(t.cpu_seat[0] == -1 && t.pickup_id == 0);
+        CHECK(gacha_owned_count(&t) == 0);
+        /* 保存して読み直しても二重に払わない */
+        CHECK(gacha_serialize(&t, buf, sizeof(buf)) > 0);
+        gacha_parse(&t, buf);
+        CHECK(t.cpu_comp_paid == 0);
+        CHECK(t.jantama == 100 + 3640);
     }
 
     printf("test_gacha: %d checks, %d failures\n", checks, fails);

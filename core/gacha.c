@@ -301,11 +301,31 @@ int gacha_refund(int rarity)
     return refunds[rarity];
 }
 
+int gacha_prize_active(int prize_id)
+{
+    return prize_id >= 0 && prize_id < GACHA_PRIZE_COUNT &&
+           g_gacha_prizes[prize_id].kind != GACHA_KIND_CPU;
+}
+
+int gacha_sorted_ids(int *ids, int cap, int kind)
+{
+    int rarity, i, n = 0;
+    if (!ids || cap <= 0) return 0;
+    for (rarity = GACHA_RARITY_UR; rarity >= GACHA_RARITY_N; rarity--)
+        for (i = 0; i < GACHA_PRIZE_COUNT && n < cap; i++)
+            if (gacha_prize_active(i) &&
+                g_gacha_prizes[i].rarity == rarity &&
+                (kind < 0 || g_gacha_prizes[i].kind == kind))
+                ids[n++] = i;
+    return n;
+}
+
 int gacha_rarity_count(int rarity)
 {
     int i, n = 0;
     for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-        if (g_gacha_prizes[i].rarity == rarity) n++;
+        if (gacha_prize_active(i) &&
+            g_gacha_prizes[i].rarity == rarity) n++;
     return n;
 }
 
@@ -332,6 +352,7 @@ void gacha_init(GachaState *s, uint32_t seed)
     memset(s, 0, sizeof(*s));
     s->pickup_id = 0; /* ずんだもん */
     s->voice_owned = 1;
+    s->cpu_compensated = 1; /* 新規は補填不要。旧保存は parse で判定 */
     for (i = 0; i < GACHA_KIND_COUNT; i++) s->equip[i] = -1;
     for (i = 0; i < 3; i++) s->cpu_seat[i] = -1;
     s->seed = seed ? seed : 0x9E3779B9u;
@@ -363,7 +384,7 @@ int gacha_owned_count(const GachaState *s)
 {
     int i, n = 0;
     for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-        if (gacha_is_owned(s, i)) n++;
+        if (gacha_prize_active(i) && gacha_is_owned(s, i)) n++;
     return n;
 }
 
@@ -388,13 +409,13 @@ static int roll_prize(GachaState *s, int rarity)
 {
     int ids[GACHA_PRIZE_COUNT], n = 0, i;
     /* UR枠の50%はピックアップ */
-    if (rarity == GACHA_RARITY_UR && s->pickup_id >= 0 &&
-        s->pickup_id < GACHA_PRIZE_COUNT &&
+    if (rarity == GACHA_RARITY_UR && gacha_prize_active(s->pickup_id) &&
         g_gacha_prizes[s->pickup_id].rarity == GACHA_RARITY_UR &&
         rng_below(s, 2) == 0)
         return s->pickup_id;
     for (i = 0; i < GACHA_PRIZE_COUNT; i++)
-        if (g_gacha_prizes[i].rarity == rarity) ids[n++] = i;
+        if (gacha_prize_active(i) &&
+            g_gacha_prizes[i].rarity == rarity) ids[n++] = i;
     return ids[rng_below(s, n)];
 }
 
@@ -440,8 +461,7 @@ int gacha_pull(GachaState *s, int count, GachaResult *out)
 
 int gacha_exchange_ur(GachaState *s, int prize_id, GachaResult *out)
 {
-    if (!s || !out || prize_id < 0 || prize_id >= GACHA_PRIZE_COUNT)
-        return 0;
+    if (!s || !out || !gacha_prize_active(prize_id)) return 0;
     if (g_gacha_prizes[prize_id].rarity != GACHA_RARITY_UR) return 0;
     if (s->exchange_pulls < GACHA_EXCHANGE_PULLS) return 0;
     s->exchange_pulls -= GACHA_EXCHANGE_PULLS;
@@ -452,7 +472,7 @@ int gacha_exchange_ur(GachaState *s, int prize_id, GachaResult *out)
 int gacha_toggle_equip(GachaState *s, int prize_id)
 {
     int kind;
-    if (!s || prize_id < 0 || prize_id >= GACHA_PRIZE_COUNT) return -2;
+    if (!s || !gacha_prize_active(prize_id)) return -2;
     if (!gacha_is_owned(s, prize_id)) return -2;
     kind = g_gacha_prizes[prize_id].kind;
     s->equip[kind] = s->equip[kind] == prize_id ? -1 : prize_id;
@@ -477,14 +497,14 @@ int gacha_serialize(const GachaState *s, char *buf, size_t cap)
         "jantama=%d\npity=%d\nexchange=%d\ntotal=%d\npickup=%d\n"
         "owned=%llx\nowned2=%llx\nvoice_owned=%d\n"
         "equip=%d,%d,%d,%d,%d,%d\ncpu_per_seat=%d\ncpu_seat=%d,%d,%d\n"
-        "seed=%u\ndaily=%d\n",
+        "cpu_comp=%d\nseed=%u\ndaily=%d\n",
         s->jantama, s->pity, s->exchange_pulls, s->total_pulls,
         s->pickup_id, (unsigned long long)s->owned[0],
         (unsigned long long)s->owned[1], s->voice_owned,
         s->equip[0], s->equip[1], s->equip[2], s->equip[3],
         s->equip[4], s->equip[5], s->cpu_per_seat,
         s->cpu_seat[0], s->cpu_seat[1], s->cpu_seat[2],
-        (unsigned)s->seed, s->daily);
+        s->cpu_compensated, (unsigned)s->seed, s->daily);
     if (n < 0) return 0;
     if ((size_t)n >= cap) return (int)cap - 1;
     return n;
@@ -515,6 +535,7 @@ void gacha_parse(GachaState *s, const char *text)
     if (!s) return;
     gacha_init(s, 0x9E3779B9u);
     if (!text) return;
+    s->cpu_compensated = 0; /* cpu_comp 行が無い旧保存は補填対象 */
     p = text;
     while (*p) {
         const char *eol = strchr(p, '\n');
@@ -533,7 +554,7 @@ void gacha_parse(GachaState *s, const char *text)
             s->total_pulls = clampi(atoi(line + 6), 0, 1000000);
         else if (!strncmp(line, "pickup=", 7)) {
             int v = atoi(line + 7);
-            if (v >= 0 && v < GACHA_PRIZE_COUNT &&
+            if (gacha_prize_active(v) &&
                 g_gacha_prizes[v].rarity == GACHA_RARITY_UR)
                 s->pickup_id = v;
         } else if (!strncmp(line, "owned2=", 7)) {
@@ -559,13 +580,32 @@ void gacha_parse(GachaState *s, const char *text)
                         v[i] >= 0 && v[i] < GACHA_PRIZE_COUNT &&
                         g_gacha_prizes[v[i]].kind == GACHA_KIND_CPU
                         ? v[i] : -1;
-        } else if (!strncmp(line, "seed=", 5)) {
+        } else if (!strncmp(line, "cpu_comp=", 9))
+            s->cpu_compensated = !!atoi(line + 9);
+        else if (!strncmp(line, "seed=", 5)) {
             uint32_t v = (uint32_t)strtoul(line + 5, NULL, 10);
             if (v) s->seed = v;
         } else if (!strncmp(line, "daily=", 6))
             s->daily = clampi(atoi(line + 6), 0, 99999999);
         if (!eol) break;
         p = eol + 1;
+    }
+    /* CPU景品の削除補填: 所持していたCPU景品を重複変換レートで
+     * 雀玉に換え、所持・装備・ピックアップから外す。一度だけ。 */
+    if (!s->cpu_compensated) {
+        int i, paid = 0;
+        for (i = 0; i < GACHA_PRIZE_COUNT; i++) {
+            if (g_gacha_prizes[i].kind != GACHA_KIND_CPU) continue;
+            if (gacha_is_owned(s, i))
+                paid += gacha_refund(g_gacha_prizes[i].rarity);
+            s->owned[i >> 6] &= ~(1ULL << (i & 63));
+        }
+        s->cpu_comp_paid = gacha_add(s, paid);
+        s->cpu_compensated = 1;
+        s->equip[GACHA_KIND_CPU] = -1;
+        s->cpu_per_seat = 0;
+        s->cpu_seat[0] = s->cpu_seat[1] = s->cpu_seat[2] = -1;
+        if (!gacha_prize_active(s->pickup_id)) s->pickup_id = 0;
     }
     /* 未所持の装備は既定へ戻す (壊れた保存への防御) */
     {
@@ -587,12 +627,8 @@ static int g_persona_ids[4] = { -1, -1, -1, -1 };
 void gacha_set_cpu_personas(const int prize_ids[4])
 {
     int i;
-    for (i = 0; i < 4; i++) {
-        int id = prize_ids ? prize_ids[i] : -1;
-        g_persona_ids[i] =
-            id >= 0 && id < GACHA_PRIZE_COUNT &&
-            g_gacha_prizes[id].kind == GACHA_KIND_CPU ? id : -1;
-    }
+    (void)prize_ids; /* CPU景品は廃止。性格は常に既定50 */
+    for (i = 0; i < 4; i++) g_persona_ids[i] = -1;
 }
 
 void gacha_cpu_persona(int player, int *attack, int *defense,
