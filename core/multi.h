@@ -160,6 +160,8 @@ int mjm_dora_count(const MjmGame *g, int player);
 int mjm_aka_count(const MjmGame *g, int player);
 
 int mjm_can_tsumo(const MjmGame *g, SimResult *out);
+/* 役満状態: 0=なし 1=チャンス (状況次第) 2=確定 (どう上がっても役満) */
+int mjm_yakuman_state(const MjmGame *g, int player);
 int mjm_can_riichi(const MjmGame *g);
 int mjm_riichi_discards(const MjmGame *g, int out[34]);
 int mjm_discard(MjmGame *g, int tile);

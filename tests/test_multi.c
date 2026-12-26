@@ -332,6 +332,38 @@ int main(void)
         CHECK(m.last_action == MJM_ACT_DISCARD);
         CHECK(m.last_actor == 0);
     }
+    /* 役満チャンス/確定判定 */
+    {
+        MjmRules rules; MjmGame m; int i;
+        static const int kokushi[13] =
+            { 0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33 };
+        memset(&rules, 0, sizeof(rules));
+        rules.players = 4; rules.dora_display = 0; rules.shibari = 1;
+        rules.local_yaku_mask = MJ_LOCAL_ALL;
+        mjm_setup(&m, &rules, 777u);
+        m.dora_count = 0;
+        memset(m.hand, 0, sizeof(m.hand));
+        memset(m.meld_count, 0, sizeof(m.meld_count));
+        memset(m.riichi, 0, sizeof(m.riichi));
+        memset(m.discard_count, 0, sizeof(m.discard_count));
+        memset(m.discarded_mask, 0, sizeof(m.discarded_mask));
+        /* 国士無双13面待ち = どう上がっても役満 */
+        for (i = 0; i < 13; i++) m.hand[0][kokushi[i]] = 1;
+        CHECK(mjm_yakuman_state(&m, 0) == 2);
+        /* ツモり四暗刻 (シャンポン): ロンは対々和止まり = チャンス */
+        memset(m.hand[0], 0, sizeof(m.hand[0]));
+        m.hand[0][0] = 3; m.hand[0][9] = 3; m.hand[0][18] = 3;
+        m.hand[0][27] = 2; m.hand[0][31] = 2;
+        CHECK(mjm_yakuman_state(&m, 0) == 1);
+        /* 通常の聴牌 = なし */
+        memset(m.hand[0], 0, sizeof(m.hand[0]));
+        m.hand[0][0] = m.hand[0][1] = m.hand[0][2] = 1;
+        m.hand[0][3] = m.hand[0][4] = m.hand[0][5] = 1;
+        m.hand[0][6] = m.hand[0][7] = m.hand[0][8] = 1;
+        m.hand[0][9] = m.hand[0][10] = m.hand[0][11] = 1;
+        m.hand[0][27] = 1;
+        CHECK(mjm_yakuman_state(&m, 0) == 0);
+    }
     test_kita();
     test_deal_bias();
     test_players(4, 1000u);

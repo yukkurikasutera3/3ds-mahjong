@@ -170,8 +170,14 @@ int mjg_max_copies(const MjGame *g)
     return clamp_copies(g->honors, g->copies);
 }
 
-static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
-                     int win_tile, int is_tsumo, MjEvalResult *out)
+static int eval_hand(const MjGame *g, int player,
+                     const int counts[MJ_RANKS],
+                     int win_tile, int is_tsumo, MjEvalResult *out);
+/* hypo=1 は役満チャンス/確定判定用の仮和了 (裏ドラ・一発・状況役なし) */
+static int eval_hand_ex(const MjGame *g, int player,
+                        const int counts[MJ_RANKS],
+                        int win_tile, int is_tsumo, MjEvalResult *out,
+                        int hypo)
 {
     MjHand h;
     MjEvalContext ctx;
@@ -294,6 +300,14 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
                                MJ_COPIES_MAX);
         if (is_tsumo || !g->pending_chankan) visible--;
         ctx.keppai_visible = visible < 0 ? 0 : visible;
+    }
+    if (hypo) {
+        ctx.ippatsu = ctx.chankan = ctx.haitei = ctx.houtei = 0;
+        ctx.tenhou = ctx.chiihou = ctx.rinshan = 0;
+        ctx.tsubame_gaeshi = ctx.kanburi = ctx.renhou = 0;
+        ctx.first_turn_kan = 0;
+        ctx.uradora_count = 0;
+        ctx.ura_ind_count = 0;
     }
     /* 役なし・合計0翻以下 (マイナス自作役込み) は han=0 で返る */
     if (!mj_evaluate(&h, &ctx, out) || out->han <= 0) return 0;
@@ -918,6 +932,62 @@ void mjg_next_round(MjGame *g, int dealer, unsigned seed)
 {
     if (!g) return;
     start_round(g, dealer, seed);
+}
+
+static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
+                     int win_tile, int is_tsumo, MjEvalResult *out)
+{
+    return eval_hand_ex(g, player, counts, win_tile, is_tsumo, out, 0);
+}
+
+/* 役満チャンス/確定判定。0=なし 1=チャンス 2=確定 (3・4人と同仕様) */
+int mjg_yakuman_state(const MjGame *g, int player)
+{
+    int waits[MJ_RANKS], i, total = 0, any_win = 0;
+    int all_yakuman = 1, any_chance = 0, furiten, ura_max = 0, max_count = 0;
+    if (!g || !valid_player(player)) return 0;
+    for (i = 0; i < MJ_RANKS; i++) {
+        total += g->hands[player][i];
+        if (g->hands[player][i] > max_count)
+            max_count = g->hands[player][i];
+    }
+    if (total != 13 - 3 * clamp_count(g->meld_count[player], 4)) return 0;
+    if (!mj_waits_ex(g->hands[player],
+                     clamp_count(g->meld_count[player], 4),
+                     mjg_max_copies(g), waits))
+        return 0;
+    furiten = mjg_is_furiten(g, player);
+    if (g->riichi[player]) {
+        int dn = clamp_count(g->dora_indicator_count,
+                             MJG_MAX_DORA_INDICATORS);
+        ura_max = dn * (max_count > 4 ? 4 : max_count);
+    }
+    for (i = 0; i < MJ_RANKS; i++) {
+        int method;
+        if (!waits[i]) continue;
+        for (method = 0; method < 2; method++) {
+            int counts[MJ_RANKS];
+            MjEvalResult r;
+            int yakuman;
+            if (method == 0 && furiten) continue;
+            memcpy(counts, g->hands[player], sizeof(counts));
+            counts[i]++;
+            if (!eval_hand_ex(g, player, counts, i, method, &r, 1))
+                continue;
+            any_win = 1;
+            yakuman = r.yakuman_count > 0 || r.han >= 13;
+            if (!yakuman) {
+                all_yakuman = 0;
+                if (r.han + (g->ippatsu[player] ? 1 : 0) + ura_max >= 13)
+                    any_chance = 1;
+            } else {
+                any_chance = 1;
+            }
+        }
+    }
+    if (!any_win) return 0;
+    if (all_yakuman) return 2;
+    return any_chance ? 1 : 0;
 }
 
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out)

@@ -263,6 +263,8 @@ void mjg_next_round(MjGame *g, int dealer, unsigned seed);
 void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo);
 
 int mjg_can_tsumo(const MjGame *g, MjEvalResult *out);
+/* 役満状態: 0=なし 1=チャンス (状況次第) 2=確定 (どう上がっても役満) */
+int mjg_yakuman_state(const MjGame *g, int player);
 int mjg_can_ron(const MjGame *g, MjEvalResult *out);
 int mjg_can_riichi(const MjGame *g);
 int mjg_declare_riichi(MjGame *g, int *out_rank);

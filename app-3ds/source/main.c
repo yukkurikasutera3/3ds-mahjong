@@ -60,6 +60,7 @@
 #include "replay.h"
 #include "multi.h"
 #include "updater.h"
+#include "feedback.h"
 #include "bgm.h"
 #include "se.h"
 #include "voice.h"
@@ -746,8 +747,11 @@ static const float btn_img_h[12] = { 42, 42, 42, 42, 42, 42, 42, 32, 32, 32, 32,
 
 /* 画像ボタンを描く。判定矩形 = 画像矩形 (x,y,w*scale,h*scale)。
  * 無効時はグレーの tint でグレーアウト。シート未読込なら 0 を返す
- * (呼び出し側で従来のテキストボタンにフォールバック)。 */
-static int draw_img_button(float x, float y, int idx, int enabled, float scale)
+ * (呼び出し側で従来のテキストボタンにフォールバック)。
+ * bp は色替えに使うボタン景品 (NULL=既定色)。装備サンプルでは
+ * 候補景品を渡し、実際の Neon ボタン画像へ tint して見せる。 */
+static int draw_img_button_prize(float x, float y, int idx, int enabled,
+                                 float scale, const GachaPrize *bp)
 {
     C2D_Image img;
     C2D_ImageTint tint;
@@ -758,11 +762,9 @@ static int draw_img_button(float x, float y, int idx, int enabled, float scale)
     if (idx >= (int)C2D_SpriteSheetCount(g_buttons)) return 0;
     img = C2D_SpriteSheetGetImage(g_buttons, idx);
     if (enabled) {
-        /* 装備中のボタン色で色味を替える */
-        const GachaPrize *bp = gacha_equip_prize(GACHA_KIND_BUTTON);
         if (bp)
             C2D_PlainImageTint(&tint,
-                g_gacha.equip[GACHA_KIND_BUTTON] == 2
+                bp == &g_gacha_prizes[2]
                     ? gacha_rainbow_color(x, y)
                     : gacha_rgb_color(bp->rgb), 0.45f);
         else
@@ -774,6 +776,13 @@ static int draw_img_button(float x, float y, int idx, int enabled, float scale)
     }
     C2D_DrawImageAt(img, x, y, 0.5f, &tint, scale, scale);
     return 1;
+}
+
+static int draw_img_button(float x, float y, int idx, int enabled, float scale)
+{
+    /* 装備中のボタン色で色味を替える */
+    return draw_img_button_prize(x, y, idx, enabled, scale,
+                                 gacha_equip_prize(GACHA_KIND_BUTTON));
 }
 
 /* ロン/鳴き判断のボタン列。描画とタッチ判定で同じ配置を使う。
@@ -5860,6 +5869,88 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
     }
 }
 
+/* ---------- 役満チャンス/確定演出 ----------
+ * 下画面・手牌のすぐ上に筆文字をまっすぐ大きく出し、下の文章は
+ * 付けず、約1.5秒 (90フレーム) で消える。状態が上がった瞬間だけ
+ * 出す。判定は core (mjg_/mjm_yakuman_state): チャンスは状況次第
+ * (ツモり四暗刻・数え役満チャンス等)、確定はどう上がっても役満。
+ * CPUはオープンリーチ時だけ判定する (手牌が漏れない)。 */
+static int g_yakuman_prev = 0;
+static int g_yakuman_show = 0;
+static int g_yakuman_until = 0;
+static unsigned g_yakuman_hash = 0;
+
+static unsigned yakuman_hash_mix(unsigned h, int v)
+{
+    return (h ^ (unsigned)(v + 0x9e37)) * 16777619u;
+}
+
+static void yakuman_update(int state, unsigned hash)
+{
+    if (hash == g_yakuman_hash) return;
+    g_yakuman_hash = hash;
+    if (state > g_yakuman_prev) {
+        g_yakuman_show = state;
+        g_yakuman_until = g_frame_counter + 90;
+        play_se(SE_TAIKO);
+    }
+    g_yakuman_prev = state;
+}
+
+static void draw_yakuman_banner(void)
+{
+    int remain, alpha, i;
+    const char *label;
+    u32 main_col, edge_col;
+    float scale, y;
+    if (!g_yakuman_show || g_frame_counter >= g_yakuman_until) return;
+    remain = g_yakuman_until - g_frame_counter;
+    alpha = remain > 75 ? (90 - remain) * 255 / 15
+          : remain < 15 ? remain * 255 / 15 : 255;
+    if (alpha < 0) alpha = 0;
+    if (alpha > 255) alpha = 255;
+    label = g_yakuman_show >= 2 ? "役満確定" : "役満チャンス";
+    scale = g_yakuman_show >= 2 ? 1.7f : 1.45f;
+    y = HAND_Y - 52;
+    main_col = g_yakuman_show >= 2
+        ? C2D_Color32(0xFF, 0x5A, 0x3A, alpha)
+        : C2D_Color32(0xFF, 0xD7, 0x5E, alpha);
+    edge_col = C2D_Color32(0x20, 0x10, 0x08, alpha);
+    /* 縁取り (まっすぐ、傾けない) */
+    for (i = 0; i < 8; i++) {
+        static const int off[8][2] = {
+            { -2, 0 }, { 2, 0 }, { 0, -2 }, { 0, 2 },
+            { -2, -2 }, { 2, -2 }, { -2, 2 }, { 2, 2 }
+        };
+        draw_head_center(160 + off[i][0], y + off[i][1], scale,
+                         edge_col, "%s", label);
+    }
+    draw_head_center(160, y, scale, main_col, "%s", label);
+}
+
+/* 2人対局の役満状態 (自分優先、CPUはオープンリーチ時のみ) */
+static void yakuman_update_2p(void)
+{
+    MjGame *g = &g_game;
+    unsigned h = 2166136261u;
+    int i, state;
+    for (i = 0; i < MJ_RANKS; i++) {
+        h = yakuman_hash_mix(h, g->hands[0][i]);
+        h = yakuman_hash_mix(h, g->hands[1][i] * (g->open_riichi[1] ? 1 : 0));
+    }
+    h = yakuman_hash_mix(h, g->meld_count[0] * 10 + g->meld_count[1]);
+    h = yakuman_hash_mix(h, g->riichi[0] * 4 + g->ippatsu[0] * 2 +
+                            g->open_riichi[1]);
+    h = yakuman_hash_mix(h, g->dora_indicator_count * 100 +
+                            g->discard_count[0] * 10 + g->discard_count[1]);
+    h = yakuman_hash_mix(h, g->phase * 10 + g->turn);
+    if (h == g_yakuman_hash) return;
+    state = mjg_yakuman_state(g, 0);
+    if (!state && g->open_riichi[1])
+        state = mjg_yakuman_state(g, 1);
+    yakuman_update(state, h);
+}
+
 static void draw_game_bottom(void)
 {
     MjGame *g = &g_game;
@@ -6003,6 +6094,8 @@ static void draw_game_bottom(void)
 
     /* アシストパネルは最後に描く (配置上は他要素と重ならない) */
     draw_assist_panel(g, list, n);
+    yakuman_update_2p();
+    draw_yakuman_banner();
 }
 
 /* ---------- 描画: 結果 (v1.16 リメイク + 和了演出) ---------- */
@@ -11069,8 +11162,9 @@ static void gacha_draw_preview(int sel_id)
         sel_id >= 0 ? &g_gacha_prizes[sel_id] : NULL;
     const GachaPrize *eff[GACHA_KIND_COUNT];
     int k, i, owned = sel_id < 0 || gacha_is_owned(&g_gacha, sel_id);
-    float px = 208, py = 74, pw = 176, ph = 70;
-    float sx = px + 8, sy = py + 20, sw = pw - 16, sh = 42;
+    /* 右側の空きを埋める大きさで見せる (下端は操作説明の上まで) */
+    float px = 200, py = 74, pw = 184, ph = 138;
+    float sx = px + 8, sy = py + 22, sw = pw - 16, sh = 92;
     static const int ranks[5] = { 0, 3, 4, 7, 8 };
     static const MjSuit suits[5] = {
         MJ_SUIT_MAN, MJ_SUIT_PIN, MJ_SUIT_SOU, MJ_SUIT_PIN, MJ_SUIT_MAN
@@ -11099,8 +11193,8 @@ static void gacha_draw_preview(int sel_id)
                                       tb * 3 / 4, 0xFF));
         if (felt && felt == &g_gacha_prizes[5]) {
             for (i = 0; i < 24; i++) {
-                float starx = sx + (float)((i * 37 + 11) % 156);
-                float stary = sy + (float)((i * 23 + 5) % 38);
+                float starx = sx + (float)((i * 37 + 11) % 160);
+                float stary = sy + (float)((i * 23 + 5) % 84);
                 C2D_DrawRectSolid(starx, stary, 0.5f, 1.5f, 1.5f,
                                   C2D_Color32(0xFF, 0xFF, 0xE8, 0xC0));
             }
@@ -11108,7 +11202,7 @@ static void gacha_draw_preview(int sel_id)
     }
     /* 牌5枚 */
     for (i = 0; i < 5; i++) {
-        float tx = sx + 6 + i * 19.0f;
+        float tx = sx + 4 + i * 32.0f;
         const GachaPrize *tp = eff[GACHA_KIND_TILE];
         u32 tint = COL_WHITE;
         float blend = 0.01f; /* 装備中tintへ落ちないための最小値 */
@@ -11118,23 +11212,18 @@ static void gacha_draw_preview(int sel_id)
                        : gacha_rgb_color(tp->rgb);
             blend = 0.32f;
         }
-        draw_tile_tex(tx, sy + 4, 18, ranks[i], suits[i], 1, 0.0f,
+        draw_tile_tex(tx, sy + 4, 30, ranks[i], suits[i], 1, 0.0f,
                       tint, blend);
     }
-    /* ボタン見本 */
+    /* ボタン見本: 実際の Neon ボタン画像 (ロン 86x42) を実寸で出し、
+     * 候補 (または装備中) のボタン色を tint して見せる */
     {
-        float bx = sx + 106, by = sy + 6, bw = 48, bh = 20;
+        float bx = sx + (sw - 86) / 2.0f, by = sy + 46;
         const GachaPrize *bp = eff[GACHA_KIND_BUTTON];
-        draw_plate(bx, by, bw, bh, 0);
-        if (bp) {
-            u32 col = bp == &g_gacha_prizes[2]
-                          ? gacha_rainbow_color(bx, by)
-                          : gacha_rgb_color(bp->rgb);
-            draw_rounded(bx + 2, by + 2, bw - 4, bh - 4, 6.0f,
-                         (col & 0x00FFFFFFu) | 0x73000000u);
+        if (!draw_img_button_prize(bx, by, BTN_IMG_RON, 1, 1.0f, bp)) {
+            draw_plate(bx, by, 86, 42, 0);
+            draw_text_center(bx + 43, by + 10, 0.5f, COL_WHITE, "ロン");
         }
-        draw_text_center(bx + bw / 2.0f, by + 3, 0.4f, COL_WHITE,
-                         "ロン");
     }
     /* 種類ごとの一言 (称号・声・CPUは文字で見せる) */
     if (!cand) {
@@ -11150,7 +11239,7 @@ static void gacha_draw_preview(int sel_id)
         snprintf(cap, sizeof(cap), "%s: %s",
                  gacha_kind_name(cand->kind), cand->name);
     }
-    draw_text_fit(sx + 4, sy + sh - 14, sw - 8, 0.38f, COL_WHITE, cap);
+    draw_text_fit(sx + 4, sy + sh + 4, sw - 8, 0.42f, COL_WHITE, cap);
 }
 
 static void draw_gacha_top(void)
@@ -11242,14 +11331,14 @@ static void draw_gacha_top(void)
                           "%s %s", gacha_rarity_name(pr->rarity),
                           owned ? pr->name : "？？？");
                 if (owned)
-                    draw_text(24, 172, 0.46f, COL_DIM_TEXT, "%s",
-                              pr->desc);
+                    draw_text_fit(24, 172, 168, 0.46f, COL_DIM_TEXT,
+                                  pr->desc);
             }
             gacha_draw_preview(id);
         }
         if (g_gacha_note[0])
-            draw_text(24, 196, 0.46f, COL_PLATE_TEAL, "%s",
-                      g_gacha_note);
+            draw_text_fit(24, 196, 168, 0.46f, COL_PLATE_TEAL,
+                          g_gacha_note);
         draw_text(24, 218, 0.42f, COL_DIM_TEXT,
                   "Aで装備/解除・L/Rで種類・Bで戻る");
         return;
@@ -11854,9 +11943,10 @@ static void update_gacha(u32 down, int touch_down, int tx, int ty)
 
 
 /* ---------- 隠しメニュー ---------- */
-static const char *const g_hidden_items[9] = {
+static const char *const g_hidden_items[10] = {
     "設定", "サウンドテスト", "役図鑑", "CPU観戦",
-    "統計", "デバッグ表示", "雀玉", "クレジット", "戻る"
+    "統計", "デバッグ表示", "雀玉", "お問い合わせ",
+    "クレジット", "戻る"
 };
 static const char *const g_hidden_gacha_items[6] = {
     "雀玉 +1,000", "雀玉 +10,000", "雀玉 MAX",
@@ -11871,7 +11961,7 @@ static const char *const g_bias_values[9] = {
     "良い", "かなり良い", "極端に良い", "最高"
 };
 /* 一覧の説明 (上画面に選択中の項目の説明を出す) */
-static const char *const g_hidden_descs[9][2] = {
+static const char *const g_hidden_descs[10][2] = {
     { "手の入りやツモの入りを", "9段階で調整できます。" },
     { "効果音とBGMを", "その場で再生できます。" },
     { "通常役とローカル役の", "翻数を確認できます。" },
@@ -11879,6 +11969,7 @@ static const char *const g_hidden_descs[9][2] = {
     { "1人モードの最高記録を", "難易度別に表示します。" },
     { "FPSや版などの情報を", "画面に重ねて表示します。" },
     { "雀玉とゲームコインを", "増やし放題にできます。" },
+    { "バグ報告や要望を", "送るためのフォームです。" },
     { "素材とフォントの", "出典を表示します。" },
     { "人数選択へ戻ります。", "" }
 };
@@ -11925,8 +12016,48 @@ static int hidden_row_count(void)
     case 1: return 7;   /* 設定5+全部普通+戻る */
     case 2: return 13;  /* サウンド */
     case 6: return 6;   /* 雀玉 */
-    default: return 9;  /* 一覧 */
+    case 7: return 4;   /* お問い合わせ */
+    default: return 10; /* 一覧 */
     }
+}
+
+/* お問い合わせ (page 7): 種類選択→本文入力→短縮URL発行。
+ * 発行したURLをスマホで開いて送信するとGitHub Issueになる。
+ * 本文はSDにも保存する (発行失敗時の控え)。 */
+static int g_feedback_kind = 0;   /* 0=バグ報告 1=要望 2=その他 */
+static char g_feedback_text[1024] = "";
+static const char *const g_feedback_kinds[3] = {
+    "バグ報告", "要望", "その他"
+};
+static const char *const g_feedback_items[4] = {
+    "種類", "本文を入力", "送信 (短縮URLを発行)", "戻る"
+};
+
+static void feedback_edit_text(void)
+{
+    SwkbdState swkbd;
+    char buf[1024];
+    SwkbdButton button;
+    swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 200);
+    swkbdSetHintText(&swkbd, "バグ報告・要望 (最大200文字)");
+    if (g_feedback_text[0])
+        swkbdSetInitialText(&swkbd, g_feedback_text);
+    button = swkbdInputText(&swkbd, buf, sizeof(buf));
+    if (button == SWKBD_BUTTON_LEFT) return;
+    buf[sizeof(buf) - 1] = '\0';
+    utf8_truncate_chars(buf, 200);
+    snprintf(g_feedback_text, sizeof(g_feedback_text), "%s", buf);
+}
+
+static void feedback_save_sd(void)
+{
+    FILE *f;
+    mkdir(SETTINGS_DIR, 0777);
+    f = fopen("sdmc:/3ds/mahjong-3ds/requests.txt", "a");
+    if (!f) return;
+    fprintf(f, "[v%s][%s]\n%s\n---\n", APP_VERSION,
+            g_feedback_kinds[g_feedback_kind], g_feedback_text);
+    fclose(f);
 }
 
 static void hidden_activate(void)
@@ -11947,7 +12078,8 @@ static void hidden_activate(void)
             settings_save();
             break;
         case 6: g_hidden_page = 6; g_hidden_sel = 0; break;
-        case 7: g_hidden_page = 5; g_hidden_sel = 0; break;
+        case 7: g_hidden_page = 7; g_hidden_sel = 0; break;
+        case 8: g_hidden_page = 5; g_hidden_sel = 0; break;
         default:
             g_bgm_override = -1;
             g_ui = UI_PLAYERS;
@@ -11999,6 +12131,27 @@ static void hidden_activate(void)
         default:
             g_hidden_page = 0;
             g_hidden_sel = 6;
+            break;
+        }
+    } else if (g_hidden_page == 7) {
+        switch (g_hidden_sel) {
+        case 0:
+            g_feedback_kind = (g_feedback_kind + 1) % 3;
+            break;
+        case 1:
+            feedback_edit_text();
+            break;
+        case 2:
+            if (g_feedback_text[0] &&
+                feedback_state() != FEEDBACK_SENDING) {
+                feedback_save_sd();
+                feedback_start(g_feedback_kinds[g_feedback_kind],
+                               g_feedback_text);
+            }
+            break;
+        default:
+            g_hidden_page = 0;
+            g_hidden_sel = 7;
             break;
         }
     } else if (g_hidden_page == 2) {
@@ -12091,6 +12244,48 @@ static void draw_hidden_top(void)
                          "判定音: OtoLogic (CC BY 4.0)");
         return;
     }
+    if (g_hidden_page == 7) {
+        draw_head_center(200, 16, 0.95f, COL_ACCENT, "お問い合わせ");
+        draw_text_center(200, 52, 0.48f, COL_DIM_TEXT,
+                         "種類と本文を入れて送信すると短縮URLが出ます。");
+        draw_text_center(200, 72, 0.48f, COL_DIM_TEXT,
+                         "スマホで開いて送信すると届きます。");
+        if (g_feedback_text[0]) {
+            /* 本文を24文字ごとに折って最大3行 */
+            char line[160];
+            const char *p = g_feedback_text;
+            int row;
+            for (row = 0; row < 3 && *p; row++) {
+                int chars = 0, bytes = 0;
+                while (p[bytes] && chars < 24) {
+                    bytes += utf8_len((unsigned char)p[bytes]);
+                    chars++;
+                }
+                if (bytes >= (int)sizeof(line)) bytes = sizeof(line) - 1;
+                memcpy(line, p, bytes);
+                line[bytes] = '\0';
+                draw_text_center(200, 100 + row * 20, 0.48f,
+                                 COL_WHITE, "%s", line);
+                p += bytes;
+            }
+        } else {
+            draw_text_center(200, 104, 0.5f, COL_DIM_TEXT,
+                             "本文はまだありません");
+        }
+        if (feedback_state() == FEEDBACK_DONE) {
+            draw_text_center(200, 168, 0.52f, COL_ACCENT, "%s",
+                             feedback_message());
+            draw_text_center(200, 192, 0.72f, COL_WHITE, "%s",
+                             feedback_url());
+        } else if (feedback_state() != FEEDBACK_IDLE) {
+            draw_text_center(200, 176, 0.52f,
+                             feedback_state() == FEEDBACK_ERROR
+                                 ? C2D_Color32(0xFF, 0x70, 0x70, 0xFF)
+                                 : COL_DIM_TEXT,
+                             "%s", feedback_message());
+        }
+        return;
+    }
     if (g_hidden_page == 6) {
         int coin = gamecoin_balance();
         draw_head_center(200, 28, 1.0f, COL_ACCENT, "雀玉");
@@ -12109,7 +12304,7 @@ static void draw_hidden_top(void)
     }
     draw_head_center(200, 28, 1.1f, COL_ACCENT, "麻雀");
     if (g_hidden_page == 0) {
-        int sel = g_hidden_sel < 0 ? 0 : g_hidden_sel > 8 ? 8
+        int sel = g_hidden_sel < 0 ? 0 : g_hidden_sel > 9 ? 9
                                                         : g_hidden_sel;
         draw_text_center(200, 88, 0.62f, COL_WHITE, "%s",
                          g_hidden_items[sel]);
@@ -12159,7 +12354,8 @@ static void draw_hidden_bottom(void)
 {
     int i, rows;
     draw_background(320);
-    if (g_hidden_page >= 3 && g_hidden_page != 6) {
+    if (g_hidden_page >= 3 && g_hidden_page != 6 &&
+        g_hidden_page != 7) {
         draw_plate(86, 96, 148, 44, 1);
         draw_head_center(160, 105, 0.65f, COL_ACCENT, "戻る");
         return;
@@ -12173,6 +12369,7 @@ static void draw_hidden_bottom(void)
         int sel = i == g_hidden_sel;
         const char *label;
         if (g_hidden_page == 0) label = g_hidden_items[i];
+        else if (g_hidden_page == 7) label = g_feedback_items[i];
         else if (g_hidden_page == 6) label = g_hidden_gacha_items[i];
         else if (g_hidden_page == 1)
             label = i < 5 ? g_bias_labels[i] :
@@ -12188,13 +12385,17 @@ static void draw_hidden_bottom(void)
         if (g_hidden_page == 1 && i < 5)
             draw_text_vcenter(HIDDEN_ROW_X + 150, cy, scale, COL_ACCENT,
                               "%s", g_bias_values[g_bias[i] + 4]);
+        if (g_hidden_page == 7 && i == 0)
+            draw_text_vcenter(HIDDEN_ROW_X + 150, cy, scale, COL_ACCENT,
+                              "%s", g_feedback_kinds[g_feedback_kind]);
     }
 }
 
 static void update_hidden(u32 down, int touch_down, int tx, int ty)
 {
     int rows = hidden_row_count();
-    if (g_hidden_page >= 3 && g_hidden_page != 6) {
+    if (g_hidden_page >= 3 && g_hidden_page != 6 &&
+        g_hidden_page != 7) {
         if (g_hidden_page == 3) {
             int total = ZUKAN_STD_N + MJ_LOCAL_COUNT;
             int pages = (total + ZUKAN_PER_PAGE - 1) / ZUKAN_PER_PAGE;
@@ -14168,6 +14369,34 @@ static void draw_multi_bottom(void)
     /* アシストパネルは最後に描く (2人対局と同じ)。
      * 北抜きは上段アクション列にあるので重ならない。 */
     draw_multi_assist_panel(list, n);
+    /* 役満チャンス/確定 (自分優先、CPUはオープンリーチ時のみ) */
+    {
+        unsigned h = 2166136261u;
+        int pp, tt;
+        for (pp = 0; pp < g_multi.players; pp++) {
+            if (pp > 0 && !g_multi.open_riichi[pp]) continue;
+            for (tt = 0; tt < 34; tt++)
+                h = yakuman_hash_mix(h, g_multi.hand[pp][tt] + pp * 7);
+            h = yakuman_hash_mix(h, g_multi.meld_count[pp] * 10 + pp);
+        }
+        h = yakuman_hash_mix(h, g_multi.riichi[0] * 4 +
+                                g_multi.ippatsu[0] * 2 +
+                                g_multi.dora_count);
+        h = yakuman_hash_mix(h, g_multi.phase * 100 + g_multi.turn * 10 +
+                                g_multi.discard_count[0]);
+        if (h != g_yakuman_hash) {
+            int state = mjm_yakuman_state(&g_multi, 0);
+            if (!state) {
+                for (pp = 1; pp < g_multi.players; pp++) {
+                    if (!g_multi.open_riichi[pp]) continue;
+                    state = mjm_yakuman_state(&g_multi, pp);
+                    if (state) break;
+                }
+            }
+            yakuman_update(state, h);
+        }
+    }
+    draw_yakuman_banner();
 }
 /* 結果画面用の和了手牌 (副露横向き・和了牌発光、2人対局と同じ様式) */
 static void draw_multi_result_hand(int p, float cx, float y, float max_w,

@@ -99,8 +99,10 @@ int mjm_visible_count(const MjmGame *g, int viewer, int tile)
 }
 
 /* ---------- 和了評価 ---------- */
-static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
-                    int is_tsumo, int from, SimResult *out)
+/* hypo=1 は役満チャンス/確定判定用の仮和了: 和了牌は手牌に無く、
+ * 裏ドラ・一発・状況役は付けない (裏ドラ実値で判定すると漏れる) */
+static int eval_win_ex(const MjmGame *g, int p, int win_tile, int win_red,
+                       int is_tsumo, int from, SimResult *out, int hypo)
 {
     SimInput in;
     int i, aka_suits = 0;
@@ -108,7 +110,7 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
     in.win_tile = win_tile;
     in.keppai_visible = -1;
     for (i = 0; i < 34; i++) in.concealed[i] = g->hand[p][i];
-    if (is_tsumo) {
+    if (is_tsumo && !hypo) {
         if (in.concealed[win_tile] <= 0) return 0;
         in.concealed[win_tile]--;
     }
@@ -131,7 +133,7 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
     in.aka_suits_mask = aka_suits;
     in.dora_ind_count = g->dora_count;
     for (i = 0; i < g->dora_count; i++) in.dora_ind[i] = g->dora_ind[i];
-    if (g->riichi[p]) {
+    if (g->riichi[p] && !hypo) {
         in.ura_ind_count = g->dora_count;
         for (i = 0; i < g->dora_count; i++) in.ura_ind[i] = g->ura_ind[i];
     }
@@ -151,6 +153,10 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
                 !g->any_call;
     in.chiihou = is_tsumo && p != g->dealer && g->discard_count[p] == 0 &&
                  !g->any_call;
+    if (hypo) {
+        in.ippatsu = in.rinshan = in.haitei = in.houtei = 0;
+        in.chankan = in.tenhou = in.chiihou = in.first_turn_kan = 0;
+    }
     in.local_yaku_mask = g->rules.local_yaku_mask;
     in.open_riichi = g->open_riichi[p];
     in.consecutive_kan = g->consecutive_kan[p];
@@ -208,6 +214,56 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
         return 1;
     }
 }
+static int waits_of(const MjmGame *g, int p, int out[34]);
+static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
+                    int is_tsumo, int from, SimResult *out)
+{
+    return eval_win_ex(g, p, win_tile, win_red, is_tsumo, from, out, 0);
+}
+
+/* 役満チャンス/確定判定。0=なし 1=チャンス 2=確定。
+ * 聴牌 (13枚相当) の全待ち x ロン/ツモを仮和了評価し、
+ * どの上がり方でも役満 (数え含む) なら確定、一部だけ、または
+ * 一発・裏ドラ次第で数え役満に届くならチャンス。
+ * 裏ドラは実値を使わず上限推定で見る (情報漏れ防止)。 */
+int mjm_yakuman_state(const MjmGame *g, int p)
+{
+    int waits[34], i, any_win = 0, all_yakuman = 1, any_chance = 0;
+    int furiten, ura_max = 0, max_count = 0;
+    if (!g || p < 0 || p >= g->players) return 0;
+    if (mjm_hand_total(g, p) != 13 - 3 * g->meld_count[p]) return 0;
+    if (!waits_of(g, p, waits)) return 0;
+    furiten = mjm_is_furiten(g, p);
+    if (g->riichi[p]) {
+        for (i = 0; i < 34; i++)
+            if (g->hand[p][i] > max_count) max_count = g->hand[p][i];
+        ura_max = g->dora_count * (max_count > 4 ? 4 : max_count);
+    }
+    for (i = 0; i < 34; i++) {
+        int method;
+        if (!waits[i]) continue;
+        for (method = 0; method < 2; method++) {
+            SimResult r;
+            int han, yakuman;
+            if (method == 0 && furiten) continue; /* ロン不可 */
+            if (!eval_win_ex(g, p, i, 0, method, -1, &r, 1)) continue;
+            any_win = 1;
+            han = g->rules.aotenjou ? r.aotenjou_han : r.han;
+            yakuman = r.yakuman_count > 0 || han >= 13;
+            if (!yakuman) {
+                all_yakuman = 0;
+                if (han + (g->ippatsu[p] ? 1 : 0) + ura_max >= 13)
+                    any_chance = 1;
+            } else {
+                any_chance = 1;
+            }
+        }
+    }
+    if (!any_win) return 0;
+    if (all_yakuman) return 2;
+    return any_chance ? 1 : 0;
+}
+
 static int waits_of(const MjmGame *g, int p, int out[34])
 {
     int counts[34], i, n = 0;
