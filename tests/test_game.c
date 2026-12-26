@@ -201,6 +201,53 @@ static void setup_ryuukyoku_case(MjGame *g, int dealer, int tenpai0, int tenpai1
     g->pending_chankan = 0;
 }
 
+/* 配牌の偏り (隠し設定) が項目ごとに効くこと。
+ * 同じシード列で -2 / 0 / +2 を比べ、平均が段階どおり並ぶか見る。 */
+static void test_deal_bias(void)
+{
+    enum { N = 240 };
+    int item, li;
+    double metric[5][3];
+    for (item = 0; item < 5; item++) {
+        for (li = 0; li < 3; li++) {
+            int lvl = li * 2 - 2, b[5] = { 0, 0, 0, 0, 0 }, i;
+            double sum = 0;
+            b[item] = lvl;
+            mjg_set_deal_bias(b[0], b[1], b[2], b[3], b[4]);
+            for (i = 0; i < N; i++) {
+                MjGame g;
+                int h0[MJ_RANKS], h1[MJ_RANKS], sh0, k, useful = 0;
+                mjg_setup(&g, MJ_SUIT_SOU, 0, 1000003u + i * 7919u);
+                memcpy(h0, g.hands[0], sizeof(h0));
+                memcpy(h1, g.hands[1], sizeof(h1));
+                h0[g.drawn_tile]--;   /* 親のツモ牌を除いた配牌13枚 */
+                sh0 = mj_shanten(h0, 0);
+                switch (item) {
+                case 0: sum += -sh0; break;
+                case 1: sum += -mj_shanten(h1, 0); break;
+                case 2: sum += h0[mjg_dora_rank(g.dora_indicators[0])];
+                    break;
+                case 3: sum += g.red_in_hand[0] -
+                               (g.red_wall[26] ? 1 : 0); break;
+                default:
+                    for (k = 0; k < 3; k++) {
+                        int c[MJ_RANKS];
+                        memcpy(c, h0, sizeof(c));
+                        c[g.wall[26 + 2 * k]]++;
+                        if (mj_shanten(c, 0) < sh0) useful++;
+                    }
+                    sum += useful;
+                    break;
+                }
+            }
+            metric[item][li] = sum / N;
+        }
+        CHECK(metric[item][0] < metric[item][1]);
+        CHECK(metric[item][1] < metric[item][2]);
+    }
+    mjg_set_deal_bias(0, 0, 0, 0, 0);
+}
+
 int main(void)
 {
     int games = 0, wins = 0, ryuukyoku = 0, tsumo = 0, ron = 0;
@@ -1657,6 +1704,7 @@ int main(void)
         CHECK(mjg_cpu_call_decision(&g, NULL) == MJG_ACT_PASS);
     }
 
+    test_deal_bias();
     printf("test_game: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

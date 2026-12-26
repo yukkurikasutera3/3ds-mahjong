@@ -146,6 +146,8 @@ typedef struct {
 } MjmGame;
 
 void mjm_setup(MjmGame *g, const MjmRules *rules, unsigned seed);
+/* 配牌の偏り設定。各値は -2..2 (0=通常)。2人対局と同じ意味。 */
+void mjm_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo);
 void mjm_next_round(MjmGame *g, unsigned seed);
 int mjm_wall_remaining(const MjmGame *g);
 int mjm_seat_wind(const MjmGame *g, int player);

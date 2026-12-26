@@ -131,9 +131,72 @@ static void test_kita(void)
     g.riichi[0] = 0; g.hand[0][30] = 0;
     CHECK(!mjm_can_kita(&g));
 }
+/* 配牌の偏り (隠し設定) が3人・4人でも項目ごとに効くこと。
+ * 以前は3人・4人対局に選別処理が無く全く効いていなかった。 */
+static void test_deal_bias(void)
+{
+    enum { N = 160 };
+    int players, item, li;
+    for (players = 3; players <= 4; players++) {
+        for (item = 0; item < 5; item++) {
+            double metric[3];
+            for (li = 0; li < 3; li++) {
+                int lvl = li * 2 - 2, b[5] = { 0, 0, 0, 0, 0 }, i;
+                double sum = 0;
+                b[item] = lvl;
+                mjm_set_deal_bias(b[0], b[1], b[2], b[3], b[4]);
+                for (i = 0; i < N; i++) {
+                    MjmRules rules;
+                    MjmGame g;
+                    int h[34], sh0, k, pp, useful = 0;
+                    memset(&rules, 0, sizeof(rules));
+                    rules.players = players;
+                    rules.dora_display = 1;
+                    rules.aka_per_suit = 1;
+                    rules.kita = 1;
+                    rules.match_length = 1;
+                    mjm_setup(&g, &rules, 2000003u + i * 104729u);
+                    memcpy(h, g.hand[0], sizeof(h));
+                    h[g.drawn_tile]--;   /* 親のツモ牌を除いた配牌13枚 */
+                    sh0 = mj_shanten34(h, 0);
+                    switch (item) {
+                    case 0: sum += -sh0; break;
+                    case 1: {
+                        double cs = 0;
+                        for (pp = 1; pp < players; pp++)
+                            cs += mj_shanten34(g.hand[pp], 0);
+                        sum += -cs / (players - 1);
+                        break;
+                    }
+                    case 2:
+                        sum += h[sim_dora_from_indicator(g.dora_ind[0])];
+                        break;
+                    case 3:
+                        sum += g.hand_red[0] - (g.drawn_red ? 1 : 0);
+                        break;
+                    default:
+                        for (k = 0; k < 3; k++) {
+                            int c[34];
+                            memcpy(c, h, sizeof(c));
+                            c[g.wall[13 * players + k * players].tile]++;
+                            if (mj_shanten34(c, 0) < sh0) useful++;
+                        }
+                        sum += useful;
+                        break;
+                    }
+                }
+                metric[li] = sum / N;
+            }
+            CHECK(metric[0] < metric[1]);
+            CHECK(metric[1] < metric[2]);
+        }
+    }
+    mjm_set_deal_bias(0, 0, 0, 0, 0);
+}
 int main(void)
 {
     test_kita();
+    test_deal_bias();
     test_players(4, 1000u);
     test_players(3, 500000u);
     test_match_flow();

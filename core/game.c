@@ -481,7 +481,12 @@ static void begin_turn(MjGame *g)
 }
 
 
-/* 配牌の偏り (-2..2)。0なら通常の配牌そのまま。 */
+/* 配牌の偏り (-2..2)。0なら通常の配牌そのまま。
+ * 候補の山を48通り作り、各候補の良さ (score, 0.25単位) に応じた
+ * 重みで1つ選ぶ。以前は最良の候補をそのまま採っていたため
+ * ±1と±2がほぼ同じ (どちらも天井/底に張り付く) だった。
+ * 重みは score が4 (1単位) 上がるごとに約3.3倍になるので、
+ * 段階ごとに効き方が分かれる。 */
 static int g_bias_self = 0, g_bias_cpu = 0, g_bias_dora = 0;
 static int g_bias_aka = 0, g_bias_tsumo = 0;
 
@@ -496,6 +501,18 @@ void mjg_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
     g_bias_tsumo = clamp_bias(tsumo);
 }
 
+/* score (-24..24) に対する重み。1.35^(score+24) を整数で持つ。 */
+static unsigned bias_weight(int score)
+{
+    static const unsigned table[49] = {
+        1, 1, 2, 2, 3, 4, 6, 8, 11, 15, 20, 27, 37, 49, 67, 90, 122, 164, 222, 299, 404, 546, 737, 995, 1343, 1813, 2447, 3304, 4460, 6021, 8129, 10974, 14814, 19999, 26999, 36449, 49206, 66428, 89677, 121065, 163437, 220640, 297864, 402117, 542857, 732858, 989358, 1335633, 1803104
+    };
+    int k = score + 24;
+    if (k < 0) k = 0;
+    if (k > 48) k = 48;
+    return table[k];
+}
+
 static int bias_score(const MjGame *g, const int *wall,
                       const int *red_wall)
 {
@@ -508,19 +525,19 @@ static int bias_score(const MjGame *g, const int *wall,
     }
     shanten[0] = mj_shanten(hand[0], 0);
     shanten[1] = mj_shanten(hand[1], 0);
-    score += g_bias_self * (-shanten[0] * 10);
-    score += g_bias_cpu * (-shanten[1] * 10);
+    score += g_bias_self * (-shanten[0] * 2);
+    score += g_bias_cpu * (-shanten[1] * 2);
     if (g_bias_dora) {
         int dora_n = 0, k;
         for (k = 0; k < g->dora_indicator_count &&
                     k < MJG_MAX_DORA_INDICATORS; k++)
             dora_n += hand[0][mjg_dora_rank(g->dora_indicators[k])];
-        score += g_bias_dora * dora_n * 7;
+        score += g_bias_dora * (dora_n * 2);
     }
     if (g_bias_aka) {
         int aka_n = 0;
         for (i = 0; i < 13; i++) if (red_wall[2 * i]) aka_n++;
-        score += g_bias_aka * aka_n * 12;
+        score += g_bias_aka * (aka_n * 3);
     }
     if (g_bias_tsumo) {
         int useful = 0, first = (g->dealer == 0) ? 26 : 27;
@@ -532,49 +549,45 @@ static int bias_score(const MjGame *g, const int *wall,
             c[wall[pos]]++;
             if (mj_shanten(c, 0) < shanten[0]) useful++;
         }
-        score += g_bias_tsumo * useful * 6;
+        /* 有効牌だけ見ると「進む余地の大きい悪い手」が選ばれて
+         * ツモを良くするほど配牌が悪く、悪くするほど聴牌だらけに
+         * なっていた。手自体の良さも同じ重さで含める。 */
+        score += g_bias_tsumo * (useful - shanten[0] * 2);
     }
     return score;
 }
 
-/* 配牌直後 (begin_turn 前) に、山の生牌部分を何度か混ぜ直して
- * 偏り設定に合う配牌を選ぶ。王牌は触らない。 */
+/* 配牌直後 (begin_turn 前) に、山の生牌部分を混ぜ直した候補から
+ * 偏り設定に応じた重みで1つ選ぶ。王牌は触らない。 */
 static void apply_deal_bias(MjGame *g)
 {
     int best_wall[MJ_WALL_TILES], best_red[MJ_WALL_TILES];
-    int best_score, attempt, attempts, level, i;
+    int attempt, i;
+    unsigned cum = 0;
     if (!g_bias_self && !g_bias_cpu && !g_bias_dora &&
         !g_bias_aka && !g_bias_tsumo)
         return;
-    level = g_bias_self;
-    if (level < 0) level = -level;
-    {
-        int vals[4] = { g_bias_cpu, g_bias_dora, g_bias_aka, g_bias_tsumo };
-        for (i = 0; i < 4; i++) {
-            int v = vals[i] < 0 ? -vals[i] : vals[i];
-            if (v > level) level = v;
-        }
-    }
-    attempts = level >= 2 ? 80 : 32;
     memcpy(best_wall, g->wall, sizeof(best_wall));
     memcpy(best_red, g->red_wall, sizeof(best_red));
-    best_score = bias_score(g, best_wall, best_red);
-    for (attempt = 0; attempt < attempts; attempt++) {
+    for (attempt = 0; attempt < 48; attempt++) {
         int wall[MJ_WALL_TILES], red[MJ_WALL_TILES];
         int live = g->live_end;
-        int score;
+        unsigned w;
         if (live < 26) live = 26;
         if (live > MJ_WALL_TILES) live = MJ_WALL_TILES;
         memcpy(wall, g->wall, sizeof(wall));
         memcpy(red, g->red_wall, sizeof(red));
-        for (i = live - 1; i > 0; i--) {
-            int j = (int)(rng_next() % (unsigned)(i + 1));
-            int t = wall[i]; wall[i] = wall[j]; wall[j] = t;
-            t = red[i]; red[i] = red[j]; red[j] = t;
+        if (attempt > 0) {
+            for (i = live - 1; i > 0; i--) {
+                int j = (int)(rng_next() % (unsigned)(i + 1));
+                int t = wall[i]; wall[i] = wall[j]; wall[j] = t;
+                t = red[i]; red[i] = red[j]; red[j] = t;
+            }
         }
-        score = bias_score(g, wall, red);
-        if (score > best_score) {
-            best_score = score;
+        /* 重み付き貯水池抽選: 候補を全部保持せずに重み比例で選ぶ */
+        w = bias_weight(bias_score(g, wall, red));
+        cum += w;
+        if (attempt == 0 || rng_next() % cum < w) {
             memcpy(best_wall, wall, sizeof(best_wall));
             memcpy(best_red, red, sizeof(best_red));
         }

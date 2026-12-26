@@ -275,6 +275,109 @@ static void draw_tile(MjmGame *g, int p, int rinshan)
     g->phase = MJM_PHASE_DISCARD;
     set_action(g, MJM_ACT_DRAW, p, t.tile, t.red);
 }
+/* 配牌の偏り (-2..2、隠しメニュー)。2人対局 (core/game.c) と同じ
+ * 考え方で、候補の山48通りから良さに応じた重みで1つ選ぶ。
+ * 以前は3人・4人対局にこの処理自体が無く、設定が効いていなかった。 */
+static int g_mbias[5] = { 0, 0, 0, 0, 0 }; /* 自分・CPU・ドラ・赤・ツモ */
+
+void mjm_set_deal_bias(int self, int cpu, int dora, int aka, int tsumo)
+{
+    g_mbias[0] = clampi(self, -2, 2);
+    g_mbias[1] = clampi(cpu, -2, 2);
+    g_mbias[2] = clampi(dora, -2, 2);
+    g_mbias[3] = clampi(aka, -2, 2);
+    g_mbias[4] = clampi(tsumo, -2, 2);
+}
+
+static unsigned mbias_weight(int score)
+{
+    static const unsigned table[49] = {
+        1, 1, 2, 2, 3, 4, 6, 8, 11, 15, 20, 27, 37, 49, 67, 90, 122, 164, 222, 299, 404, 546, 737, 995, 1343, 1813, 2447, 3304, 4460, 6021, 8129, 10974, 14814, 19999, 26999, 36449, 49206, 66428, 89677, 121065, 163437, 220640, 297864, 402117, 542857, 732858, 989358, 1335633, 1803104
+    };
+    int k = score + 24;
+    if (k < 0) k = 0;
+    if (k > 48) k = 48;
+    return table[k];
+}
+
+/* 候補の山に対する良さ (0.25単位)。配牌位置は start_round の
+ * 配り方 (13巡 x 人数、親から順) と同じ対応で読む。 */
+static int mbias_score(const MjmGame *g, const MjmTile *wall)
+{
+    int hand[MJM_MAX_PLAYERS][34];
+    int shanten[MJM_MAX_PLAYERS] = { 0, 0, 0, 0 };
+    int i, p, score = 0;
+    memset(hand, 0, sizeof(hand));
+    for (i = 0; i < 13; i++)
+        for (p = 0; p < g->players; p++) {
+            int pp = (g->dealer + p) % g->players;
+            hand[pp][wall[i * g->players + p].tile]++;
+        }
+    for (p = 0; p < g->players; p++)
+        shanten[p] = mj_shanten34(hand[p], 0);
+    score += g_mbias[0] * (-shanten[0] * 2);
+    if (g_mbias[1]) {
+        int sum = 0;
+        for (p = 1; p < g->players; p++) sum += shanten[p];
+        score += g_mbias[1] * (-sum * 2 / (g->players - 1));
+    }
+    if (g_mbias[2]) {
+        int dora_n = 0;
+        for (i = 0; i < g->dora_count && i < 5; i++)
+            dora_n += hand[0][sim_dora_from_indicator(g->dora_ind[i])];
+        score += g_mbias[2] * (dora_n * 2);
+    }
+    if (g_mbias[3]) {
+        int aka_n = 0, p0 = (g->players - g->dealer) % g->players;
+        for (i = 0; i < 13; i++)
+            if (wall[i * g->players + p0].red) aka_n++;
+        score += g_mbias[3] * (aka_n * 3);
+    }
+    if (g_mbias[4]) {
+        int useful = 0;
+        int first = 13 * g->players +
+                    (g->players - g->dealer) % g->players;
+        for (i = 0; i < 3; i++) {
+            int pos = first + i * g->players;
+            int c[34];
+            if (pos >= g->live_end) break;
+            memcpy(c, hand[0], sizeof(c));
+            c[wall[pos].tile]++;
+            if (mj_shanten34(c, 0) < shanten[0]) useful++;
+        }
+        /* 有効牌だけ見ると悪い手が選ばれるため手の良さも含める */
+        score += g_mbias[4] * (useful * 2 - shanten[0] * 2);
+    }
+    return score;
+}
+
+static void apply_mdeal_bias(MjmGame *g)
+{
+    MjmTile best[MJM_WALL_MAX];
+    int attempt, i;
+    unsigned cum = 0;
+    if (!g_mbias[0] && !g_mbias[1] && !g_mbias[2] &&
+        !g_mbias[3] && !g_mbias[4])
+        return;
+    memcpy(best, g->wall, sizeof(best));
+    for (attempt = 0; attempt < 48; attempt++) {
+        MjmTile wall[MJM_WALL_MAX];
+        unsigned w;
+        memcpy(wall, g->wall, sizeof(wall));
+        if (attempt > 0) {
+            for (i = g->live_end - 1; i > 0; i--) {
+                int j = (int)(rnd(g) % (unsigned)(i + 1));
+                MjmTile t = wall[i]; wall[i] = wall[j]; wall[j] = t;
+            }
+        }
+        w = mbias_weight(mbias_score(g, wall));
+        cum += w;
+        if (attempt == 0 || rnd(g) % cum < w)
+            memcpy(best, wall, sizeof(best));
+    }
+    memcpy(g->wall, best, sizeof(best));
+}
+
 static void start_round(MjmGame *g, unsigned seed)
 {
     int p, i, n = 0, initial_dora;
@@ -328,6 +431,7 @@ static void start_round(MjmGame *g, unsigned seed)
         if (initial_dora > 4) initial_dora = 4;
     }
     reveal_dora(g, initial_dora);
+    apply_mdeal_bias(g);
     for (i = 0; i < 13; i++)
         for (p = 0; p < g->players; p++) {
             MjmTile t = g->wall[g->wall_pos++];
