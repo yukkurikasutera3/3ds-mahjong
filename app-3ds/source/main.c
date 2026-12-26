@@ -933,6 +933,23 @@ static void play_se_delayed(SeId id, int frames)
 {
     if (g_se_volume > 0) se_play_delayed(id, frames);
 }
+/* 1人モード練習の判定音 (2026-12-27 本人報告: 待ち牌あて・何切るに
+ * 正解・不正解の音がなかった)。既存の生録音SE素材の流用のみで、
+ * 合成はしない。判定値は3練習とも共通 (0=不正解, 1=惜しい, 2=正解)。
+ * 正解=拍子木2回、惜しい=点棒一本1回、不正解=打牌2回で、
+ * 音色と回数の両方で聞き分けられるようにする。 */
+static void play_practice_grade_se(int grade)
+{
+    if (grade >= 2) {
+        play_se(SE_HYOSHIGI);
+        play_se_delayed(SE_HYOSHIGI, 10);
+    } else if (grade == 1) {
+        play_se(SE_RIICHI);
+    } else {
+        play_se(SE_DAHAI);
+        play_se_delayed(SE_DAHAI, 12);
+    }
+}
 /* 役一覧の1行を読み上げる。ドラ類のまとめ行 ("ドラ 2・裏ドラ 1" 等) は
  * 種類別に分けず、合わせた数だけを "ドラ、3" と読む ("枚" は付けない)。
  * 自作役など対応クリップが無い名前は無音。 */
@@ -8824,6 +8841,7 @@ static void nani_answer(int rank)
     if (grade == MJ_NANIKIRU_CORRECT) g_nani_correct_n++;
     else if (grade == MJ_NANIKIRU_CLOSE) g_nani_close_n++;
     else g_nani_wrong_n++;
+    play_practice_grade_se(grade);
     nani_build_aim();
     g_nani_phase = NANI_EXPLAIN;
 }
@@ -9440,6 +9458,7 @@ static void machi_answer(void)
     if (grade == MJ_MACHIATE_CORRECT) g_machi_correct_n++;
     else if (grade == MJ_MACHIATE_CLOSE) g_machi_close_n++;
     else g_machi_wrong_n++;
+    play_practice_grade_se(grade);
     g_machi_phase = MACHI_EXPLAIN;
 }
 
@@ -10052,11 +10071,10 @@ static void solo_answer(void)
     g_solo_grade = grade;
     g_solo_points = points;
     g_solo_score += points;
-    if (grade == MJ_SOLO_CORRECT) {
-        g_solo_correct_n++;
-        play_se(SE_HYOSHIGI);
-    } else if (grade == MJ_SOLO_CLOSE) g_solo_close_n++;
+    if (grade == MJ_SOLO_CORRECT) g_solo_correct_n++;
+    else if (grade == MJ_SOLO_CLOSE) g_solo_close_n++;
     else g_solo_wrong_n++;
+    play_practice_grade_se(grade);
     g_solo_phase = SOLO_EXPLAIN;
 }
 
