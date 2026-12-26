@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.27.7",
+      "version_code": 12707,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.7/mahjong-3ds.cia",
+      "cia_size": 8483776,
+      "cia_sha256": "be6c72c33cb5f9f36c7319424f788959db8c2ed1865780d87c7eb04933ae69c2",
+      "blocked": false,
+      "reason": "",
+      "note": "オープンリーチ放銃修正"
+    },
+    {
       "version": "1.27.6",
       "version_code": 12706,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.6/mahjong-3ds.cia",
