@@ -795,7 +795,7 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
         "自風・東", "自風・南", "自風・西", "自風・北"
     };
     static const char *double_wind_names[4] = {
-        "連風牌・東", "連風牌・南", "連風牌・西", "連風牌・北"
+        "ダブ東", "ダブ南", "ダブ西", "ダブ北"
     };
 
     memcpy(groups, groups_in, sizeof(groups));

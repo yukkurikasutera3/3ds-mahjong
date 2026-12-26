@@ -1391,7 +1391,14 @@ static int evaluate_with_honors(const MjHand *hand,
     in.consecutive_kan = ctx->consecutive_kan;
     in.first_turn_kan = ctx->first_turn_kan;
     in.win_streak = ctx->win_streak;
-    in.keppai_visible = ctx->keppai_visible;
+    /* 欠牌和は「見え3枚以上」しか見ない。字牌モード (各種8枚以上) や
+     * ドラ表示が同種に重なると見え枚数が5以上になり、simscore の
+     * 入口検証 (通常麻雀の4枚前提) で和了形でも SIM_INVALID に
+     * なってツモ・ロンができなくなっていたため4で頭打ちにする
+     * (-1=不明は保持)。2026-12-26 本人報告「フリテンでツモったのに
+     * ダメ扱いされた」の真因。 */
+    in.keppai_visible = ctx->keppai_visible > 4 ? 4
+                      : ctx->keppai_visible;
     in.custom = ctx->custom;
     in.custom_count = ctx->custom_count;
     in.max_copies = ctx->max_copies;

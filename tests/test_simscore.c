@@ -292,7 +292,7 @@ int main(void)
     set_hand(&in, "111z234m345p678s9s");
     set_win(&in, "9s");
     CHECK(sim_evaluate(&in, &r) == SIM_OK);
-    CHECK(has_yaku(&r, "連風牌・東"));
+    CHECK(has_yaku(&r, "ダブ東"));
     CHECK(r.han == 2 && r.fu == 40);
     CHECK(total_eq(r.normal.total, 2600));
 

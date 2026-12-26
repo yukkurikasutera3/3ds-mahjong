@@ -410,6 +410,58 @@ int main(void)
         CHECK(mjg_can_tsumo(&g, NULL));
         CHECK(mjg_do_tsumo(&g));
         CHECK(g.winner == 0 && g.win_by_tsumo);
+        /* 回帰 (2026-12-26 本人報告「フリテンでツモったのにダメ
+           扱いされた」): 字牌モード (各種8枚) で和了牌の見え枚数
+           (河+ドラ表示+手牌-1) が5以上になると、欠牌和用の
+           keppai_visible が simscore の入口検証 (4枚前提) を超え、
+           和了形でも評価が落ちてツモできなくなっていた。
+           東東東南南南西西西北北北白白 に白ツモ (字一色)、
+           自河に白3枚・相手河に白1枚・ドラ表示白で見え6枚。 */
+        rules.honors = 1;
+        rules.copies = 8;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12793u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.hands[0][9] = 3; g.hands[0][10] = 3; g.hands[0][11] = 3;
+        g.hands[0][12] = 3; g.hands[0][13] = 2;
+        g.discard_count[0] = 3;
+        g.discards[0][0] = g.discards[0][1] = g.discards[0][2] = 13;
+        g.discard_count[1] = 1;
+        g.discards[1][0] = 13;
+        g.discarded_mask[0] = 1 << 13;
+        g.dora_indicator_count = 1;
+        g.dora_indicators[0] = 13;
+        g.ura_indicators[0] = 13;
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 13;
+        g.furiten_same_turn[0] = 1;
+        CHECK(mjg_is_furiten(&g, 0));
+        CHECK(mjg_can_tsumo(&g, NULL));
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.winner == 0 && g.win_by_tsumo);
+        /* 各種4枚でもドラ表示4組すべてが和了牌と同種なら同じ */
+        rules.copies = 4;
+        mjg_setup_rules(&g, MJ_SUIT_SOU, 0, 12792u, &rules);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.melds, 0, sizeof(g.melds));
+        g.meld_count[0] = g.meld_count[1] = 0;
+        g.hands[0][9] = 3; g.hands[0][10] = 3; g.hands[0][11] = 3;
+        g.hands[0][12] = 3; g.hands[0][13] = 2;
+        g.discard_count[0] = g.discard_count[1] = 0;
+        g.discarded_mask[0] = 0;
+        g.dora_indicator_count = 4;
+        {
+            int i;
+            for (i = 0; i < 4; i++) {
+                g.dora_indicators[i] = 13;
+                g.ura_indicators[i] = 13;
+            }
+        }
+        g.turn = 0; g.phase = MJG_PHASE_DISCARD; g.drawn_tile = 13;
+        g.furiten_riichi[0] = 1;
+        CHECK(mjg_can_tsumo(&g, NULL));
+        CHECK(mjg_do_tsumo(&g));
+        CHECK(g.winner == 0 && g.win_by_tsumo);
         /* core の既定 (copies 未指定) は4枚。字牌の既定8枚は
            UI 側が copies=8 を渡す */
         rules.copies = 0;
