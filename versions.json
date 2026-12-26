@@ -1,6 +1,36 @@
 {
   "versions": [
     {
+      "version": "1.27.4",
+      "version_code": 12704,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.4/mahjong-3ds.cia",
+      "cia_size": 8479680,
+      "cia_sha256": "154f1dbd02ff226c0492d27ccad5b2aad3aa2fd04a8c2eb41a8c886960ef63ef",
+      "blocked": false,
+      "reason": "",
+      "note": "配牌まわりの調整"
+    },
+    {
+      "version": "1.27.3",
+      "version_code": 12703,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.3/mahjong-3ds.cia",
+      "cia_size": 8479680,
+      "cia_sha256": "9568eae31dda17fdd769486c20727fcb64ba8c11a17da9d7654154edadd18286",
+      "blocked": false,
+      "reason": "",
+      "note": "北抜きボタン修正"
+    },
+    {
+      "version": "1.27.2",
+      "version_code": 12702,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.2/mahjong-3ds.cia",
+      "cia_size": 8479680,
+      "cia_sha256": "93541876d2b09b1e9010ce8d6203016da07bf532bceb486666076623f992569c",
+      "blocked": false,
+      "reason": "",
+      "note": "17歩の流局手牌ずれ修正"
+    },
+    {
       "version": "1.27.1",
       "version_code": 12701,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.27.1/mahjong-3ds.cia",
