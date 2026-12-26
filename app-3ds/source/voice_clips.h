@@ -3,8 +3,8 @@
  * index (voice-major) の clip 番号と一致する。 */
 #pragma once
 
-#define VOICE_COUNT 6
-#define VOICE_CLIP_COUNT 147
+#define VOICE_COUNT 9
+#define VOICE_CLIP_COUNT 187
 
 static const char *const g_voice_clip_names[VOICE_CLIP_COUNT] = {
     "リーチ",
@@ -154,4 +154,44 @@ static const char *const g_voice_clip_names[VOICE_CLIP_COUNT] = {
     "ノーテン",
     "和了",
     "流局",
+    "1枚",
+    "2枚",
+    "3枚",
+    "4枚",
+    "5枚",
+    "6枚",
+    "7枚",
+    "8枚",
+    "9枚",
+    "10枚",
+    "11枚",
+    "12枚",
+    "13枚",
+    "14枚",
+    "15枚",
+    "16枚",
+    "17枚",
+    "18枚",
+    "19枚",
+    "20枚",
+    "21枚",
+    "22枚",
+    "23枚",
+    "24枚",
+    "25枚",
+    "26枚",
+    "27枚",
+    "28枚",
+    "29枚",
+    "30枚",
+    "31枚",
+    "32枚",
+    "33枚",
+    "34枚",
+    "35枚",
+    "36枚",
+    "37枚",
+    "38枚",
+    "39枚",
+    "40枚",
 };

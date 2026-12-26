@@ -572,7 +572,7 @@ int main(void)
                   (kr.yaku_mask & MJ_YAKU_RIICHI) &&
                   kr.dora_count == 8 &&
                   mj_result_show_general_yaku(&kr) == 1 &&
-                  mj_result_show_kazoe_row(&kr) == 1);
+                  mj_result_show_kazoe_row(&kr) == 0);
             ctx.aotenjou = 1;
             mj_evaluate(&hand, &ctx, &kr);
             /* 回帰 (2026-12-25 本人指摘): 青天井の数え役満で

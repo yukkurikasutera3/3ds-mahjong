@@ -69,6 +69,10 @@ typedef struct {
  * プレイヤーの初期選択はおすすめ構築を入れておく。 */
 void ho17_init(Ho17 *g, unsigned seed, int first);
 
+/* おすすめ構築の進捗通知 (読み込み中表示用)。done/total は試行回数。
+ * NULL で解除。ホストテストでは未設定のまま。 */
+void ho17_set_progress_callback(void (*cb)(int done, int total));
+
 /* 構築: プレイヤーの pool[idx] の選択を切り替える。
  * 13枚選択済みで追加しようとしたら何もしない。戻り値=選択枚数。 */
 int ho17_toggle(Ho17 *g, int idx);

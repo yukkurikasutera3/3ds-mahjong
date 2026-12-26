@@ -425,7 +425,8 @@ static void finish_ryuukyoku(MjGame *g)
         int i, dn = clamp_count(g->discard_count[p], MJG_MAX_DISCARDS);
         /* 役満縛りでは流し満貫 (満貫払い) は成立しない */
         int ok = dn > 0 && !g->called_from[p] &&
-                 g->shibari != MJG_SHIBARI_YAKUMAN;
+                 g->shibari != MJG_SHIBARI_YAKUMAN &&
+                 !(p == 1 && g->cpu_level == MJG_CPU_NO_TSUMO);
         for (i = 0; i < dn; i++) {
             int r = g->discards[p][i];
             if (r != 0 && r != 8 && r < MJ_SUIT_RANKS) ok = 0;
@@ -884,7 +885,8 @@ void mjg_setup_rules(MjGame *g, MjSuit suit, int dealer, unsigned seed,
     g->shugi = !!rules->shugi;
     g->honors = !!rules->honors;
     g->cpu_level = rules->cpu_level < 0 ? MJG_CPU_NORMAL
-                 : rules->cpu_level > MJG_CPU_ONI ? MJG_CPU_ONI
+                 : rules->cpu_level > MJG_CPU_NO_TSUMO
+                       ? MJG_CPU_NO_TSUMO
                  : rules->cpu_level;
     g->copies = clamp_copies(g->honors, rules->copies);
     g->round_index = 0;
@@ -1816,7 +1818,8 @@ int mjg_cpu_discard_decision(const MjGame *g)
     /* 上級・鬼: 最小シャンテンの中で受け入れ最大、ドラ・赤5は
        切ると減点。鬼は相手の副露・捨て牌が多い時 (聴牌気配) に
        危険牌へも減点する (待ち読み・危険度推定)。 */
-    if (g->cpu_level >= MJG_CPU_ADVANCED && !g->riichi[me]) {
+    if (g->cpu_level >= MJG_CPU_ADVANCED &&
+        g->cpu_level != MJG_CPU_NO_TSUMO && !g->riichi[me]) {
         int chosen = best_rank, chosen_score = -1000000;
         int opp_threat = g->riichi[opp] || g->meld_count[opp] >= 2 ||
                          g->discard_count[opp] >= 8;
@@ -1945,7 +1948,8 @@ MjgCallAction mjg_cpu_call_decision(const MjGame *g, int *out_chi_start)
     int best_chi = -1, i;
     if (!g) return MJG_ACT_PASS;
     if (g->phase != MJG_PHASE_RON_CHECK) return MJG_ACT_PASS;
-    if (g->call_options & MJG_CALL_RON) return MJG_ACT_RON;
+    if ((g->call_options & MJG_CALL_RON) &&
+        g->cpu_level != MJG_CPU_NO_TSUMO) return MJG_ACT_RON;
     me = g->call_candidate;
     if (!valid_player(me) || !valid_rank(g->last_discard))
         return MJG_ACT_PASS;

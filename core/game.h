@@ -62,7 +62,10 @@ enum {
     MJG_CPU_NORMAL = 0,   /* 普通: 受け入れ+降り判断 (従来・既定) */
     MJG_CPU_BEGINNER = 1, /* 入門: シャンテンのみ、降りない */
     MJG_CPU_ADVANCED = 2, /* 上級: ドラ保持・打点も見る */
-    MJG_CPU_ONI = 3       /* 鬼: 待ち読み・危険度推定まで */
+    MJG_CPU_ONI = 3,      /* 鬼: 待ち読み・危険度推定まで */
+    MJG_CPU_NO_TSUMO = 4  /* 和了禁: 普通相当だが絶対に和了しない
+                             (ツモもロンも流し満貫もなし。
+                              鳴き・リーチは通常どおり) */
 };
 enum {
     MJG_SHIBARI_NONE = 0,

@@ -138,8 +138,24 @@ def main():
               f"speed={speed} 総時間={total:.1f}s "
               f"MP3合計={sum(len(b) for b in row)}byte")
 
+    # VOICEVOXボイス (生成済みMP3を取り込む。147件+数詞40件)
+    extra_slugs = ["zundamon", "metan", "tsumugi"]
+    for slug in extra_slugs:
+        d = os.path.join(ROOT, "voice", "voicevox_clips", slug)
+        row = []
+        for ci in range(len(clips)):
+            if ci < 147:
+                path = os.path.join(d, f"{ci:03d}.mp3")
+            else:
+                path = os.path.join(d, f"num{ci - 146:02d}.mp3")
+            with open(path, "rb") as f:
+                row.append(f.read())
+        mp3s.append(row)
+        print(f"voicevox {slug}: {len(row)} clips "
+              f"MP3合計={sum(len(b) for b in row)}byte")
+
     # パック
-    n_voices, n_clips = len(VOICES), len(clips)
+    n_voices, n_clips = len(mp3s), len(clips)
     header = b"MJVC" + struct.pack("<III", n_voices, n_clips, RATE)
     index_size = n_voices * n_clips * 8
     offset = len(header) + index_size

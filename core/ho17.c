@@ -286,6 +286,12 @@ static int tile_use(const int hc[34], Ho17Tile t, int dora_ind)
     return u;
 }
 
+static void (*g_ho17_progress)(int done, int total) = NULL;
+void ho17_set_progress_callback(void (*cb)(int done, int total))
+{
+    g_ho17_progress = cb;
+}
+
 /* pool34 から13枚選ぶ。山登り法 (最初に改善した入れ替えを採用) */
 static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
                         unsigned *rng, int selected[HO17_POOL])
@@ -302,6 +308,7 @@ static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
      * そこで打ち切る (実機で秒単位固まらないための早期終了。
      * 2026-12-25 高速化: 旧16回+上位6件評価より速く、
      * 満貫テンパイ率も同等以上を実測) */
+    if (g_ho17_progress) g_ho17_progress(0, 24);
     for (restart = 0; restart < 24; restart++) {
         int sel[HO17_POOL];
         int idx[HO17_POOL];
@@ -369,6 +376,8 @@ static void solve_build(const Ho17Tile pool[HO17_POOL], int dora_ind,
                     best_score = fs;
                     memcpy(best_sel, sel, sizeof(best_sel));
                 }
+                if (g_ho17_progress)
+                    g_ho17_progress(restart + 1, 24);
                 if (best_score >= 180000L) break;
             }
         }

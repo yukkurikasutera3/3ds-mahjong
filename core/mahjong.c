@@ -1738,9 +1738,12 @@ int mj_result_show_general_yaku(const MjEvalResult *r)
 
 int mj_result_show_kazoe_row(const MjEvalResult *r)
 {
-    if (!r) return 0;
-    if (!(r->yaku_mask & MJ_YAKU_KAZOE)) return 0;
-    return !r->aotenjou;
+    /* 数え役満は役ではないので、青天井・通常計算どちらでも
+     * 役一覧の行には出さない。合計「13翻以上」と右下ラベル
+     * 「数え役満」で示す (2026-12-26 本人指摘: 役みたいに
+     * 表示され、演出でも最初にいきなり出てきていた)。 */
+    (void)r;
+    return 0;
 }
 
 int mj_result_yakuman_mult(const MjEvalResult *r)

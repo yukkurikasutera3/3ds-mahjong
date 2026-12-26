@@ -238,6 +238,63 @@ static void test_open_riichi_defense(void)
 int main(void)
 {
     test_open_riichi_defense();
+    /* 和了禁CPU (level 4): ツモ和了できる手でも絶対にツモらない。
+       普通 (level 0) は同じ手でツモる。 */
+    {
+        int level;
+        for (level = 0; level <= 4; level += 4) {
+            MjmRules rules; MjmGame m; int i, act;
+            memset(&rules, 0, sizeof(rules));
+            rules.players = 4; rules.dora_display = 1;
+            rules.aka_per_suit = 1; rules.shibari = 1;
+            rules.match_length = 1; rules.local_yaku_mask = MJ_LOCAL_ALL;
+            rules.cpu_level = level;
+            mjm_setup(&m, &rules, 4242u);
+            memset(m.hand, 0, sizeof(m.hand));
+            memset(m.melds, 0, sizeof(m.melds));
+            memset(m.meld_count, 0, sizeof(m.meld_count));
+            memset(m.riichi, 0, sizeof(m.riichi));
+            for (i = 0; i < 9; i++) m.hand[1][i] = 1;   /* 123456789m */
+            m.hand[1][9] = m.hand[1][10] = m.hand[1][11] = 1; /* 123p */
+            m.hand[1][13] = 2;                          /* 55p */
+            m.turn = 1; m.phase = MJM_PHASE_DISCARD;
+            m.drawn_tile = 13; m.drawn_red = 0; m.forbidden_mask = 0;
+            CHECK(mjm_can_tsumo(&m, NULL));
+            act = mjm_cpu_step(&m);
+            if (level == 4) CHECK(act != MJM_ACT_TSUMO);
+            else CHECK(act == MJM_ACT_TSUMO);
+        }
+        /* ロンもしない: p1 が5筒単騎テンパイ、p0 が5筒を切る */
+        for (level = 0; level <= 4; level += 4) {
+            MjmRules rules; MjmGame m; int i;
+            memset(&rules, 0, sizeof(rules));
+            rules.players = 4; rules.dora_display = 1;
+            rules.aka_per_suit = 1; rules.shibari = 1;
+            rules.match_length = 1; rules.local_yaku_mask = MJ_LOCAL_ALL;
+            rules.cpu_level = level;
+            mjm_setup(&m, &rules, 777u);
+            memset(m.hand, 0, sizeof(m.hand));
+            memset(m.melds, 0, sizeof(m.melds));
+            memset(m.meld_count, 0, sizeof(m.meld_count));
+            memset(m.riichi, 0, sizeof(m.riichi));
+            memset(m.discard_count, 0, sizeof(m.discard_count));
+            for (i = 0; i < 9; i++) m.hand[1][i] = 1;
+            m.hand[1][9] = m.hand[1][10] = m.hand[1][11] = 1;
+            m.hand[1][13] = 1;              /* 5筒単騎 (13枚) */
+            for (i = 0; i < 13; i++) m.hand[0][18 + (i % 9)]++;
+            m.hand[0][13] = 1;              /* 切る5筒 (14枚) */
+            m.turn = 0; m.phase = MJM_PHASE_DISCARD;
+            m.drawn_tile = 13; m.drawn_red = 0; m.forbidden_mask = 0;
+            CHECK(mjm_discard(&m, 13));
+            if (level == 4) {
+                CHECK(m.phase != MJM_PHASE_OVER);
+                CHECK(!(m.winner_mask & (1 << 1)));
+            } else {
+                CHECK(m.phase == MJM_PHASE_OVER);
+                CHECK(m.winner_mask & (1 << 1));
+            }
+        }
+    }
     test_kita();
     test_deal_bias();
     test_players(4, 1000u);

@@ -4,7 +4,8 @@
 /* MJG_* 定数は game.h と同じ値を使う (循環参照を避けて数値で持つ) */
 enum { NAKI_ARI = 0, NAKI_ANKAN_ONLY = 1, NAKI_NASHI = 2 };
 enum { LEN_ONE = 0, LEN_TONPU = 1, LEN_HANCHAN = 2, LEN_ENDLESS = 3 };
-enum { CPU_NORMAL = 0, CPU_BEGINNER = 1, CPU_ADVANCED = 2, CPU_ONI = 3 };
+enum { CPU_NORMAL = 0, CPU_BEGINNER = 1, CPU_ADVANCED = 2, CPU_ONI = 3,
+       CPU_NO_TSUMO = 4 };
 
 static unsigned rnd(MjmGame *g)
 {
@@ -532,7 +533,7 @@ void mjm_setup(MjmGame *g, const MjmRules *rules, unsigned seed)
     g->rules.aka_per_suit = clampi(rules->aka_per_suit, 0, 2);
     g->rules.shibari = clampi(rules->shibari, 0, 4);
     g->rules.match_length = clampi(rules->match_length, 0, 3);
-    g->rules.cpu_level = clampi(rules->cpu_level, 0, 3);
+    g->rules.cpu_level = clampi(rules->cpu_level, 0, 4);
     g->players = g->rules.players;
     g->dealer = 0;
     for (p = 0; p < 4; p++)
@@ -709,7 +710,8 @@ static void finish_draw(MjmGame *g, int abortive)
     if (!abortive) {
         for (p = 0; p < g->players; p++) {
             int ok = g->discard_count[p] > 0 && !g->called_from[p] &&
-                     g->rules.shibari != 4;
+                     g->rules.shibari != 4 &&
+                     !(p != 0 && g->rules.cpu_level == CPU_NO_TSUMO);
             for (i = 0; i < g->discard_count[p]; i++)
                 if (!is_terminal_honor(g->discards[p][i].tile)) ok = 0;
             g->nagashi[p] = ok;
@@ -875,7 +877,8 @@ static int cpu_wants_call(const MjmGame *g, int p, int action,
                           int chi_start)
 {
     int counts[34], before, after, tile = g->pending_tile;
-    if (action == MJM_CALL_RON) return 1;
+    if (action == MJM_CALL_RON)
+        return g->rules.cpu_level != CPU_NO_TSUMO;
     if (g->rules.cpu_level == CPU_BEGINNER) return action != MJM_CALL_KAN;
     /* オープンリーチ相手には鳴かない (鳴いた後の捨て牌で
        役満払いの放銃になり得るため、普通以上は降りる) */
@@ -897,7 +900,8 @@ static int cpu_wants_call(const MjmGame *g, int p, int action,
     after = mj_shanten34(counts, g->meld_count[p] + 1);
     if (after < before) return 1;
     return after == before && before == 0 &&
-           g->rules.cpu_level >= CPU_ADVANCED;
+           (g->rules.cpu_level >= CPU_ADVANCED &&
+             g->rules.cpu_level != CPU_NO_TSUMO);
 }
 /* 判断待ちの内部状態は pending_* と静的でなく game 内の
  * call_* を使う。stage は pending_kind の上位ビットに持つ。 */
@@ -956,6 +960,7 @@ static void resolve_calls(MjmGame *g)
                 g->chi_count = 0;
                 return;
             }
+            if (g->rules.cpu_level == CPU_NO_TSUMO) continue;
             if (eval_win(g, p, g->pending_tile, g->pending_red, 0,
                          g->pending_from, &g->results[p])) {
                 g->winner_mask |= 1 << p;
@@ -1063,6 +1068,7 @@ int mjm_do_call(MjmGame *g, int action, int chi_start)
                     opts = call_options_for(g, pp, g->pending_tile,
                                             chi, &cc);
                     if ((opts & MJM_CALL_RON) &&
+                        g->rules.cpu_level != CPU_NO_TSUMO &&
                         eval_win(g, pp, g->pending_tile, g->pending_red,
                                  0, g->pending_from, &g->results[pp])) {
                         g->winner_mask |= 1 << pp;
@@ -1454,7 +1460,8 @@ int mjm_cpu_discard_choice(const MjmGame *g, int p)
             if (i == 30) dora_keep += g->players == 3 && g->rules.kita;
         }
         score = -10000L * sh + 10L * uk;
-        if (g->rules.cpu_level >= CPU_ADVANCED)
+        if ((g->rules.cpu_level >= CPU_ADVANCED &&
+             g->rules.cpu_level != CPU_NO_TSUMO))
             score -= 25L * dora_keep;
         if (any_riichi && g->rules.cpu_level != CPU_BEGINNER) {
             int weight = sh >= 2 ? 60 : sh == 1 ? 25 : 8;
@@ -1483,7 +1490,8 @@ int mjm_cpu_step(MjmGame *g)
 {
     int p = g->turn, tile;
     if (g->phase != MJM_PHASE_DISCARD || p == 0) return MJM_ACT_NONE;
-    if (mjm_can_tsumo(g, NULL)) {
+    if (g->rules.cpu_level != CPU_NO_TSUMO &&
+        mjm_can_tsumo(g, NULL)) {
         mjm_do_tsumo(g);
         return MJM_ACT_TSUMO;
     }

@@ -24,6 +24,9 @@ const VoiceDef g_voice_defs[VOICE_COUNT] = {
     { "おちつき",   "R",   "少し低くゆっくり" },
     { "ひくい",     "SR",  "低い声 (高さ-5)" },
     { "はやくち",   "SSR", "速い読み上げ" },
+    { "ずんだもん", "UR",  "VOICEVOX:ずんだもん" },
+    { "四国めたん", "SSR", "VOICEVOX:四国めたん" },
+    { "春日部つむぎ", "SSR", "VOICEVOX:春日部つむぎ" },
 };
 
 static unsigned char *g_pack = NULL;   /* voice.bin 全体 */
@@ -132,6 +135,11 @@ void voice_exit(void)
 bool voice_is_ready(void)
 {
     return g_voice_ready;
+}
+
+bool voice_is_busy(void)
+{
+    return g_voice_ready && (g_playing || g_queue_len > 0);
 }
 
 void voice_set_master_volume(float v)
