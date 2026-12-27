@@ -16394,7 +16394,10 @@ int main(int argc, char *argv[])
                 dbg_frames = 0;
                 dbg_last = now;
             }
-            C2D_DrawRectSolid(0, 0, 0.9f, 210, 34,
+            /* 深度は他と同じ0.5で描画順に任せる。0.9にすると
+             * 深度テストで後続の文字 (0.5) が矩形に隠れて
+             * デバッグ表示が読めなくなる (受付番号3) */
+            C2D_DrawRectSolid(0, 0, 0.5f, 210, 34,
                               C2D_Color32(0x00, 0x00, 0x00, 0xAA));
             draw_text(6, 3, 0.42f, COL_WHITE,
                       "v%s FPS %d UI %d", APP_VERSION, dbg_fps,
