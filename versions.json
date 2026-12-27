@@ -1,14 +1,24 @@
 {
   "versions": [
     {
+      "version": "1.28.14",
+      "version_code": 12814,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.14/mahjong-3ds.cia",
+      "cia_size": 15696832,
+      "cia_sha256": "92a277cd4317eafec81b712a96acdfb498de468785183fa54a29cd2949c55fac",
+      "blocked": false,
+      "reason": "",
+      "note": "SELECT落ち修正"
+    },
+    {
       "version": "1.28.13",
       "version_code": 12813,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.13/mahjong-3ds.cia",
       "cia_size": 15696832,
       "cia_sha256": "de7c8070ddcc579493849a8ce48a1c82a22867e2b37cbfc709082269760310aa",
-      "blocked": false,
-      "reason": "",
-      "note": "更新アニメーション追加"
+      "blocked": true,
+      "reason": "SELECTでエラー落ちする不具合",
+      "note": "取得不可"
     },
     {
       "version": "1.28.12",
