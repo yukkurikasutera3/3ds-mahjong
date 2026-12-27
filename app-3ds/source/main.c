@@ -65,6 +65,7 @@
 #include "se.h"
 #include "voice.h"
 #include "gacha.h"
+#include "yakuman_fx.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -573,6 +574,17 @@ static void draw_text_ellipsis_fit(float x, float y, float max_w,
 static C2D_Font custom_name_font(void)
 {
     return g_font_system ? g_font_system : g_font_body;
+}
+/* ユーザー入力文 (任意の漢字を含む) の中央寄せ描画。
+ * サブセットに無い漢字でも出るようシステムフォント優先。 */
+static void __attribute__((format(printf, 5, 6)))
+draw_user_text_center(float cx, float y, float scale, u32 color,
+                      const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_center_f(custom_name_font(), cx, y, scale, color, fmt, ap);
+    va_end(ap);
 }
 static void draw_custom_name_fit(float x, float y, float max_w, float scale,
                                  u32 color, const char *name)
@@ -1219,6 +1231,100 @@ static int g_hidden_page = 0;  /* 0=一覧 1=設定 2=サウンド 3=図鑑 4=�
 static int g_hidden_sel = 0;
 static int g_hidden_zukan_page = 0;
 static int g_debug_overlay = 0;
+
+/* デバッグ表示の本体情報。サービス呼び出しは1秒に1回だけ行い、
+ * 文字列にキャッシュする。取得できない項目は -- と出す。
+ * cfg:u / ptm:u / mcu::HWC は rsf の ServiceAccessControl に
+ * 既に入っている。 */
+static char g_dbg_model[64] = "MODEL --";
+static char g_dbg_fw[80] = "FW --";
+static char g_dbg_bat[80] = "BAT --";
+static char g_dbg_misc[80] = "WIFI --";
+static int g_dbg_svc_tried = 0;
+static int g_dbg_cfgu_ok = 0, g_dbg_ptmu_ok = 0, g_dbg_mcu_ok = 0;
+
+static void debug_refresh_system(void)
+{
+    static const char *const models[6] = {
+        "Old3DS(CTR)", "Old3DSXL(SPR)", "New3DS(KTR)",
+        "Old2DS(FTR)", "New3DSXL(RED)", "New2DSXL(JAN)"
+    };
+    static const char *const regions[7] = {
+        "JPN", "USA", "EUR", "AUS", "CHN", "KOR", "TWN"
+    };
+    static const char *const langs[12] = {
+        "JP", "EN", "FR", "DE", "IT", "ES",
+        "ZH", "KO", "NL", "PT", "RU", "TW"
+    };
+    char sysver[32] = "--";
+    u32 firm, kern;
+    if (!g_dbg_svc_tried) {
+        g_dbg_svc_tried = 1;
+        g_dbg_cfgu_ok = R_SUCCEEDED(cfguInit());
+        g_dbg_ptmu_ok = R_SUCCEEDED(ptmuInit());
+        g_dbg_mcu_ok = R_SUCCEEDED(mcuHwcInit());
+    }
+    if (g_dbg_cfgu_ok) {
+        u8 model = 0xFF, region = 0xFF, lang = 0xFF;
+        CFGU_GetSystemModel(&model);
+        CFGU_SecureInfoGetRegion(&region);
+        CFGU_GetSystemLanguage(&lang);
+        snprintf(g_dbg_model, sizeof(g_dbg_model),
+                 "MODEL %s REG %s LANG %s",
+                 model < 6 ? models[model] : "--",
+                 region < 7 ? regions[region] : "--",
+                 lang < 12 ? langs[lang] : "--");
+    }
+    osGetSystemVersionDataString(NULL, NULL, sysver, sizeof(sysver));
+    firm = osGetFirmVersion();
+    kern = osGetKernelVersion();
+    snprintf(g_dbg_fw, sizeof(g_dbg_fw),
+             "FW %s FIRM %lu.%lu.%lu KERN %lu.%lu.%lu", sysver,
+             (unsigned long)GET_VERSION_MAJOR(firm),
+             (unsigned long)GET_VERSION_MINOR(firm),
+             (unsigned long)GET_VERSION_REVISION(firm),
+             (unsigned long)GET_VERSION_MAJOR(kern),
+             (unsigned long)GET_VERSION_MINOR(kern),
+             (unsigned long)GET_VERSION_REVISION(kern));
+    {
+        int pct = -1, level = -1, charging = -1, adapter = -1;
+        int volt_mv = -1;
+        char pct_s[12], lv_s[12], volt_s[16];
+        if (g_dbg_mcu_ok) {
+            u8 v = 0;
+            if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&v))) pct = v;
+            if (R_SUCCEEDED(MCUHWC_GetBatteryVoltage(&v)))
+                volt_mv = (int)v * 20; /* 20mV刻み */
+        }
+        if (g_dbg_ptmu_ok) {
+            u8 v = 0;
+            bool b = false;
+            if (R_SUCCEEDED(PTMU_GetBatteryLevel(&v))) level = v;
+            if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&v)))
+                charging = v;
+            if (R_SUCCEEDED(PTMU_GetAdapterState(&b))) adapter = b;
+        }
+        if (pct >= 0) snprintf(pct_s, sizeof(pct_s), "%d%%", pct);
+        else snprintf(pct_s, sizeof(pct_s), "--%%");
+        if (level >= 0) snprintf(lv_s, sizeof(lv_s), "LV%d/5", level);
+        else snprintf(lv_s, sizeof(lv_s), "LV--/5");
+        if (volt_mv >= 0)
+            snprintf(volt_s, sizeof(volt_s), "%d.%02dV",
+                     volt_mv / 1000, (volt_mv % 1000) / 10);
+        else snprintf(volt_s, sizeof(volt_s), "--V");
+        snprintf(g_dbg_bat, sizeof(g_dbg_bat), "BAT %s %s %s %s %s",
+                 pct_s, lv_s,
+                 charging > 0 ? "CHG" : charging == 0 ? "DIS" : "CHG--",
+                 adapter > 0 ? "AC" : adapter == 0 ? "NOAC" : "AC--",
+                 volt_s);
+    }
+    snprintf(g_dbg_misc, sizeof(g_dbg_misc),
+             "WIFI %d/3 3D %d%% MEMFREE %luKB",
+             (int)osGetWifiStrength(),
+             (int)(osGet3DSliderState() * 100.0f + 0.5f),
+             (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION)
+                             / 1024));
+}
 static int g_watch = 0;        /* CPU観戦中 */
 static int g_bgm_override = -1;
 static int g_konami_pos = 0;
@@ -4386,6 +4492,7 @@ static void cedit_edit_name(void)
     SwkbdButton button;
     int len;
     swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 10);
+    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT); /* 漢字変換 */
     swkbdSetHintText(&swkbd, "役名（最大10文字、空でも可）");
     if (g_cedit.name[0])
         swkbdSetInitialText(&swkbd, g_cedit.name);
@@ -5871,30 +5978,71 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
 
 /* ---------- 役満チャンス/確定演出 ----------
  * 下画面・手牌のすぐ上に筆文字をまっすぐ大きく出し、下の文章は
- * 付けず、約1.5秒 (90フレーム) で消える。状態が上がった瞬間だけ
- * 出す。判定は core (mjg_/mjm_yakuman_state): チャンスは状況次第
+ * 付けず、約1.5秒 (90フレーム) で消える。同じ聴牌が続く間は
+ * 同じ段階を繰り返し出さず、チャンスから確定への格上げ時だけは
+ * 聴牌継続中でも1回出す (core/yakuman_fx.h のラッチ、席ごと)。
+ * 聴牌を外して入り直したらまた出す。判定は core
+ * (mjg_/mjm_yakuman_state): チャンスは状況次第
  * (ツモり四暗刻・数え役満チャンス等)、確定はどう上がっても役満。
  * CPUはオープンリーチ時だけ判定する (手牌が漏れない)。 */
-static int g_yakuman_prev = 0;
+static YakumanFxLatch g_yakuman_latch[4];
 static int g_yakuman_show = 0;
 static int g_yakuman_until = 0;
 static unsigned g_yakuman_hash = 0;
+static int g_yakuman_ctx[5] = { -1, -1, -1, -1, -1 };
+static int g_yakuman_discard_total = -1;
 
 static unsigned yakuman_hash_mix(unsigned h, int v)
 {
     return (h ^ (unsigned)(v + 0x9e37)) * 16777619u;
 }
 
-static void yakuman_update(int state, unsigned hash)
+/* 局が変わったらラッチを戻す。戻り値は演出判定をしてよいか
+ * (局終了後は判定せず、表示も消す)。 */
+static int yakuman_begin(int mode, int round_index, int honba, int dealer,
+                         int discard_total, int phase_over)
 {
-    if (hash == g_yakuman_hash) return;
-    g_yakuman_hash = hash;
-    if (state > g_yakuman_prev) {
-        g_yakuman_show = state;
-        g_yakuman_until = g_frame_counter + 90;
-        play_se(SE_TAIKO);
+    int ctx[5], i;
+    ctx[0] = mode; ctx[1] = round_index; ctx[2] = honba;
+    ctx[3] = dealer; ctx[4] = phase_over ? 1 : 0;
+    /* 鳴かれると河から牌が消えて discard_total が1減るため、
+     * 1減っただけでは局変わりとしてラッチを戻さない。 */
+    if (memcmp(ctx, g_yakuman_ctx, sizeof(ctx)) != 0 ||
+        yakuman_fx_discard_drop_is_new_round(g_yakuman_discard_total,
+                                             discard_total)) {
+        for (i = 0; i < 4; i++) yakuman_fx_reset(&g_yakuman_latch[i]);
+        g_yakuman_hash = 0;
+        if (phase_over) {
+            g_yakuman_show = 0;
+            g_yakuman_until = 0;
+        }
+        memcpy(g_yakuman_ctx, ctx, sizeof(ctx));
     }
-    g_yakuman_prev = state;
+    g_yakuman_discard_total = discard_total;
+    return !phase_over;
+}
+
+static void yakuman_fire(int show_state)
+{
+    if (show_state <= 0) return;
+    g_yakuman_show = show_state;
+    g_yakuman_until = g_frame_counter + 90;
+    play_se(SE_TAIKO);
+}
+
+/* 聴牌状態: 1=聴牌 0=聴牌でない -1=保留 (14枚相当など) */
+static int yakuman_tenpai_2p(MjGame *g, int player)
+{
+    int meld = clamp_count(g->meld_count[player], 4);
+    if (mj_tile_total(g->hands[player]) != 13 - 3 * meld) return -1;
+    return mj_shanten(g->hands[player], meld) == 0;
+}
+
+static int yakuman_tenpai_multi(MjmGame *g, int player)
+{
+    int meld = clamp_count(g->meld_count[player], 4);
+    if (mjm_hand_total(g, player) != 13 - 3 * meld) return -1;
+    return mj_shanten34(g->hand[player], meld) == 0;
 }
 
 static void draw_yakuman_banner(void)
@@ -5928,27 +6076,38 @@ static void draw_yakuman_banner(void)
     draw_head_center(160, y, scale, main_col, "%s", label);
 }
 
-/* 2人対局の役満状態 (自分優先、CPUはオープンリーチ時のみ) */
+/* 2人対局の役満状態 (CPUはオープンリーチ時のみ判定) */
 static void yakuman_update_2p(void)
 {
     MjGame *g = &g_game;
     unsigned h = 2166136261u;
-    int i, state;
+    int i, player, show = 0;
+    if (!yakuman_begin(2, g->round_index, g->honba, g->dealer,
+                       g->discard_count[0] + g->discard_count[1],
+                       g->phase == MJG_PHASE_OVER))
+        return;
     for (i = 0; i < MJ_RANKS; i++) {
         h = yakuman_hash_mix(h, g->hands[0][i]);
         h = yakuman_hash_mix(h, g->hands[1][i] * (g->open_riichi[1] ? 1 : 0));
     }
     h = yakuman_hash_mix(h, g->meld_count[0] * 10 + g->meld_count[1]);
-    h = yakuman_hash_mix(h, g->riichi[0] * 4 + g->ippatsu[0] * 2 +
-                            g->open_riichi[1]);
+    h = yakuman_hash_mix(h, g->riichi[0] * 16 + g->ippatsu[0] * 8 +
+                            g->open_riichi[0] * 4 +
+                            g->open_riichi[1] * 2 + g->ippatsu[1]);
     h = yakuman_hash_mix(h, g->dora_indicator_count * 100 +
                             g->discard_count[0] * 10 + g->discard_count[1]);
     h = yakuman_hash_mix(h, g->phase * 10 + g->turn);
     if (h == g_yakuman_hash) return;
-    state = mjg_yakuman_state(g, 0);
-    if (!state && g->open_riichi[1])
-        state = mjg_yakuman_state(g, 1);
-    yakuman_update(state, h);
+    g_yakuman_hash = h;
+    for (player = 0; player < 2; player++) {
+        int fired;
+        if (player > 0 && !g->open_riichi[player]) continue;
+        fired = yakuman_fx_update(&g_yakuman_latch[player],
+                                  yakuman_tenpai_2p(g, player),
+                                  mjg_yakuman_state(g, player));
+        if (fired > show) show = fired;
+    }
+    yakuman_fire(show);
 }
 
 static void draw_game_bottom(void)
@@ -6168,6 +6327,7 @@ static const char *local_yaku_name(MjLocalMask bit)
 /* 役一覧の1行 */
 typedef struct {
     char name[64];
+    char voice[64];    /* 読み上げ名 (空なら name を読む) */
     char han[40];
     char note[32];     /* 「（役満のため無効）」など */
     int yakuman;
@@ -6212,6 +6372,9 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                 if (n >= max_rows) return n;
                 snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                          r->yaku_names[i]);
+                if (r->yaku_voice_names[i])
+                    snprintf(rows[n].voice, sizeof(rows[n].voice),
+                             "%s", r->yaku_voice_names[i]);
                 rows[n].yakuman = is_yakuman || open_pay;
                 rows[n].minus = han < 0;
                 for (ci = 0; ci < g_custom_count &&
@@ -12038,6 +12201,9 @@ static void feedback_edit_text(void)
     char buf[1024];
     SwkbdButton button;
     swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 200);
+    /* 予測変換を有効化しないと日本語キーボードで漢字変換が
+     * できない (libctru: SWKBD_PREDICTIVE_INPUT は漢字入力に必須) */
+    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT);
     swkbdSetHintText(&swkbd, "バグ報告・要望 (最大200文字)");
     if (g_feedback_text[0])
         swkbdSetInitialText(&swkbd, g_feedback_text);
@@ -12263,8 +12429,8 @@ static void draw_hidden_top(void)
                 if (bytes >= (int)sizeof(line)) bytes = sizeof(line) - 1;
                 memcpy(line, p, bytes);
                 line[bytes] = '\0';
-                draw_text_center(200, 100 + row * 20, 0.48f,
-                                 COL_WHITE, "%s", line);
+                draw_user_text_center(200, 100 + row * 20, 0.48f,
+                                      COL_WHITE, "%s", line);
                 p += bytes;
             }
         } else {
@@ -14368,31 +14534,44 @@ static void draw_multi_bottom(void)
     /* アシストパネルは最後に描く (2人対局と同じ)。
      * 北抜きは上段アクション列にあるので重ならない。 */
     draw_multi_assist_panel(list, n);
-    /* 役満チャンス/確定 (自分優先、CPUはオープンリーチ時のみ) */
+    /* 役満チャンス/確定 (CPUはオープンリーチ時のみ判定) */
     {
         unsigned h = 2166136261u;
-        int pp, tt;
-        for (pp = 0; pp < g_multi.players; pp++) {
-            if (pp > 0 && !g_multi.open_riichi[pp]) continue;
-            for (tt = 0; tt < 34; tt++)
-                h = yakuman_hash_mix(h, g_multi.hand[pp][tt] + pp * 7);
-            h = yakuman_hash_mix(h, g_multi.meld_count[pp] * 10 + pp);
-        }
-        h = yakuman_hash_mix(h, g_multi.riichi[0] * 4 +
-                                g_multi.ippatsu[0] * 2 +
-                                g_multi.dora_count);
-        h = yakuman_hash_mix(h, g_multi.phase * 100 + g_multi.turn * 10 +
-                                g_multi.discard_count[0]);
-        if (h != g_yakuman_hash) {
-            int state = mjm_yakuman_state(&g_multi, 0);
-            if (!state) {
-                for (pp = 1; pp < g_multi.players; pp++) {
-                    if (!g_multi.open_riichi[pp]) continue;
-                    state = mjm_yakuman_state(&g_multi, pp);
-                    if (state) break;
-                }
+        int pp, tt, discard_total = 0;
+        for (pp = 0; pp < g_multi.players; pp++)
+            discard_total += g_multi.discard_count[pp];
+        if (yakuman_begin(g_multi.players, g_multi.round_index,
+                          g_multi.honba, g_multi.dealer, discard_total,
+                          g_multi.phase == MJM_PHASE_OVER)) {
+            for (pp = 0; pp < g_multi.players; pp++) {
+                h = yakuman_hash_mix(h, g_multi.discard_count[pp] + pp * 131);
+                if (pp > 0 && !g_multi.open_riichi[pp]) continue;
+                for (tt = 0; tt < 34; tt++)
+                    h = yakuman_hash_mix(h, g_multi.hand[pp][tt] + pp * 7);
+                h = yakuman_hash_mix(h, g_multi.meld_count[pp] * 10 + pp);
+                h = yakuman_hash_mix(h, g_multi.riichi[pp] * 4 +
+                                        g_multi.ippatsu[pp] * 2 +
+                                        g_multi.open_riichi[pp]);
+                h = yakuman_hash_mix(h, g_multi.kita_count[pp] + pp * 17);
             }
-            yakuman_update(state, h);
+            h = yakuman_hash_mix(h, g_multi.dora_count);
+            for (tt = 0; tt < g_multi.dora_count && tt < 5; tt++)
+                h = yakuman_hash_mix(h, g_multi.dora_ind[tt] + tt * 37);
+            h = yakuman_hash_mix(h, g_multi.phase * 100 +
+                                    g_multi.turn * 10);
+            if (h != g_yakuman_hash) {
+                int show = 0;
+                g_yakuman_hash = h;
+                for (pp = 0; pp < g_multi.players; pp++) {
+                    int fired;
+                    if (pp > 0 && !g_multi.open_riichi[pp]) continue;
+                    fired = yakuman_fx_update(
+                        &g_yakuman_latch[pp], yakuman_tenpai_multi(&g_multi, pp),
+                        mjm_yakuman_state(&g_multi, pp));
+                    if (fired > show) show = fired;
+                }
+                yakuman_fire(show);
+            }
         }
     }
     draw_yakuman_banner();
@@ -14462,6 +14641,10 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
              strcmp(r->yaku[i].name, "オープンダブルリーチ") == 0);
         snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                  r->yaku[i].name);
+        rows[n].voice[0] = '\0';
+        if (r->yaku[i].voice_name)
+            snprintf(rows[n].voice, sizeof(rows[n].voice), "%s",
+                     r->yaku[i].voice_name);
         if (open_pay)
             snprintf(rows[n].han, sizeof(rows[n].han), "役満払い");
         else
@@ -14478,6 +14661,7 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
          g_multi.kita_count[p] > 0)) {
         char *dst = rows[n].name;
         size_t left = sizeof(rows[n].name);
+        rows[n].voice[0] = '\0';
         int wrote = 0;
         dst[0] = '\0';
         if (r->dora_count > 0) {
@@ -14539,7 +14723,9 @@ static void play_result_row_sound(int multi, int idx)
                         : g_game.winner == 0 ? 2 : 1;
     }
     if (idx >= 0 && idx < n)
-        play_voice_row_actor(owners[idx], rows[idx].name);
+        play_voice_row_actor(owners[idx],
+                             rows[idx].voice[0] ? rows[idx].voice
+                                                : rows[idx].name);
     else
         play_se(SE_DAHAI);
 }
@@ -16393,14 +16579,21 @@ int main(int argc, char *argv[])
                 dbg_fps = dbg_frames;
                 dbg_frames = 0;
                 dbg_last = now;
+                debug_refresh_system();
             }
-            C2D_DrawRectSolid(0, 0, 0.9f, 210, 34,
+            /* 深度は他と同じ0.5で描画順に任せる。0.9にすると
+             * 深度テストで後続の文字 (0.5) が矩形に隠れて
+             * デバッグ表示が読めなくなる (受付番号3) */
+            C2D_DrawRectSolid(0, 0, 0.5f, 312, 80,
                               C2D_Color32(0x00, 0x00, 0x00, 0xAA));
             draw_text(6, 3, 0.42f, COL_WHITE,
-                      "v%s FPS %d UI %d", APP_VERSION, dbg_fps,
-                      (int)g_ui);
-            draw_text(6, 18, 0.42f, COL_DIM_TEXT, "FONT %s BGM %d SE %d",
+                      "v%s FPS %d UI %d FONT %s BGM %d SE %d",
+                      APP_VERSION, dbg_fps, (int)g_ui,
                       g_font_source, g_bgm_volume, g_se_volume);
+            draw_text(6, 18, 0.42f, COL_DIM_TEXT, "%s", g_dbg_model);
+            draw_text(6, 33, 0.42f, COL_DIM_TEXT, "%s", g_dbg_fw);
+            draw_text(6, 48, 0.42f, COL_DIM_TEXT, "%s", g_dbg_bat);
+            draw_text(6, 63, 0.42f, COL_DIM_TEXT, "%s", g_dbg_misc);
         }
 
         C2D_TargetClear(g_bottom, COL_BG_BOT);
