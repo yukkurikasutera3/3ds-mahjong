@@ -320,6 +320,7 @@ static void cand_add_internal(Cand *c, const char *name, int han,
 {
     if (c->yaku_count < SIM_MAX_YAKU) {
         c->yaku[c->yaku_count].name = name;
+        c->yaku[c->yaku_count].voice_name = name;
         c->yaku[c->yaku_count].han = han;
         c->yaku_count++;
     }
@@ -333,11 +334,22 @@ static void cand_add(Cand *c, const char *name, int han)
     cand_add_internal(c, name, han, 1);
 }
 
+/* 表示名と読み上げ名が違う役用 (連風牌の場風表示/ダブ読み上げ) */
+static void cand_add_voice(Cand *c, const char *name,
+                           const char *voice_name, int han)
+{
+    int before = c->yaku_count;
+    cand_add_internal(c, name, han, 1);
+    if (c->yaku_count > before)
+        c->yaku[before].voice_name = voice_name;
+}
+
 static void cand_add_yakuman_internal(Cand *c, const char *name, int mult,
                                       int track_mask)
 {
     if (c->yaku_count < SIM_MAX_YAKU) {
         c->yaku[c->yaku_count].name = name;
+        c->yaku[c->yaku_count].voice_name = name;
         c->yaku[c->yaku_count].han = 13 * mult;
         c->yaku_count++;
     }
@@ -967,7 +979,7 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
     }
 
     /* 役牌: 自風→場風の順で1翻ずつ出す (2026-12-27 本人要望)。
-       連風牌は「自風・東 1翻」+「ダブ東 1翻」に分け、読み上げは
+       連風牌は「自風・東 1翻」+「場風・東 1翻」に分け、読み上げは
        「東」「ダブ東」になる。自風と場風が別の牌でも同じ順序に
        揃え、三元牌はその後。6枚使い (同種2刻子) は刻子ごとに
        数えるので、連風なら自風×2+ダブ×2=4翻 (三元牌2刻子と
@@ -991,8 +1003,9 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
                 if (pass == 0 && is_seat)
                     cand_add(&c, seat_names[w], 1);
                 else if (pass == 1 && is_round)
-                    cand_add(&c, is_seat ? double_wind_names[w]
-                                         : round_names[w], 1);
+                    cand_add_voice(&c, round_names[w],
+                                   is_seat ? double_wind_names[w]
+                                           : round_names[w], 1);
             }
         }
     }

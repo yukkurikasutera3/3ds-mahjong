@@ -6327,6 +6327,7 @@ static const char *local_yaku_name(MjLocalMask bit)
 /* 役一覧の1行 */
 typedef struct {
     char name[64];
+    char voice[64];    /* 読み上げ名 (空なら name を読む) */
     char han[40];
     char note[32];     /* 「（役満のため無効）」など */
     int yakuman;
@@ -6371,6 +6372,9 @@ static int build_result_rows(ResultRow *rows, int max_rows)
                 if (n >= max_rows) return n;
                 snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                          r->yaku_names[i]);
+                if (r->yaku_voice_names[i])
+                    snprintf(rows[n].voice, sizeof(rows[n].voice),
+                             "%s", r->yaku_voice_names[i]);
                 rows[n].yakuman = is_yakuman || open_pay;
                 rows[n].minus = han < 0;
                 for (ci = 0; ci < g_custom_count &&
@@ -14637,6 +14641,10 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
              strcmp(r->yaku[i].name, "オープンダブルリーチ") == 0);
         snprintf(rows[n].name, sizeof(rows[n].name), "%s",
                  r->yaku[i].name);
+        rows[n].voice[0] = '\0';
+        if (r->yaku[i].voice_name)
+            snprintf(rows[n].voice, sizeof(rows[n].voice), "%s",
+                     r->yaku[i].voice_name);
         if (open_pay)
             snprintf(rows[n].han, sizeof(rows[n].han), "役満払い");
         else
@@ -14653,6 +14661,7 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
          g_multi.kita_count[p] > 0)) {
         char *dst = rows[n].name;
         size_t left = sizeof(rows[n].name);
+        rows[n].voice[0] = '\0';
         int wrote = 0;
         dst[0] = '\0';
         if (r->dora_count > 0) {
@@ -14714,7 +14723,9 @@ static void play_result_row_sound(int multi, int idx)
                         : g_game.winner == 0 ? 2 : 1;
     }
     if (idx >= 0 && idx < n)
-        play_voice_row_actor(owners[idx], rows[idx].name);
+        play_voice_row_actor(owners[idx],
+                             rows[idx].voice[0] ? rows[idx].voice
+                                                : rows[idx].name);
     else
         play_se(SE_DAHAI);
 }

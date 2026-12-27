@@ -273,6 +273,7 @@ typedef struct {
      * 自作役名へのポインタ (寿命は呼び出し側)。字牌なし和了では
      * yaku_name_count=0 で、従来どおり yaku_mask から表示する。 */
     const char *yaku_names[32];
+    const char *yaku_voice_names[32]; /* 読み上げ名 (表示と違う場合) */
     int yaku_hans[32];            /* 役満は13x倍数 */
     int yaku_name_count;
 } MjEvalResult;

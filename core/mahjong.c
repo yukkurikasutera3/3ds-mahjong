@@ -1425,6 +1425,7 @@ static int evaluate_with_honors(const MjHand *hand,
     result->yaku_name_count = n;
     for (i = 0; i < n; i++) {
         result->yaku_names[i] = out.yaku[i].name;
+        result->yaku_voice_names[i] = out.yaku[i].voice_name;
         result->yaku_hans[i] = out.yaku[i].han;
         if (out.yaku[i].name && strcmp(out.yaku[i].name, "一発") == 0)
             result->yaku_mask |= MJ_YAKU_IPPATSU;   /* 祝儀判定用 */

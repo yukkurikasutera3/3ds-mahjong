@@ -83,7 +83,8 @@ typedef struct {
 /* 役1件。han は通常計算での翻 (役満は 13x倍数)。
  * aotenjou_han は青天井で加算する翻 (役満も一般役もそのまま)。 */
 typedef struct {
-    const char *name;
+    const char *name;       /* 表示名 */
+    const char *voice_name; /* 読み上げ名 (表示と違う場合のみ別名) */
     int han;
 } SimYaku;
 
