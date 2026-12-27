@@ -1,6 +1,66 @@
 {
   "versions": [
     {
+      "version": "1.28.12",
+      "version_code": 12812,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.12/mahjong-3ds.cia",
+      "cia_size": 15692736,
+      "cia_sha256": "2fdf980cc5d079158fc4feee07f1ef503d8a0e4bf95943c209d6b8cc0ed4496f",
+      "blocked": false,
+      "reason": "",
+      "note": "連風牌の表示を場風に変更"
+    },
+    {
+      "version": "1.28.11",
+      "version_code": 12811,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.11/mahjong-3ds.cia",
+      "cia_size": 15692736,
+      "cia_sha256": "b0ae0b308d55d053bbdea6b446f07fa0766ac7447ae929796b7f2774e693b99e",
+      "blocked": false,
+      "reason": "",
+      "note": "ダブ東の表示を分割"
+    },
+    {
+      "version": "1.28.10",
+      "version_code": 12810,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.10/mahjong-3ds.cia",
+      "cia_size": 15692736,
+      "cia_sha256": "d758a3a697912843a1b502084f35a708f6eaad18665fda8cc12576a2169a0b64",
+      "blocked": false,
+      "reason": "",
+      "note": "鳴き後の役満演出再表示を修正"
+    },
+    {
+      "version": "1.28.9",
+      "version_code": 12809,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.9/mahjong-3ds.cia",
+      "cia_size": 15692736,
+      "cia_sha256": "a73670d7ee1f7b8a8549cbda1df7874491d0974915ad04c260f0ff95e2a6fd0e",
+      "blocked": false,
+      "reason": "",
+      "note": "役満演出の繰り返し表示を修正"
+    },
+    {
+      "version": "1.28.8",
+      "version_code": 12808,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.8/mahjong-3ds.cia",
+      "cia_size": 15692736,
+      "cia_sha256": "19c6b347ecbb4a81eecc8335a62e39f8399d8a6fb974fc76deb6ae0ee3ee1e41",
+      "blocked": false,
+      "reason": "",
+      "note": "細部の改善"
+    },
+    {
+      "version": "1.28.7",
+      "version_code": 12807,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.7/mahjong-3ds.cia",
+      "cia_size": 15688640,
+      "cia_sha256": "43f7a0b04fce57cdd3eb035cbafc6c638529eeefbc4680f875ccf666c4c7e592",
+      "blocked": false,
+      "reason": "",
+      "note": "細部の改善"
+    },
+    {
       "version": "1.28.6",
       "version_code": 12806,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.6/mahjong-3ds.cia",
