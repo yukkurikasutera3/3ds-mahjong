@@ -966,19 +966,34 @@ static void eval_normal(const Group *groups_in, int pair_tile, int win_slot)
             cand_add(&c, "五門斉", 2);
     }
 
-    /* 役牌 */
-    for (i = 0; i < 4; i++) {
-        const Group *gr = &groups[i];
-        if (gr->is_shuntsu) continue;
-        if (is_dragon(gr->tile)) {
-            cand_add(&c, dragon_names[gr->tile - 31], 1);
-        } else if (is_wind(gr->tile)) {
-            int w = gr->tile - 27;
-            int is_round = w == g_in->round_wind;
-            int is_seat = w == g_in->seat_wind;
-            if (is_round && is_seat) cand_add(&c, double_wind_names[w], 2);
-            else if (is_round) cand_add(&c, round_names[w], 1);
-            else if (is_seat) cand_add(&c, seat_names[w], 1);
+    /* 役牌: 自風→場風の順で1翻ずつ出す (2026-12-27 本人要望)。
+       連風牌は「自風・東 1翻」+「ダブ東 1翻」に分け、読み上げは
+       「東」「ダブ東」になる。自風と場風が別の牌でも同じ順序に
+       揃え、三元牌はその後。6枚使い (同種2刻子) は刻子ごとに
+       数えるので、連風なら自風×2+ダブ×2=4翻 (三元牌2刻子と
+       同じ扱い)。槓は4枚でも1面子として1回分だけ数える。 */
+    {
+        int pass;
+        for (pass = 0; pass < 3; pass++) {
+            for (i = 0; i < 4; i++) {
+                const Group *gr = &groups[i];
+                int w, is_round, is_seat;
+                if (gr->is_shuntsu) continue;
+                if (is_dragon(gr->tile)) {
+                    if (pass == 2)
+                        cand_add(&c, dragon_names[gr->tile - 31], 1);
+                    continue;
+                }
+                if (!is_wind(gr->tile)) continue;
+                w = gr->tile - 27;
+                is_round = w == g_in->round_wind;
+                is_seat = w == g_in->seat_wind;
+                if (pass == 0 && is_seat)
+                    cand_add(&c, seat_names[w], 1);
+                else if (pass == 1 && is_round)
+                    cand_add(&c, is_seat ? double_wind_names[w]
+                                         : round_names[w], 1);
+            }
         }
     }
 

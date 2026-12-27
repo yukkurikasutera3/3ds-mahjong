@@ -108,6 +108,22 @@ static int has_yaku(const SimResult *r, const char *name)
     return 0;
 }
 
+static int count_yaku(const SimResult *r, const char *name)
+{
+    int i, n = 0;
+    for (i = 0; i < r->yaku_count; i++)
+        if (strcmp(r->yaku[i].name, name) == 0) n++;
+    return n;
+}
+
+static int yaku_index(const SimResult *r, const char *name)
+{
+    int i;
+    for (i = 0; i < r->yaku_count; i++)
+        if (strcmp(r->yaku[i].name, name) == 0) return i;
+    return -1;
+}
+
 static int total_eq(MjPoints p, long long v)
 {
     return mj_points_eq_ll(p, v);
@@ -286,15 +302,75 @@ int main(void)
     CHECK(r.han == 4 && r.fu == 50);
     CHECK(total_eq(r.normal.total, 8000));
 
-    /* 連風牌 (場風=自風=東) */
+    /* 連風牌 (場風=自風=東): 自風→場風の順で1翻ずつ
+       「自風・東」+「ダブ東」(読み上げは「東」「ダブ東」) */
     in = base_input();
     in.seat_wind = 0;
     set_hand(&in, "111z234m345p678s9s");
     set_win(&in, "9s");
     CHECK(sim_evaluate(&in, &r) == SIM_OK);
-    CHECK(has_yaku(&r, "ダブ東"));
+    CHECK(count_yaku(&r, "自風・東") == 1);
+    CHECK(count_yaku(&r, "ダブ東") == 1);
+    CHECK(yaku_index(&r, "自風・東") >= 0 &&
+          yaku_index(&r, "自風・東") < yaku_index(&r, "ダブ東"));
+    CHECK(r.yaku[yaku_index(&r, "自風・東")].han == 1);
+    CHECK(r.yaku[yaku_index(&r, "ダブ東")].han == 1);
     CHECK(r.han == 2 && r.fu == 40);
     CHECK(total_eq(r.normal.total, 2600));
+
+    /* 連風牌 (場風=自風=南) も同じ形 */
+    in = base_input();
+    in.round_wind = 1;
+    in.seat_wind = 1;
+    set_hand(&in, "222z234m345p678s9s");
+    set_win(&in, "9s");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(count_yaku(&r, "自風・南") == 1);
+    CHECK(count_yaku(&r, "ダブ南") == 1);
+    CHECK(yaku_index(&r, "自風・南") < yaku_index(&r, "ダブ南"));
+    CHECK(r.han == 2);
+
+    /* 自風と場風が別の牌でも自風→場風の順 (場風東・自風南) */
+    in = base_input();
+    set_hand(&in, "111z222z234m345p9s");
+    set_win(&in, "9s");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(count_yaku(&r, "自風・南") == 1);
+    CHECK(count_yaku(&r, "場風・東") == 1);
+    CHECK(yaku_index(&r, "自風・南") < yaku_index(&r, "場風・東"));
+    CHECK(r.han == 2);
+
+    /* 6枚使い (東2刻子・連風): 刻子ごとに数えて
+       自風・東×2+ダブ東×2=4翻 */
+    in = base_input();
+    in.seat_wind = 0;
+    in.max_copies = 8;
+    set_hand(&in, "111111z234m345p9s");
+    set_win(&in, "9s");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(count_yaku(&r, "自風・東") == 2);
+    CHECK(count_yaku(&r, "ダブ東") == 2);
+    CHECK(r.han == 4);
+
+    /* 6枚使い (白2刻子) も刻子ごとに2翻 */
+    in = base_input();
+    in.max_copies = 8;
+    set_hand(&in, "555555z234m345p9s");
+    set_win(&in, "9s");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(count_yaku(&r, "役牌・白") == 2);
+    CHECK(r.han == 2);
+
+    /* 連風牌の槓は4枚でも1面子として自風+ダブの2翻だけ */
+    in = base_input();
+    in.seat_wind = 0;
+    add_meld(&in, SIM_MELD_KAN_CLOSED, "1111z");
+    set_hand(&in, "234m345p678s9s");
+    set_win(&in, "9s");
+    CHECK(sim_evaluate(&in, &r) == SIM_OK);
+    CHECK(count_yaku(&r, "自風・東") == 1);
+    CHECK(count_yaku(&r, "ダブ東") == 1);
+    CHECK(r.han == 2);
 
     /* 三槓子 */
     in = base_input();
