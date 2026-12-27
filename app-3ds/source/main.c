@@ -12021,16 +12021,15 @@ static int hidden_row_count(void)
     }
 }
 
-/* お問い合わせ (page 7): 種類選択→本文入力→短縮URL発行。
- * 発行したURLをスマホで開いて送信するとGitHub Issueになる。
- * 本文はSDにも保存する (発行失敗時の控え)。 */
+/* お問い合わせ (page 7): 種類選択→本文入力→3DSから直接送信。
+ * 本文はSDにも保存する (送信失敗時の控え)。 */
 static int g_feedback_kind = 0;   /* 0=バグ報告 1=要望 2=その他 */
 static char g_feedback_text[1024] = "";
 static const char *const g_feedback_kinds[3] = {
     "バグ報告", "要望", "その他"
 };
 static const char *const g_feedback_items[4] = {
-    "種類", "本文を入力", "送信 (短縮URLを発行)", "戻る"
+    "種類", "本文を入力", "送信", "戻る"
 };
 
 static void feedback_edit_text(void)
@@ -12247,9 +12246,9 @@ static void draw_hidden_top(void)
     if (g_hidden_page == 7) {
         draw_head_center(200, 16, 0.95f, COL_ACCENT, "お問い合わせ");
         draw_text_center(200, 52, 0.48f, COL_DIM_TEXT,
-                         "種類と本文を入れて送信すると短縮URLが出ます。");
+                         "種類と本文を入れて送信してください。");
         draw_text_center(200, 72, 0.48f, COL_DIM_TEXT,
-                         "スマホで開いて送信すると届きます。");
+                         "3DSからそのまま届きます。");
         if (g_feedback_text[0]) {
             /* 本文を24文字ごとに折って最大3行 */
             char line[160];
