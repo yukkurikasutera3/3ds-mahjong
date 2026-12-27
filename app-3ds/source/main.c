@@ -65,6 +65,7 @@
 #include "se.h"
 #include "voice.h"
 #include "gacha.h"
+#include "yakuman_fx.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -5965,30 +5966,68 @@ static void draw_assist_panel(MjGame *g, const int *list, int n)
 
 /* ---------- 役満チャンス/確定演出 ----------
  * 下画面・手牌のすぐ上に筆文字をまっすぐ大きく出し、下の文章は
- * 付けず、約1.5秒 (90フレーム) で消える。状態が上がった瞬間だけ
- * 出す。判定は core (mjg_/mjm_yakuman_state): チャンスは状況次第
+ * 付けず、約1.5秒 (90フレーム) で消える。同じ聴牌が続く間は
+ * 同じ段階を繰り返し出さず、チャンスから確定への格上げ時だけは
+ * 聴牌継続中でも1回出す (core/yakuman_fx.h のラッチ、席ごと)。
+ * 聴牌を外して入り直したらまた出す。判定は core
+ * (mjg_/mjm_yakuman_state): チャンスは状況次第
  * (ツモり四暗刻・数え役満チャンス等)、確定はどう上がっても役満。
  * CPUはオープンリーチ時だけ判定する (手牌が漏れない)。 */
-static int g_yakuman_prev = 0;
+static YakumanFxLatch g_yakuman_latch[4];
 static int g_yakuman_show = 0;
 static int g_yakuman_until = 0;
 static unsigned g_yakuman_hash = 0;
+static int g_yakuman_ctx[5] = { -1, -1, -1, -1, -1 };
+static int g_yakuman_discard_total = -1;
 
 static unsigned yakuman_hash_mix(unsigned h, int v)
 {
     return (h ^ (unsigned)(v + 0x9e37)) * 16777619u;
 }
 
-static void yakuman_update(int state, unsigned hash)
+/* 局が変わったらラッチを戻す。戻り値は演出判定をしてよいか
+ * (局終了後は判定せず、表示も消す)。 */
+static int yakuman_begin(int mode, int round_index, int honba, int dealer,
+                         int discard_total, int phase_over)
 {
-    if (hash == g_yakuman_hash) return;
-    g_yakuman_hash = hash;
-    if (state > g_yakuman_prev) {
-        g_yakuman_show = state;
-        g_yakuman_until = g_frame_counter + 90;
-        play_se(SE_TAIKO);
+    int ctx[5], i;
+    ctx[0] = mode; ctx[1] = round_index; ctx[2] = honba;
+    ctx[3] = dealer; ctx[4] = phase_over ? 1 : 0;
+    if (memcmp(ctx, g_yakuman_ctx, sizeof(ctx)) != 0 ||
+        discard_total < g_yakuman_discard_total) {
+        for (i = 0; i < 4; i++) yakuman_fx_reset(&g_yakuman_latch[i]);
+        g_yakuman_hash = 0;
+        if (phase_over) {
+            g_yakuman_show = 0;
+            g_yakuman_until = 0;
+        }
+        memcpy(g_yakuman_ctx, ctx, sizeof(ctx));
     }
-    g_yakuman_prev = state;
+    g_yakuman_discard_total = discard_total;
+    return !phase_over;
+}
+
+static void yakuman_fire(int show_state)
+{
+    if (show_state <= 0) return;
+    g_yakuman_show = show_state;
+    g_yakuman_until = g_frame_counter + 90;
+    play_se(SE_TAIKO);
+}
+
+/* 聴牌状態: 1=聴牌 0=聴牌でない -1=保留 (14枚相当など) */
+static int yakuman_tenpai_2p(MjGame *g, int player)
+{
+    int meld = clamp_count(g->meld_count[player], 4);
+    if (mj_tile_total(g->hands[player]) != 13 - 3 * meld) return -1;
+    return mj_shanten(g->hands[player], meld) == 0;
+}
+
+static int yakuman_tenpai_multi(MjmGame *g, int player)
+{
+    int meld = clamp_count(g->meld_count[player], 4);
+    if (mjm_hand_total(g, player) != 13 - 3 * meld) return -1;
+    return mj_shanten34(g->hand[player], meld) == 0;
 }
 
 static void draw_yakuman_banner(void)
@@ -6022,27 +6061,38 @@ static void draw_yakuman_banner(void)
     draw_head_center(160, y, scale, main_col, "%s", label);
 }
 
-/* 2人対局の役満状態 (自分優先、CPUはオープンリーチ時のみ) */
+/* 2人対局の役満状態 (CPUはオープンリーチ時のみ判定) */
 static void yakuman_update_2p(void)
 {
     MjGame *g = &g_game;
     unsigned h = 2166136261u;
-    int i, state;
+    int i, player, show = 0;
+    if (!yakuman_begin(2, g->round_index, g->honba, g->dealer,
+                       g->discard_count[0] + g->discard_count[1],
+                       g->phase == MJG_PHASE_OVER))
+        return;
     for (i = 0; i < MJ_RANKS; i++) {
         h = yakuman_hash_mix(h, g->hands[0][i]);
         h = yakuman_hash_mix(h, g->hands[1][i] * (g->open_riichi[1] ? 1 : 0));
     }
     h = yakuman_hash_mix(h, g->meld_count[0] * 10 + g->meld_count[1]);
-    h = yakuman_hash_mix(h, g->riichi[0] * 4 + g->ippatsu[0] * 2 +
-                            g->open_riichi[1]);
+    h = yakuman_hash_mix(h, g->riichi[0] * 16 + g->ippatsu[0] * 8 +
+                            g->open_riichi[0] * 4 +
+                            g->open_riichi[1] * 2 + g->ippatsu[1]);
     h = yakuman_hash_mix(h, g->dora_indicator_count * 100 +
                             g->discard_count[0] * 10 + g->discard_count[1]);
     h = yakuman_hash_mix(h, g->phase * 10 + g->turn);
     if (h == g_yakuman_hash) return;
-    state = mjg_yakuman_state(g, 0);
-    if (!state && g->open_riichi[1])
-        state = mjg_yakuman_state(g, 1);
-    yakuman_update(state, h);
+    g_yakuman_hash = h;
+    for (player = 0; player < 2; player++) {
+        int fired;
+        if (player > 0 && !g->open_riichi[player]) continue;
+        fired = yakuman_fx_update(&g_yakuman_latch[player],
+                                  yakuman_tenpai_2p(g, player),
+                                  mjg_yakuman_state(g, player));
+        if (fired > show) show = fired;
+    }
+    yakuman_fire(show);
 }
 
 static void draw_game_bottom(void)
@@ -14462,31 +14512,44 @@ static void draw_multi_bottom(void)
     /* アシストパネルは最後に描く (2人対局と同じ)。
      * 北抜きは上段アクション列にあるので重ならない。 */
     draw_multi_assist_panel(list, n);
-    /* 役満チャンス/確定 (自分優先、CPUはオープンリーチ時のみ) */
+    /* 役満チャンス/確定 (CPUはオープンリーチ時のみ判定) */
     {
         unsigned h = 2166136261u;
-        int pp, tt;
-        for (pp = 0; pp < g_multi.players; pp++) {
-            if (pp > 0 && !g_multi.open_riichi[pp]) continue;
-            for (tt = 0; tt < 34; tt++)
-                h = yakuman_hash_mix(h, g_multi.hand[pp][tt] + pp * 7);
-            h = yakuman_hash_mix(h, g_multi.meld_count[pp] * 10 + pp);
-        }
-        h = yakuman_hash_mix(h, g_multi.riichi[0] * 4 +
-                                g_multi.ippatsu[0] * 2 +
-                                g_multi.dora_count);
-        h = yakuman_hash_mix(h, g_multi.phase * 100 + g_multi.turn * 10 +
-                                g_multi.discard_count[0]);
-        if (h != g_yakuman_hash) {
-            int state = mjm_yakuman_state(&g_multi, 0);
-            if (!state) {
-                for (pp = 1; pp < g_multi.players; pp++) {
-                    if (!g_multi.open_riichi[pp]) continue;
-                    state = mjm_yakuman_state(&g_multi, pp);
-                    if (state) break;
-                }
+        int pp, tt, discard_total = 0;
+        for (pp = 0; pp < g_multi.players; pp++)
+            discard_total += g_multi.discard_count[pp];
+        if (yakuman_begin(g_multi.players, g_multi.round_index,
+                          g_multi.honba, g_multi.dealer, discard_total,
+                          g_multi.phase == MJM_PHASE_OVER)) {
+            for (pp = 0; pp < g_multi.players; pp++) {
+                h = yakuman_hash_mix(h, g_multi.discard_count[pp] + pp * 131);
+                if (pp > 0 && !g_multi.open_riichi[pp]) continue;
+                for (tt = 0; tt < 34; tt++)
+                    h = yakuman_hash_mix(h, g_multi.hand[pp][tt] + pp * 7);
+                h = yakuman_hash_mix(h, g_multi.meld_count[pp] * 10 + pp);
+                h = yakuman_hash_mix(h, g_multi.riichi[pp] * 4 +
+                                        g_multi.ippatsu[pp] * 2 +
+                                        g_multi.open_riichi[pp]);
+                h = yakuman_hash_mix(h, g_multi.kita_count[pp] + pp * 17);
             }
-            yakuman_update(state, h);
+            h = yakuman_hash_mix(h, g_multi.dora_count);
+            for (tt = 0; tt < g_multi.dora_count && tt < 5; tt++)
+                h = yakuman_hash_mix(h, g_multi.dora_ind[tt] + tt * 37);
+            h = yakuman_hash_mix(h, g_multi.phase * 100 +
+                                    g_multi.turn * 10);
+            if (h != g_yakuman_hash) {
+                int show = 0;
+                g_yakuman_hash = h;
+                for (pp = 0; pp < g_multi.players; pp++) {
+                    int fired;
+                    if (pp > 0 && !g_multi.open_riichi[pp]) continue;
+                    fired = yakuman_fx_update(
+                        &g_yakuman_latch[pp], yakuman_tenpai_multi(&g_multi, pp),
+                        mjm_yakuman_state(&g_multi, pp));
+                    if (fired > show) show = fired;
+                }
+                yakuman_fire(show);
+            }
         }
     }
     draw_yakuman_banner();
