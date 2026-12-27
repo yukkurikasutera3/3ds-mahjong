@@ -1219,6 +1219,100 @@ static int g_hidden_page = 0;  /* 0=一覧 1=設定 2=サウンド 3=図鑑 4=�
 static int g_hidden_sel = 0;
 static int g_hidden_zukan_page = 0;
 static int g_debug_overlay = 0;
+
+/* デバッグ表示の本体情報。サービス呼び出しは1秒に1回だけ行い、
+ * 文字列にキャッシュする。取得できない項目は -- と出す。
+ * cfg:u / ptm:u / mcu::HWC は rsf の ServiceAccessControl に
+ * 既に入っている。 */
+static char g_dbg_model[64] = "MODEL --";
+static char g_dbg_fw[80] = "FW --";
+static char g_dbg_bat[80] = "BAT --";
+static char g_dbg_misc[80] = "WIFI --";
+static int g_dbg_svc_tried = 0;
+static int g_dbg_cfgu_ok = 0, g_dbg_ptmu_ok = 0, g_dbg_mcu_ok = 0;
+
+static void debug_refresh_system(void)
+{
+    static const char *const models[6] = {
+        "Old3DS(CTR)", "Old3DSXL(SPR)", "New3DS(KTR)",
+        "Old2DS(FTR)", "New3DSXL(RED)", "New2DSXL(JAN)"
+    };
+    static const char *const regions[7] = {
+        "JPN", "USA", "EUR", "AUS", "CHN", "KOR", "TWN"
+    };
+    static const char *const langs[12] = {
+        "JP", "EN", "FR", "DE", "IT", "ES",
+        "ZH", "KO", "NL", "PT", "RU", "TW"
+    };
+    char sysver[32] = "--";
+    u32 firm, kern;
+    if (!g_dbg_svc_tried) {
+        g_dbg_svc_tried = 1;
+        g_dbg_cfgu_ok = R_SUCCEEDED(cfguInit());
+        g_dbg_ptmu_ok = R_SUCCEEDED(ptmuInit());
+        g_dbg_mcu_ok = R_SUCCEEDED(mcuHwcInit());
+    }
+    if (g_dbg_cfgu_ok) {
+        u8 model = 0xFF, region = 0xFF, lang = 0xFF;
+        CFGU_GetSystemModel(&model);
+        CFGU_SecureInfoGetRegion(&region);
+        CFGU_GetSystemLanguage(&lang);
+        snprintf(g_dbg_model, sizeof(g_dbg_model),
+                 "MODEL %s REG %s LANG %s",
+                 model < 6 ? models[model] : "--",
+                 region < 7 ? regions[region] : "--",
+                 lang < 12 ? langs[lang] : "--");
+    }
+    osGetSystemVersionDataString(NULL, NULL, sysver, sizeof(sysver));
+    firm = osGetFirmVersion();
+    kern = osGetKernelVersion();
+    snprintf(g_dbg_fw, sizeof(g_dbg_fw),
+             "FW %s FIRM %lu.%lu.%lu KERN %lu.%lu.%lu", sysver,
+             (unsigned long)GET_VERSION_MAJOR(firm),
+             (unsigned long)GET_VERSION_MINOR(firm),
+             (unsigned long)GET_VERSION_REVISION(firm),
+             (unsigned long)GET_VERSION_MAJOR(kern),
+             (unsigned long)GET_VERSION_MINOR(kern),
+             (unsigned long)GET_VERSION_REVISION(kern));
+    {
+        int pct = -1, level = -1, charging = -1, adapter = -1;
+        int volt_mv = -1;
+        char pct_s[12], lv_s[12], volt_s[16];
+        if (g_dbg_mcu_ok) {
+            u8 v = 0;
+            if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&v))) pct = v;
+            if (R_SUCCEEDED(MCUHWC_GetBatteryVoltage(&v)))
+                volt_mv = (int)v * 20; /* 20mV刻み */
+        }
+        if (g_dbg_ptmu_ok) {
+            u8 v = 0;
+            bool b = false;
+            if (R_SUCCEEDED(PTMU_GetBatteryLevel(&v))) level = v;
+            if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&v)))
+                charging = v;
+            if (R_SUCCEEDED(PTMU_GetAdapterState(&b))) adapter = b;
+        }
+        if (pct >= 0) snprintf(pct_s, sizeof(pct_s), "%d%%", pct);
+        else snprintf(pct_s, sizeof(pct_s), "--%%");
+        if (level >= 0) snprintf(lv_s, sizeof(lv_s), "LV%d/5", level);
+        else snprintf(lv_s, sizeof(lv_s), "LV--/5");
+        if (volt_mv >= 0)
+            snprintf(volt_s, sizeof(volt_s), "%d.%02dV",
+                     volt_mv / 1000, (volt_mv % 1000) / 10);
+        else snprintf(volt_s, sizeof(volt_s), "--V");
+        snprintf(g_dbg_bat, sizeof(g_dbg_bat), "BAT %s %s %s %s %s",
+                 pct_s, lv_s,
+                 charging > 0 ? "CHG" : charging == 0 ? "DIS" : "CHG--",
+                 adapter > 0 ? "AC" : adapter == 0 ? "NOAC" : "AC--",
+                 volt_s);
+    }
+    snprintf(g_dbg_misc, sizeof(g_dbg_misc),
+             "WIFI %d/3 3D %d%% MEMFREE %luKB",
+             (int)osGetWifiStrength(),
+             (int)(osGet3DSliderState() * 100.0f + 0.5f),
+             (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION)
+                             / 1024));
+}
 static int g_watch = 0;        /* CPU観戦中 */
 static int g_bgm_override = -1;
 static int g_konami_pos = 0;
@@ -16393,17 +16487,21 @@ int main(int argc, char *argv[])
                 dbg_fps = dbg_frames;
                 dbg_frames = 0;
                 dbg_last = now;
+                debug_refresh_system();
             }
             /* 深度は他と同じ0.5で描画順に任せる。0.9にすると
              * 深度テストで後続の文字 (0.5) が矩形に隠れて
              * デバッグ表示が読めなくなる (受付番号3) */
-            C2D_DrawRectSolid(0, 0, 0.5f, 210, 34,
+            C2D_DrawRectSolid(0, 0, 0.5f, 312, 80,
                               C2D_Color32(0x00, 0x00, 0x00, 0xAA));
             draw_text(6, 3, 0.42f, COL_WHITE,
-                      "v%s FPS %d UI %d", APP_VERSION, dbg_fps,
-                      (int)g_ui);
-            draw_text(6, 18, 0.42f, COL_DIM_TEXT, "FONT %s BGM %d SE %d",
+                      "v%s FPS %d UI %d FONT %s BGM %d SE %d",
+                      APP_VERSION, dbg_fps, (int)g_ui,
                       g_font_source, g_bgm_volume, g_se_volume);
+            draw_text(6, 18, 0.42f, COL_DIM_TEXT, "%s", g_dbg_model);
+            draw_text(6, 33, 0.42f, COL_DIM_TEXT, "%s", g_dbg_fw);
+            draw_text(6, 48, 0.42f, COL_DIM_TEXT, "%s", g_dbg_bat);
+            draw_text(6, 63, 0.42f, COL_DIM_TEXT, "%s", g_dbg_misc);
         }
 
         C2D_TargetClear(g_bottom, COL_BG_BOT);
