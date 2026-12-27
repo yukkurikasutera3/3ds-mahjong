@@ -5,8 +5,8 @@
  * CIA の TitleVersion もこの版に合わせて単調増加させること
  * (同版数以下だと AM が上書きインストールを拒否する。
  *  app-3ds/build-cia.sh が APP_VERSION から自動で合わせる) */
-#define APP_VERSION "1.28.12"
-#define APP_VERSION_CODE 12812
+#define APP_VERSION "1.28.13"
+#define APP_VERSION_CODE 12813
 
 /* 更新チャンネル: 3DS MIDI Player と同じ方式。
  * update-channel ブランチの version.json をマニフェストとし、
@@ -48,6 +48,13 @@ UpdaterState updaterGetState(void);
 const char* updaterGetMessage(void);
 const char* updaterGetRemoteVersion(void);
 int updaterGetProgressPercent(void);
+/* 進捗の実数 (ダウンロード/インストール共通)。total=0 は不明。 */
+unsigned long long updaterGetProgressDone(void);
+unsigned long long updaterGetProgressTotal(void);
+/* 平滑化した転送・書き込み速度 (bytes/秒)。不明なら 0。 */
+unsigned long long updaterGetProgressSpeed(void);
+/* 推定残り時間 (秒)。速度が安定するまで -1、完了で 0。 */
+int updaterGetEtaSeconds(void);
 
 /* 好きなバージョン取得 (v1.18): update-channel の versions.json に
  * 全リリースと取得不可フラグ (致命的な不具合のあった版) を置き、

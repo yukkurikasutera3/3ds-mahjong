@@ -66,6 +66,7 @@
 #include "voice.h"
 #include "gacha.h"
 #include "yakuman_fx.h"
+#include "update_game.h"
 
 /* 境界漏れ硬化 (v1.18.2): count 類は容量で丸めてからループ・添字に使う */
 static int clamp_count(int v, int cap)
@@ -7620,6 +7621,106 @@ static int g_ver_sel = 0;
 static int g_ver_scroll = 0;
 static int g_ver_confirm = 0; /* 1=入れるか確認中 */
 
+
+/* 自己更新中の下画面あそび「同じ牌さがし」。
+ * クリアするほど盤面がでっかくなる (core/update_game.h)。
+ * 更新処理 (ワーカースレッド) には影響しない。音はなし。 */
+static UpdGame g_upd_game;
+static int g_upd_game_ready = 0;
+static int g_upd_pending_timer = 0; /* 外れた2枚を裏に戻すまでのフレーム */
+
+static void upd_game_ensure(void)
+{
+    if (g_upd_game_ready) return;
+    upd_game_init(&g_upd_game,
+                  (uint32_t)time(NULL) * 2654435761u +
+                  (++g_seed_counter) * 40503u + (uint32_t)g_frame_counter);
+    g_upd_pending_timer = 0;
+    g_upd_game_ready = 1;
+}
+
+/* 盤面レイアウト (描画とタッチ判定で共有)。下端はキャンセル/警告の帯。 */
+#define UPD_GAME_BOARD_Y 36.0f
+#define UPD_GAME_BOARD_H 164.0f
+#define UPD_GAME_STRIP_Y 206.0f
+#define UPD_GAME_STRIP_H 28.0f
+static void upd_game_layout(float *ox, float *oy, float *pitch_x,
+                            float *pitch_y, float *tw, float *th)
+{
+    float px = 304.0f / g_upd_game.cols;
+    float py = UPD_GAME_BOARD_H / g_upd_game.rows;
+    float w = px - 8.0f;
+    float w_by_h = (py - 8.0f) * TILE_IMG_W / TILE_IMG_H;
+    if (w > w_by_h) w = w_by_h;
+    if (w > 46.0f) w = 46.0f;
+    *pitch_x = px;
+    *pitch_y = py;
+    *tw = w;
+    *th = w * TILE_IMG_H / TILE_IMG_W;
+    *ox = (320.0f - px * g_upd_game.cols) / 2.0f;
+    *oy = UPD_GAME_BOARD_Y +
+          (UPD_GAME_BOARD_H - py * g_upd_game.rows) / 2.0f;
+}
+
+static void draw_upd_game_bottom(void)
+{
+    float ox, oy, px, py, tw, th;
+    int i, n;
+    char buf[80];
+    upd_game_ensure();
+    draw_head_center(160, 4, 0.62f, COL_ACCENT, "同じ牌さがし");
+    snprintf(buf, sizeof(buf), "手数 %d  そろった %d/%d組",
+             g_upd_game.moves, g_upd_game.matched, g_upd_game.pairs);
+    draw_text_center_fit(160, 14, 200, 0.42f, COL_DIM_TEXT, buf);
+    upd_game_layout(&ox, &oy, &px, &py, &tw, &th);
+    n = g_upd_game.pairs * 2;
+    for (i = 0; i < n; i++) {
+        float x = ox + (i % g_upd_game.cols) * px + (px - tw) / 2.0f;
+        float y = oy + (i / g_upd_game.cols) * py + (py - th) / 2.0f;
+        if (g_upd_game.state[i] == 2)
+            C2D_DrawRectSolid(x - 2, y - 2, 0.45f, tw + 4, th + 4,
+                              COL_ACCENT);
+        draw_sim_tile(x, y, tw, g_upd_game.tiles[i], 0, 0,
+                      g_upd_game.state[i] == 1,
+                      g_upd_game.state[i] != 0);
+    }
+    if (g_upd_game.cleared)
+        draw_head_center(160, 96, 0.8f, COL_ACCENT,
+                         "クリア! タップでもう一度");
+    /* 下端の帯: キャンセルできる間はボタン、入れ直し中は警告 */
+    if (updaterCanCancel()) {
+        draw_plate(100, UPD_GAME_STRIP_Y, 120, UPD_GAME_STRIP_H, 1);
+        draw_text_center(160, UPD_GAME_STRIP_Y + 5, 0.5f, COL_ACCENT,
+                         "キャンセル (B)");
+    } else {
+        draw_text_center_fit(160, UPD_GAME_STRIP_Y + 5, 304, 0.48f,
+                             COL_WHITE,
+                             "入れ直し中です。電源を切らないでください");
+    }
+}
+
+/* busy 中の下画面タッチ。キャンセル帯を優先し、それ以外は牌をめくる。 */
+static void upd_game_touch(int tx, int ty)
+{
+    float ox, oy, px, py, tw, th;
+    int col, row, idx;
+    upd_game_ensure();
+    if (g_upd_game.cleared) {
+        if (ty < UPD_GAME_STRIP_Y) upd_game_next(&g_upd_game);
+        return;
+    }
+    upd_game_layout(&ox, &oy, &px, &py, &tw, &th);
+    (void)tw; (void)th;
+    if (tx < ox || ty < oy) return;
+    col = (int)((tx - ox) / px);
+    row = (int)((ty - oy) / py);
+    if (col < 0 || col >= g_upd_game.cols ||
+        row < 0 || row >= g_upd_game.rows) return;
+    idx = row * g_upd_game.cols + col;
+    if (upd_game_pick(&g_upd_game, idx) == 3)
+        g_upd_pending_timer = 42; /* 約0.7秒見せてから裏に戻す */
+}
+
 static void draw_update_top(void)
 {
     UpdaterState st = updaterGetState();
@@ -7682,12 +7783,69 @@ static void draw_update_top(void)
         }
     }
     if (updaterIsBusy()) {
-        int pct = updaterGetProgressPercent();
-        C2D_DrawRectSolid(60, 176, 0.5f, 280, 14, COL_PANEL);
-        if (pct > 0)
-            C2D_DrawRectSolid(60, 176, 0.5f, 280.0f * pct / 100.0f, 14, COL_ACCENT);
-        draw_text_center(200, 198, 0.5f, COL_WHITE,
-                         pct > 0 ? "処理中... %d%%" : "処理中...", pct);
+        /* 跳ねる牌3枚 (17歩の読み込み中と同じ動き) */
+        int i;
+        for (i = 0; i < 3; i++) {
+            float ph = (float)((g_frame_counter + i * 8) % 24) / 24.0f;
+            float bounce = ph < 0.5f ? ph * 2.0f : (1.0f - ph) * 2.0f;
+            draw_sim_tile(158 + i * 30, 132 - bounce * 14.0f, 24,
+                          4 + i * 9, 0, 0, 0, 1);
+        }
+        {
+            int pct = updaterGetProgressPercent();
+            unsigned long long done = updaterGetProgressDone();
+            unsigned long long total = updaterGetProgressTotal();
+            unsigned long long speed = updaterGetProgressSpeed();
+            int eta = updaterGetEtaSeconds();
+            float bx = 60.0f, bw = 280.0f, by = 176.0f;
+            char buf[96];
+            C2D_DrawRectSolid(bx, by, 0.5f, bw, 14, COL_PANEL);
+            if (total > 0) {
+                float fill = bw * (float)pct / 100.0f;
+                float streak;
+                if (fill > 0)
+                    C2D_DrawRectSolid(bx, by, 0.5f, fill, 14, COL_ACCENT);
+                /* バー内を光が流れる */
+                streak = bx + (float)((g_frame_counter * 3) %
+                                       (int)(bw + 40)) - 40.0f;
+                if (streak < bx) streak = bx;
+                if (streak + 36.0f > bx + fill)
+                    streak = bx + fill - 36.0f;
+                if (fill > 8.0f && streak >= bx)
+                    C2D_DrawRectSolid(streak, by + 2, 0.5f, 36, 10,
+                                      C2D_Color32(0xFF, 0xF4, 0xD0, 0x66));
+                if (eta == 0 || pct >= 100)
+                    snprintf(buf, sizeof(buf), "%d%%  まもなく完了", pct);
+                else if (eta < 0)
+                    snprintf(buf, sizeof(buf),
+                             "%d%%  推定残り時間 ...", pct);
+                else if (eta < 60)
+                    snprintf(buf, sizeof(buf),
+                             "%d%%  推定残り時間 約%d秒", pct, eta);
+                else
+                    snprintf(buf, sizeof(buf),
+                             "%d%%  推定残り時間 約%d分%d秒",
+                             pct, eta / 60, eta % 60);
+                draw_text_center_fit(200, 196, 384, 0.52f, COL_WHITE, buf);
+                if (speed > 0)
+                    snprintf(buf, sizeof(buf),
+                             "%llu KB / %llu KB  %llu KB/s",
+                             done / 1024ULL, total / 1024ULL,
+                             speed / 1024ULL);
+                else
+                    snprintf(buf, sizeof(buf), "%llu KB / %llu KB",
+                             done / 1024ULL, total / 1024ULL);
+                draw_text_center_fit(200, 218, 384, 0.42f, COL_DIM_TEXT,
+                                     buf);
+            } else {
+                /* 進捗が分からない場面 (一覧取得など) は光の帯が往復 */
+                int span = (int)bw - 70;
+                int pos = (g_frame_counter * 3) % (span * 2);
+                float sx = bx + (pos < span ? pos : span * 2 - pos);
+                C2D_DrawRectSolid(sx, by + 2, 0.5f, 70, 10, COL_ACCENT);
+                draw_text_center(200, 196, 0.52f, COL_WHITE, "処理中...");
+            }
+        }
     }
 }
 
@@ -7701,13 +7859,8 @@ static void draw_update_bottom(void)
         return;
     }
     if (updaterIsBusy()) {
-        if (updaterCanCancel()) {
-            draw_button(100, 90, 120, 44, "キャンセル (B)", 1, COL_BTN);
-        } else {
-            /* タイトル削除後はキャンセルできない */
-            draw_text_center_fit(160, 100, 304, 0.55f, COL_WHITE,
-                                 "入れ直し中です。電源を切らないでください");
-        }
+        /* 待ち時間は下画面で同じ牌さがし。キャンセルは下端の帯とB。 */
+        draw_upd_game_bottom();
         return;
     }
     if (g_ver_confirm) {
@@ -7794,6 +7947,8 @@ static void enter_update(void)
     g_ver_sel = 0;
     g_ver_scroll = 0;
     g_ver_confirm = 0;
+    g_upd_game_ready = 0;
+    g_upd_pending_timer = 0;
     g_ui = UI_UPDATE;
     updaterStartVersionList();
 }
@@ -16253,11 +16408,18 @@ int main(int argc, char *argv[])
                 break;
             }
             if (updaterIsBusy()) {
+                /* 外れた2枚は少し見せてから裏に戻す */
+                if (g_upd_pending_timer > 0 &&
+                    --g_upd_pending_timer == 0)
+                    upd_game_hide_pending(&g_upd_game);
                 if (updaterCanCancel() &&
                     ((down & KEY_B) ||
                      (touch_down && tx >= 100 && tx < 220 &&
-                      ty >= 90 && ty < 134)))
+                      ty >= UPD_GAME_STRIP_Y &&
+                      ty < UPD_GAME_STRIP_Y + UPD_GAME_STRIP_H)))
                     updaterRequestCancel();
+                else if (touch_down)
+                    upd_game_touch(tx, ty);
             } else if (g_ver_confirm) {
                 int tap_ok = touch_down && tx >= VER_BTN_X0 &&
                              tx < VER_BTN_X0 + VER_BTN_W &&

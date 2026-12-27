@@ -6,7 +6,7 @@ CFLAGS  = -std=c99 -Wall -Wextra -O2 -Icore
 
 CORE    = core/gacha.c core/mahjong.c core/game.c core/assist.c core/custom_yaku.c core/nanikiru.c core/machiate.c core/shanten34.c core/ho17.c core/solo.c core/replay.c
 
-all: test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx sim_cpu
+all: test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx test_update_game sim_cpu
 
 test: tests/test_mahjong.c core/mahjong.c core/custom_yaku.c core/assist.c core/mahjong.h core/custom_yaku.h core/assist.h
 	$(CC) $(CFLAGS) -o $@ tests/test_mahjong.c core/mahjong.c core/simscore.c core/custom_yaku.c core/assist.c
@@ -35,7 +35,7 @@ test_solo: tests/test_solo.c core/solo.c core/simscore.c core/mahjong.c core/cus
 sim_cpu: sim/sim.c core/mahjong.c core/custom_yaku.c core/mahjong.h core/custom_yaku.h
 	$(CC) $(CFLAGS) -o $@ sim/sim.c core/mahjong.c core/simscore.c core/custom_yaku.c
 
-check: test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx sim_cpu
+check: test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx test_update_game sim_cpu
 	./test
 	./test_game
 	./test_simscore
@@ -48,10 +48,11 @@ check: test test_game test_simscore test_custom_yaku test_nanikiru test_machiate
 	./test_multi
 	./test_gacha
 	./test_yakuman_fx
+	./test_update_game
 	./sim_cpu 200
 
 clean:
-	rm -f test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx sim_cpu test_replay_data.txt
+	rm -f test test_game test_simscore test_custom_yaku test_nanikiru test_machiate test_ho17 test_solo test_replay test_multi test_gacha test_yakuman_fx test_update_game sim_cpu test_replay_data.txt
 
 .PHONY: all check clean
 
@@ -66,3 +67,6 @@ test_gacha: tests/test_gacha.c core/gacha.c core/gacha.h
 
 test_yakuman_fx: tests/test_yakuman_fx.c core/yakuman_fx.h
 	$(CC) $(CFLAGS) -o $@ tests/test_yakuman_fx.c
+
+test_update_game: tests/test_update_game.c core/update_game.h
+	$(CC) $(CFLAGS) -o $@ tests/test_update_game.c

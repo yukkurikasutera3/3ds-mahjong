@@ -150,6 +150,49 @@ static UpdaterState g_state = UPDATER_IDLE;
 static char g_message[160] = "";
 static char g_remote_version[24] = "-";
 static volatile int g_progress = 0;
+static volatile u64 g_prog_done = 0;
+static volatile u64 g_prog_total = 0;
+static volatile u64 g_prog_speed = 0; /* bytes/秒 (平滑化済み) */
+/* 速度推定のサンプル (ワーカースレッドだけが触る) */
+static u64 g_sample_done = 0;
+static u64 g_sample_ms = 0;
+static double g_speed_smooth = 0.0;
+
+static void progress_reset(u64 total)
+{
+    progress_reset(0);
+    g_prog_done = 0;
+    g_prog_total = total;
+    g_prog_speed = 0;
+    g_sample_done = 0;
+    g_sample_ms = 0;
+    g_speed_smooth = 0.0;
+}
+/* 進捗を実数で記録し、直近の速度から推定残り時間を出せるようにする。
+ * 途中再開 (.part) では再開位置を最初のサンプルにするので、
+ * 既に持っている分は速度に数えない。 */
+static void progress_set(u64 done, u64 total)
+{
+    u64 now = osGetTime();
+    if (total) g_prog_total = total;
+    if (g_sample_ms == 0 || done < g_sample_done) {
+        g_sample_done = done;
+        g_sample_ms = now;
+    } else if (now - g_sample_ms >= 500) {
+        double inst = (double)(done - g_sample_done) * 1000.0 /
+                      (double)(now - g_sample_ms);
+        g_speed_smooth = g_speed_smooth > 0.0
+                       ? g_speed_smooth * 0.6 + inst * 0.4 : inst;
+        g_prog_speed = (u64)g_speed_smooth;
+        g_sample_done = done;
+        g_sample_ms = now;
+    }
+    g_prog_done = done;
+    if (g_prog_total) {
+        g_progress = (int)((done * 100ULL) / g_prog_total);
+        if (g_progress > 100) g_progress = 100;
+    }
+}
 static volatile bool g_busy = false;
 static volatile bool g_cancel_requested = false;
 /* ワーカーとメインで共有する状態 (メッセージ・一覧など) の保護。
@@ -255,10 +298,8 @@ static size_t file_write(void *ptr, size_t size, size_t count, void *userdata)
     }
     sha_update(&sink->sha, (const u8 *)ptr, bytes);
     sink->written += bytes;
-    if (sink->expected) {
-        g_progress = (int)((sink->written * 100ULL) / sink->expected);
-        if (g_progress > 100) g_progress = 100;
-    }
+    if (sink->expected)
+        progress_set(sink->written, sink->expected);
     return bytes;
 }
 
@@ -273,10 +314,8 @@ static int transfer_progress(void *userdata, curl_off_t total, curl_off_t now,
     /* ファイル転送の進捗は file_write 側で再開位置込みに計算する。
      * ここで now/total (残り分) を使うと再開時に % が巻き戻る。 */
     if (userdata && *(const bool *)userdata) return 0;
-    if (total > 0 && now >= 0) {
-        g_progress = (int)((now * 100) / total);
-        if (g_progress > 100) g_progress = 100;
-    }
+    if (total > 0 && now >= 0)
+        progress_set((u64)now, (u64)total);
     return 0;
 }
 
@@ -465,7 +504,7 @@ static int download_attempt(const char *url, FileSink *sink,
         /* Range 無視。追記分は書いていないので最初から取り直す */
         sink->written = 0;
         sha_init(&sink->sha);
-        g_progress = 0;
+        progress_reset(sink->expected);
         return 1;
     }
     if (*curl_error == CURLE_OK &&
@@ -502,8 +541,9 @@ static int download_cia(const char *url, u64 expected, const char *hash,
     /* 前回の失敗で残った .part があれば続きから再開する */
     if (!hash_existing_part(&sink))
         remove(APP_UPDATE_PART_PATH);
+    progress_reset(expected);
     if (sink.written > 0 && expected)
-        g_progress = (int)((sink.written * 100ULL) / expected);
+        progress_set(sink.written, expected);
 
     /* pass 0: 通常 (再開あり)。SHA 不一致なら別版の残骸を疑い、
      * pass 1 で捨てて最初から取り直す。 */
@@ -547,13 +587,13 @@ static int download_cia(const char *url, u64 expected, const char *hash,
             remove(APP_UPDATE_PART_PATH);
             sink.written = 0;
             sha_init(&sink.sha);
-            g_progress = 0;
+            progress_reset(expected);
         }
     }
     remove(APP_UPDATE_CIA_PATH);
     if (rename(APP_UPDATE_PART_PATH, APP_UPDATE_CIA_PATH) != 0)
         return -27;
-    g_progress = 100;
+    progress_set(expected, expected);
     return 0;
 }
 
@@ -634,10 +674,8 @@ static int install_cia(const char *path, u64 total_size)
                     break;
                 }
                 offset += written;
-                if (total_size) {
-                    g_progress = (int)((offset * 100ULL) / total_size);
-                    if (g_progress > 100) g_progress = 100;
-                }
+                if (total_size)
+                    progress_set(offset, total_size);
             }
             free(buf);
             if (!failed && ferror(file)) failed = true;
@@ -662,7 +700,7 @@ static int install_cia(const char *path, u64 total_size)
 static void check_worker(void *arg)
 {
     (void)arg;
-    g_progress = 0;
+    progress_reset(0);
     set_remote_version("-");
     set_message("更新を確認しています...");
 
@@ -766,7 +804,7 @@ static void apply_worker(void *arg)
     (void)arg;
     bool retry_only = g_retry_install_only;
     g_retry_install_only = false;
-    g_progress = 0;
+    progress_reset(0);
     if (retry_only) {
         set_state(UPDATER_INSTALLING);
         set_message("v%s をインストール中...", g_new_version);
@@ -846,7 +884,7 @@ static void apply_worker(void *arg)
     /* ダウンロードできたら自動でインストールまで行う (適用は了承済み) */
     set_state(UPDATER_INSTALLING);
     set_message("v%s をインストール中...", g_new_version);
-    g_progress = 0;
+    progress_reset(g_dl_size);
     if (!retry_only) g_title_deleted = false;
     if (g_downgrade && !g_title_deleted) {
         /* 現在以下の版は TitleVersion が下がるため、そのままでは AM が
@@ -932,7 +970,7 @@ static void apply_worker(void *arg)
         return;
     }
     remove(APP_UPDATE_CIA_PATH);
-    g_progress = 100;
+    progress_set(g_dl_size, g_dl_size);
     g_can_retry = false;
     g_title_deleted = false;
     set_state(UPDATER_DONE);
@@ -961,7 +999,7 @@ void updaterStartCheck(void)
 {
     if (g_busy) return;
     g_cancel_requested = false;
-    g_progress = 0;
+    progress_reset(0);
     set_remote_version("-");
     if (wifi_not_connected()) {
         set_message("Wi-Fiに接続されていません");
@@ -986,7 +1024,7 @@ void updaterStartApply(void)
     g_can_retry = false;
     g_title_deleted = false;
     g_cancel_requested = false;
-    g_progress = 0;
+    progress_reset(0);
     set_state(UPDATER_DOWNLOADING);
     set_message("ダウンロードの準備中...");
     g_busy = true;
@@ -1026,7 +1064,7 @@ bool updaterRetryInstall(void)
     g_can_retry = false;
     g_retry_install_only = true;
     g_cancel_requested = false;
-    g_progress = 0;
+    progress_reset(0);
     set_state(UPDATER_INSTALLING);
     set_message("インストールの準備中...");
     g_busy = true;
@@ -1046,7 +1084,7 @@ void updaterReset(void)
 {
     if (g_busy) return;
     set_state(UPDATER_IDLE);
-    g_progress = 0;
+    progress_reset(0);
     g_can_retry = false;
     g_title_deleted = false;
     g_retry_install_only = false;
@@ -1084,6 +1122,17 @@ const char* updaterGetRemoteVersion(void)
     return buf;
 }
 int updaterGetProgressPercent(void) { return g_progress; }
+unsigned long long updaterGetProgressDone(void) { return g_prog_done; }
+unsigned long long updaterGetProgressTotal(void) { return g_prog_total; }
+unsigned long long updaterGetProgressSpeed(void) { return g_prog_speed; }
+int updaterGetEtaSeconds(void)
+{
+    u64 total = g_prog_total, done = g_prog_done, speed = g_prog_speed;
+    if (!total) return -1;
+    if (done >= total) return 0;
+    if (speed < 1024) return -1; /* 速度が安定するまでは出さない */
+    return (int)((total - done + speed - 1) / speed);
+}
 
 /* ---------- 好きなバージョン取得 (v1.18) ---------- */
 #define VERSIONS_CAP (128 * 1024)
@@ -1187,7 +1236,7 @@ static int parse_versions(char *json)
 static void version_list_worker(void *arg)
 {
     (void)arg;
-    g_progress = 0;
+    progress_reset(0);
     set_message("バージョン一覧を取得しています...");
     Result soc_result = 0;
     CURLcode curl_result = CURLE_OK;
@@ -1251,7 +1300,7 @@ void updaterStartVersionList(void)
 {
     if (g_busy) return;
     g_cancel_requested = false;
-    g_progress = 0;
+    progress_reset(0);
     state_lock();
     g_version_count = 0;
     state_unlock();
@@ -1302,7 +1351,7 @@ bool updaterStartInstallVersion(int index)
     g_can_retry = false;
     g_title_deleted = false;
     g_cancel_requested = false;
-    g_progress = 0;
+    progress_reset(0);
     set_state(UPDATER_DOWNLOADING);
     set_message("ダウンロードの準備中...");
     g_busy = true;
