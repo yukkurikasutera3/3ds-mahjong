@@ -160,7 +160,7 @@ static double g_speed_smooth = 0.0;
 
 static void progress_reset(u64 total)
 {
-    progress_reset(0);
+    g_progress = 0;
     g_prog_done = 0;
     g_prog_total = total;
     g_prog_speed = 0;
