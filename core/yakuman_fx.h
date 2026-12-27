@@ -19,6 +19,17 @@ static inline void yakuman_fx_reset(YakumanFxLatch *latch)
     if (latch) latch->shown_level = 0;
 }
 
+/* 捨て牌総数の減少が「局が変わった」合図かどうか。
+ * 鳴かれると河から鳴いた牌が取り除かれて総数が1減るので、
+ * 1減っただけでは局変わりとみなさない (受付番号4: 相手に
+ * 鳴かれると確定/チャンスがまた出てくる不具合の真因)。
+ * 局が変われば総数はほぼ0へ大きく減る。 */
+static inline int yakuman_fx_discard_drop_is_new_round(int prev_total,
+                                                       int total)
+{
+    return total < prev_total - 1;
+}
+
 /* tenpai_status: 1=聴牌 (13枚相当), 0=聴牌でない (13枚相当),
  * -1=判定保留 (ツモ直後の14枚相当など。聴牌継続として扱い、
  * ラッチは戻さず表示もしない)。

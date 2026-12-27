@@ -50,6 +50,24 @@ int main(void)
     CHECK(yakuman_fx_update(&l, 0, 0) == 0);
     CHECK(yakuman_fx_update(&l, 1, 2) == 2);
 
+    /* 受付番号4: 相手に鳴かれると河から牌が消えて捨て牌総数が
+     * 1減る。これを局変わりと誤判定してラッチを戻すと、同じ
+     * 聴牌で確定/チャンスがまた出てしまう。 */
+    CHECK(yakuman_fx_discard_drop_is_new_round(10, 10) == 0);
+    CHECK(yakuman_fx_discard_drop_is_new_round(10, 11) == 0);
+    CHECK(yakuman_fx_discard_drop_is_new_round(10, 9) == 0); /* 鳴き */
+    CHECK(yakuman_fx_discard_drop_is_new_round(1, 0) == 0);  /* 鳴き */
+    CHECK(yakuman_fx_discard_drop_is_new_round(10, 8) == 1);
+    CHECK(yakuman_fx_discard_drop_is_new_round(10, 0) == 1); /* 次局 */
+    CHECK(yakuman_fx_discard_drop_is_new_round(-1, 0) == 0); /* 初回 */
+    /* 鳴きを挟んでも同じ聴牌では出し直さない (通し) */
+    yakuman_fx_reset(&l);
+    CHECK(yakuman_fx_update(&l, 1, 2) == 2);
+    if (yakuman_fx_discard_drop_is_new_round(12, 11))
+        yakuman_fx_reset(&l);
+    CHECK(yakuman_fx_update(&l, 1, 2) == 0);
+    CHECK(yakuman_fx_update(&l, 1, 1) == 0);
+
     printf("test_yakuman_fx: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

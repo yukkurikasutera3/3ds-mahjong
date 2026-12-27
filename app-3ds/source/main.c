@@ -575,6 +575,17 @@ static C2D_Font custom_name_font(void)
 {
     return g_font_system ? g_font_system : g_font_body;
 }
+/* ユーザー入力文 (任意の漢字を含む) の中央寄せ描画。
+ * サブセットに無い漢字でも出るようシステムフォント優先。 */
+static void __attribute__((format(printf, 5, 6)))
+draw_user_text_center(float cx, float y, float scale, u32 color,
+                      const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    draw_text_center_f(custom_name_font(), cx, y, scale, color, fmt, ap);
+    va_end(ap);
+}
 static void draw_custom_name_fit(float x, float y, float max_w, float scale,
                                  u32 color, const char *name)
 {
@@ -4481,6 +4492,7 @@ static void cedit_edit_name(void)
     SwkbdButton button;
     int len;
     swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 10);
+    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT); /* 漢字変換 */
     swkbdSetHintText(&swkbd, "役名（最大10文字、空でも可）");
     if (g_cedit.name[0])
         swkbdSetInitialText(&swkbd, g_cedit.name);
@@ -5993,8 +6005,11 @@ static int yakuman_begin(int mode, int round_index, int honba, int dealer,
     int ctx[5], i;
     ctx[0] = mode; ctx[1] = round_index; ctx[2] = honba;
     ctx[3] = dealer; ctx[4] = phase_over ? 1 : 0;
+    /* 鳴かれると河から牌が消えて discard_total が1減るため、
+     * 1減っただけでは局変わりとしてラッチを戻さない。 */
     if (memcmp(ctx, g_yakuman_ctx, sizeof(ctx)) != 0 ||
-        discard_total < g_yakuman_discard_total) {
+        yakuman_fx_discard_drop_is_new_round(g_yakuman_discard_total,
+                                             discard_total)) {
         for (i = 0; i < 4; i++) yakuman_fx_reset(&g_yakuman_latch[i]);
         g_yakuman_hash = 0;
         if (phase_over) {
@@ -12182,6 +12197,9 @@ static void feedback_edit_text(void)
     char buf[1024];
     SwkbdButton button;
     swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, 200);
+    /* 予測変換を有効化しないと日本語キーボードで漢字変換が
+     * できない (libctru: SWKBD_PREDICTIVE_INPUT は漢字入力に必須) */
+    swkbdSetFeatures(&swkbd, SWKBD_PREDICTIVE_INPUT);
     swkbdSetHintText(&swkbd, "バグ報告・要望 (最大200文字)");
     if (g_feedback_text[0])
         swkbdSetInitialText(&swkbd, g_feedback_text);
@@ -12407,8 +12425,8 @@ static void draw_hidden_top(void)
                 if (bytes >= (int)sizeof(line)) bytes = sizeof(line) - 1;
                 memcpy(line, p, bytes);
                 line[bytes] = '\0';
-                draw_text_center(200, 100 + row * 20, 0.48f,
-                                 COL_WHITE, "%s", line);
+                draw_user_text_center(200, 100 + row * 20, 0.48f,
+                                      COL_WHITE, "%s", line);
                 p += bytes;
             }
         } else {
