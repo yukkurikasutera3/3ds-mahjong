@@ -14816,11 +14816,17 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
          g_multi.kita_count[p] > 0)) {
         char *dst = rows[n].name;
         size_t left = sizeof(rows[n].name);
+        /* r->dora_count には北抜き分 (extra_dora_count) が既に
+           含まれている。表示では北抜きを分けて出すので、ドラ側は
+           北抜きを引いた数にする (引かないと北抜きが二重に数えられ、
+           行の翻数と合計翻数が合わなくなる。2026-12-28 本人報告) */
+        int plain_dora = r->dora_count - g_multi.kita_count[p];
+        if (plain_dora < 0) plain_dora = 0;
         rows[n].voice[0] = '\0';
         int wrote = 0;
         dst[0] = '\0';
-        if (r->dora_count > 0) {
-            int k = snprintf(dst, left, "ドラ %d", r->dora_count);
+        if (plain_dora > 0) {
+            int k = snprintf(dst, left, "ドラ %d", plain_dora);
             if (k > 0 && (size_t)k < left) { dst += k; left -= k; }
             wrote = 1;
         }
@@ -14839,9 +14845,9 @@ static int multi_result_rows(int p, ResultRow *rows, int max_rows)
         if (g_multi.kita_count[p] > 0)
             snprintf(dst, left, "%s北抜き %d", wrote ? "・" : "",
                      g_multi.kita_count[p]);
+        /* 北抜きは dora_count に含まれているので足し直さない */
         snprintf(rows[n].han, sizeof(rows[n].han), "%d翻",
-                 r->dora_count + r->ura_count + r->aka_count +
-                 g_multi.kita_count[p]);
+                 r->dora_count + r->ura_count + r->aka_count);
         rows[n].note[0] = '\0';
         rows[n].yakuman = 0;
         rows[n].custom = 0;

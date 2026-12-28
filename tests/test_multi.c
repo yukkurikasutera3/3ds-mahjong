@@ -364,6 +364,67 @@ int main(void)
         m.hand[0][27] = 1;
         CHECK(mjm_yakuman_state(&m, 0) == 0);
     }
+    /* 北抜きドラが翻数に加算されること (2026-12-28 本人報告)。
+       結果行の表示側で北抜きを二重に数えていたため、行の翻数と
+       合計が合わなかった。評価側は北抜き1枚=1翻で加算される。 */
+    {
+        MjmRules rules; MjmGame m; SimResult r0, r2; int c0, c2;
+        memset(&rules, 0, sizeof(rules));
+        rules.players = 3; rules.dora_display = 1; rules.shibari = 1;
+        rules.kita = 1;
+        mjm_setup(&m, &rules, 777u);
+        memset(m.hand, 0, sizeof(m.hand));
+        memset(m.meld_count, 0, sizeof(m.meld_count));
+        memset(m.riichi, 0, sizeof(m.riichi));
+        memset(m.discard_count, 0, sizeof(m.discard_count));
+        /* 234萬 234筒 234索 567筒 55索 (断ヤオ・三色・ツモ) */
+        m.hand[0][1] = m.hand[0][2] = m.hand[0][3] = 1;
+        m.hand[0][10] = m.hand[0][11] = m.hand[0][12] = 1;
+        m.hand[0][19] = m.hand[0][20] = m.hand[0][21] = 1;
+        m.hand[0][13] = m.hand[0][14] = m.hand[0][15] = 1;
+        m.hand[0][22] = 2;
+        m.discard_count[0] = 1;  /* 天和回避 */
+        m.turn = 0; m.phase = MJM_PHASE_DISCARD;
+        m.drawn_tile = 22; m.drawn_red = 0;
+        m.dora_count = 0;
+        m.kita_count[0] = 0;
+        c0 = mjm_can_tsumo(&m, &r0);
+        m.kita_count[0] = 2;
+        c2 = mjm_can_tsumo(&m, &r2);
+        CHECK(c0 && c2);
+        CHECK(r2.dora_count == r0.dora_count + 2);
+        CHECK(r2.han == r0.han + 2);
+        CHECK(mjm_dora_count(&m, 0) == 2);
+    }
+    /* 役満チャンス判定で裏ドラを見ないこと (2026-12-28 本人指示)。
+       リーチ・清一色等の高打点聴牌でも、裏ドラが乗れば数え役満に
+       届くというだけではチャンスにしない。 */
+    {
+        MjmRules rules; MjmGame m;
+        memset(&rules, 0, sizeof(rules));
+        rules.players = 4; rules.dora_display = 1; rules.shibari = 1;
+        mjm_setup(&m, &rules, 778u);
+        memset(m.hand, 0, sizeof(m.hand));
+        memset(m.meld_count, 0, sizeof(m.meld_count));
+        memset(m.riichi, 0, sizeof(m.riichi));
+        memset(m.discard_count, 0, sizeof(m.discard_count));
+        memset(m.discarded_mask, 0, sizeof(m.discarded_mask));
+        memset(m.hand_red, 0, sizeof(m.hand_red));
+        /* 23423467888855筒 (待ち5・8筒): リーチ清一色断ヤオ一盃口
+           (ツモでも10翻)。ドラ表示2枚ぶんの裏ドラ上限推定だと
+           旧仕様ではチャンス判定になっていた。 */
+        m.hand[0][10] = m.hand[0][11] = m.hand[0][12] = 2;
+        m.hand[0][13] = 2;
+        m.hand[0][14] = m.hand[0][15] = 1;
+        m.hand[0][16] = 3;
+        m.riichi[0] = 1;
+        m.discard_count[0] = 1;
+        m.dora_count = 2;
+        m.dora_ind[0] = 26;  /* ドラ1索 (手に無い) */
+        m.dora_ind[1] = 17;  /* ドラ1筒 (手に無い) */
+        CHECK(mjm_hand_total(&m, 0) == 13);
+        CHECK(mjm_yakuman_state(&m, 0) == 0);
+    }
     test_kita();
     test_deal_bias();
     test_players(4, 1000u);

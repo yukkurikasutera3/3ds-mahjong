@@ -1011,6 +1011,28 @@ int main(void)
         CHECK(r.aka_count == 1);
     }
     {
+        MjGame g;
+        /* 役満チャンス判定で裏ドラを見ない (2026-12-28 本人指示)。
+           23423467888855 (待ち5・8) リーチ清一色断ヤオ一盃口は
+           ツモでも10翻。裏ドラ上限推定だと旧仕様ではチャンスに
+           なっていたが、今は出さない。 */
+        mjg_setup(&g, MJ_SUIT_PIN, 0, 5008u);
+        memset(g.hands, 0, sizeof(g.hands));
+        memset(g.meld_count, 0, sizeof(g.meld_count));
+        memset(g.red_in_hand, 0, sizeof(g.red_in_hand));
+        g.hands[0][1] = g.hands[0][2] = g.hands[0][3] = 2;
+        g.hands[0][4] = 2;
+        g.hands[0][5] = g.hands[0][6] = 1;
+        g.hands[0][7] = 3;
+        g.riichi[0] = 1;
+        g.ippatsu[0] = 0;
+        g.discard_count[0] = 1;
+        g.dora_indicators[0] = 8;  /* ドラ1は手に無い */
+        g.dora_indicators[1] = 8;
+        g.dora_indicator_count = 2;
+        CHECK(mjg_yakuman_state(&g, 0) == 0);
+    }
+    {
         MjGame g; MjEvalResult r;
         /* 赤5の捨て牌ロンでも赤ドラが付く */
         mjg_setup(&g, MJ_SUIT_PIN, 0, 5007u);

@@ -944,24 +944,18 @@ static int eval_hand(const MjGame *g, int player, const int counts[MJ_RANKS],
 int mjg_yakuman_state(const MjGame *g, int player)
 {
     int waits[MJ_RANKS], i, total = 0, any_win = 0;
-    int all_yakuman = 1, any_chance = 0, furiten, ura_max = 0, max_count = 0;
+    int all_yakuman = 1, any_chance = 0, furiten;
     if (!g || !valid_player(player)) return 0;
-    for (i = 0; i < MJ_RANKS; i++) {
+    for (i = 0; i < MJ_RANKS; i++)
         total += g->hands[player][i];
-        if (g->hands[player][i] > max_count)
-            max_count = g->hands[player][i];
-    }
     if (total != 13 - 3 * clamp_count(g->meld_count[player], 4)) return 0;
     if (!mj_waits_ex(g->hands[player],
                      clamp_count(g->meld_count[player], 4),
                      mjg_max_copies(g), waits))
         return 0;
     furiten = mjg_is_furiten(g, player);
-    if (g->riichi[player]) {
-        int dn = clamp_count(g->dora_indicator_count,
-                             MJG_MAX_DORA_INDICATORS);
-        ura_max = dn * (max_count > 4 ? 4 : max_count);
-    }
+    /* 裏ドラは見ない (裏が乗るからチャンス、は出さない。
+       2026-12-28 本人指示。3・4人と同仕様) */
     for (i = 0; i < MJ_RANKS; i++) {
         int method;
         if (!waits[i]) continue;
@@ -978,7 +972,7 @@ int mjg_yakuman_state(const MjGame *g, int player)
             yakuman = r.yakuman_count > 0 || r.han >= 13;
             if (!yakuman) {
                 all_yakuman = 0;
-                if (r.han + (g->ippatsu[player] ? 1 : 0) + ura_max >= 13)
+                if (r.han + (g->ippatsu[player] ? 1 : 0) >= 13)
                     any_chance = 1;
             } else {
                 any_chance = 1;

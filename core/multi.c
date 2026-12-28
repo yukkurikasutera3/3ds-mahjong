@@ -224,21 +224,17 @@ static int eval_win(const MjmGame *g, int p, int win_tile, int win_red,
 /* 役満チャンス/確定判定。0=なし 1=チャンス 2=確定。
  * 聴牌 (13枚相当) の全待ち x ロン/ツモを仮和了評価し、
  * どの上がり方でも役満 (数え含む) なら確定、一部だけ、または
- * 一発・裏ドラ次第で数え役満に届くならチャンス。
- * 裏ドラは実値を使わず上限推定で見る (情報漏れ防止)。 */
+ * 一発次第で数え役満に届くならチャンス。
+ * 裏ドラは見ない (裏が乗るからチャンス、という出し方はしない。
+ * 2026-12-28 本人指示)。 */
 int mjm_yakuman_state(const MjmGame *g, int p)
 {
     int waits[34], i, any_win = 0, all_yakuman = 1, any_chance = 0;
-    int furiten, ura_max = 0, max_count = 0;
+    int furiten;
     if (!g || p < 0 || p >= g->players) return 0;
     if (mjm_hand_total(g, p) != 13 - 3 * g->meld_count[p]) return 0;
     if (!waits_of(g, p, waits)) return 0;
     furiten = mjm_is_furiten(g, p);
-    if (g->riichi[p]) {
-        for (i = 0; i < 34; i++)
-            if (g->hand[p][i] > max_count) max_count = g->hand[p][i];
-        ura_max = g->dora_count * (max_count > 4 ? 4 : max_count);
-    }
     for (i = 0; i < 34; i++) {
         int method;
         if (!waits[i]) continue;
@@ -252,7 +248,7 @@ int mjm_yakuman_state(const MjmGame *g, int p)
             yakuman = r.yakuman_count > 0 || han >= 13;
             if (!yakuman) {
                 all_yakuman = 0;
-                if (han + (g->ippatsu[p] ? 1 : 0) + ura_max >= 13)
+                if (han + (g->ippatsu[p] ? 1 : 0) >= 13)
                     any_chance = 1;
             } else {
                 any_chance = 1;
