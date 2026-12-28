@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.28.16",
+      "version_code": 12816,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.16/mahjong-3ds.cia",
+      "cia_size": 16442304,
+      "cia_sha256": "e472eef3297926972fd23b9c305fee3ae8d7dcce3e193a548d3e19c10daba8c0",
+      "blocked": false,
+      "reason": "",
+      "note": "ガチャ景品追加・つくよみちゃん・ドラ光らせ"
+    },
+    {
       "version": "1.28.15",
       "version_code": 12815,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.15/mahjong-3ds.cia",
