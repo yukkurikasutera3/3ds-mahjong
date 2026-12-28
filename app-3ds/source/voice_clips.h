@@ -1,9 +1,9 @@
-/* voice/make_voices.py が生成。手で編集しないこと。
+/* voice/make_voices.py / pack_voices.py が生成。手で編集しない。
  * clip 順は voice/readings.tsv の行順で、voice.bin の
  * index (voice-major) の clip 番号と一致する。 */
 #pragma once
 
-#define VOICE_COUNT 9
+#define VOICE_COUNT 10
 #define VOICE_CLIP_COUNT 231
 
 static const char *const g_voice_clip_names[VOICE_CLIP_COUNT] = {

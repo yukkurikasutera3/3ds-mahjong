@@ -21,8 +21,9 @@
 #define R GACHA_RARITY_R
 #define N GACHA_RARITY_N
 
-/* 景品128個。先頭44個はモックv2の並び (UR→N)、45個目以降は
- * v1.28.2で追加。IDは所持ビット互換のため固定。追加は末尾へ足すこと。 */
+/* 景品172個。先頭44個はモックv2の並び (UR→N)、45個目以降は
+ * v1.28.2で84個、129個目以降はv1.28.16で44個追加。
+ * IDは所持ビット互換のため固定。追加は末尾へ足すこと。 */
 const GachaPrize g_gacha_prizes[GACHA_PRIZE_COUNT] = {
     /* UR 6個 */
     { V, UR, "ずんだもん", "VOICEVOXの声で役を読み上げ", 6, 0x7AC74F,
@@ -263,6 +264,68 @@ const GachaPrize g_gacha_prizes[GACHA_PRIZE_COUNT] = {
     { F, N, "土の卓", "土色の卓", -1, 0x3A2E24,
       50, 50, 50, 50, "" },
     { F, N, "灰の卓", "灰色の卓", -1, 0x383838,
+      50, 50, 50, 50, "" },    /* v1.28.16 追加44個 (UR4/SSR7/SR10/R12/N11)。
+     * ボイスはつくよみちゃん (COEIROINK、れいせいのみ)。 */
+    { V, UR, "つくよみちゃん", "COEIROINKの声で役を読み上げ", 9, 0x8FD0E8,
+      50, 50, 50, 50, "" },
+    { T, UR, "暁・金箔", "暁色に金の牌", -1, 0xF0C8A8,
+      50, 50, 50, 50, "" },
+    { B, UR, "暁光", "暁色のボタン", -1, 0xFFB060,
+      50, 50, 50, 50, "" },
+    { F, UR, "暁の卓", "暁色の卓", -1, 0x3A2430,
+      50, 50, 50, 50, "" },
+    { Ti, SSR, "雀王", "称号", -1, 0xFFD75E, 50, 50, 50, 50, "" },
+    { T, SSR, "瑠璃・銀箔", "瑠璃色に銀の牌", -1, 0x2848A0,
+      50, 50, 50, 50, "" },
+    { T, SSR, "黒檀", "黒檀色の牌", -1, 0x2A2018,
+      50, 50, 50, 50, "" },
+    { B, SSR, "藤霞", "藤色のボタン", -1, 0xA888D8,
+      50, 50, 50, 50, "" },
+    { Ti, SSR, "雀聖", "称号", -1, 0xFFD75E, 50, 50, 50, 50, "" },
+    { F, SSR, "藤の間", "藤色の卓", -1, 0x2C2444,
+      50, 50, 50, 50, "" },
+    { F, SSR, "珊瑚の間", "珊瑚色の卓", -1, 0x442824,
+      50, 50, 50, 50, "" },
+    { B, SR, "若桜", "若桜色のボタン", -1, 0xF0B8D8, 50, 50, 50, 50, "" },
+    { T, SR, "藤色", "藤色の牌", -1, 0xC8B0E0, 50, 50, 50, 50, "" },
+    { T, SR, "萌黄色", "萌黄色の牌", -1, 0xB8D878, 50, 50, 50, 50, "" },
+    { B, SR, "珊瑚", "珊瑚色のボタン", -1, 0xF08878, 50, 50, 50, 50, "" },
+    { B, SR, "山吹", "山吹色のボタン", -1, 0xF0B828, 50, 50, 50, 50, "" },
+    { Ti, SR, "海底の鬼", "称号", -1, 0xC0D8FF, 50, 50, 50, 50, "" },
+    { Ti, SR, "河底の鬼", "称号", -1, 0xC0D8FF, 50, 50, 50, 50, "" },
+    { Ti, SR, "槍槓の鬼", "称号", -1, 0xC0D8FF, 50, 50, 50, 50, "" },
+    { F, SR, "山吹の卓", "山吹色の卓", -1, 0x40341A,
+      50, 50, 50, 50, "" },
+    { F, SR, "浅縹の卓", "浅縹色の卓", -1, 0x24384A,
+      50, 50, 50, 50, "" },
+    { T, R, "珊瑚色", "珊瑚色の牌", -1, 0xF8B8A8, 50, 50, 50, 50, "" },
+    { T, R, "山吹色", "山吹色の牌", -1, 0xF8D878, 50, 50, 50, 50, "" },
+    { T, R, "利休鼠", "利休鼠色の牌", -1, 0xA8B098, 50, 50, 50, 50, "" },
+    { B, R, "菖蒲", "菖蒲色のボタン", -1, 0x6858A8, 50, 50, 50, 50, "" },
+    { B, R, "青竹", "青竹色のボタン", -1, 0x68B878, 50, 50, 50, 50, "" },
+    { B, R, "薄紅", "薄紅色のボタン", -1, 0xF0A8B8, 50, 50, 50, 50, "" },
+    { Ti, R, "門前職人", "称号", -1, 0xFFE8A0, 50, 50, 50, 50, "" },
+    { Ti, R, "副露職人", "称号", -1, 0xFFE8A0, 50, 50, 50, 50, "" },
+    { Ti, R, "嶺上職人", "称号", -1, 0xFFE8A0, 50, 50, 50, 50, "" },
+    { F, R, "菖蒲の卓", "菖蒲色の卓", -1, 0x2A2A4A,
+      50, 50, 50, 50, "" },
+    { F, R, "若竹の卓", "若竹色の卓", -1, 0x243A2A,
+      50, 50, 50, 50, "" },
+    { F, R, "薄紅の卓", "薄紅色の卓", -1, 0x442E36,
+      50, 50, 50, 50, "" },
+    { T, N, "薄藤", "薄藤色の牌", -1, 0xD8C8E8, 50, 50, 50, 50, "" },
+    { T, N, "薄緑", "薄緑色の牌", -1, 0xC0DCC0, 50, 50, 50, 50, "" },
+    { B, N, "薄藤色", "薄藤色のボタン", -1, 0xB8A8C8, 50, 50, 50, 50, "" },
+    { B, N, "薄緑色", "薄緑色のボタン", -1, 0x98B898, 50, 50, 50, 50, "" },
+    { Ti, N, "朝活雀士", "称号", -1, 0xD8D8D8, 50, 50, 50, 50, "" },
+    { Ti, N, "夜更かし雀士", "称号", -1, 0xD8D8D8, 50, 50, 50, 50, "" },
+    { Ti, N, "週末雀士", "称号", -1, 0xD8D8D8, 50, 50, 50, 50, "" },
+    { Ti, N, "修行中", "称号", -1, 0xD8D8D8, 50, 50, 50, 50, "" },
+    { F, N, "薄藤の卓", "薄藤色の卓", -1, 0x363040,
+      50, 50, 50, 50, "" },
+    { F, N, "薄緑の卓", "薄緑色の卓", -1, 0x2E3E30,
+      50, 50, 50, 50, "" },
+    { F, N, "生成りの卓", "生成り色の卓", -1, 0x403C30,
       50, 50, 50, 50, "" },
 };
 
@@ -495,12 +558,13 @@ int gacha_serialize(const GachaState *s, char *buf, size_t cap)
     if (!s || !buf || cap == 0) return 0;
     n = snprintf(buf, cap,
         "jantama=%d\npity=%d\nexchange=%d\ntotal=%d\npickup=%d\n"
-        "owned=%llx\nowned2=%llx\nvoice_owned=%d\n"
+        "owned=%llx\nowned2=%llx\nowned3=%llx\nvoice_owned=%d\n"
         "equip=%d,%d,%d,%d,%d,%d\ncpu_per_seat=%d\ncpu_seat=%d,%d,%d\n"
         "cpu_comp=%d\nseed=%u\ndaily=%d\n",
         s->jantama, s->pity, s->exchange_pulls, s->total_pulls,
         s->pickup_id, (unsigned long long)s->owned[0],
-        (unsigned long long)s->owned[1], s->voice_owned,
+        (unsigned long long)s->owned[1],
+        (unsigned long long)s->owned[2], s->voice_owned,
         s->equip[0], s->equip[1], s->equip[2], s->equip[3],
         s->equip[4], s->equip[5], s->cpu_per_seat,
         s->cpu_seat[0], s->cpu_seat[1], s->cpu_seat[2],
@@ -557,12 +621,14 @@ void gacha_parse(GachaState *s, const char *text)
             if (gacha_prize_active(v) &&
                 g_gacha_prizes[v].rarity == GACHA_RARITY_UR)
                 s->pickup_id = v;
+        } else if (!strncmp(line, "owned3=", 7)) {
+            s->owned[2] = strtoull(line + 7, NULL, 16);
         } else if (!strncmp(line, "owned2=", 7)) {
             s->owned[1] = strtoull(line + 7, NULL, 16);
         } else if (!strncmp(line, "owned=", 6)) {
             s->owned[0] = strtoull(line + 6, NULL, 16);
         } else if (!strncmp(line, "voice_owned=", 12))
-            s->voice_owned = (atoi(line + 12) & 0x1FF) | 1;
+            s->voice_owned = (atoi(line + 12) & 0x3FF) | 1;
         else if (!strncmp(line, "equip=", 6)) {
             int v[GACHA_KIND_COUNT], i;
             if (parse_ints(line + 6, v, GACHA_KIND_COUNT))

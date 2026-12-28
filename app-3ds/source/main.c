@@ -705,17 +705,79 @@ static void draw_tile_fallback(float x, float y, float w, float h, int rank0,
  */
 static int g_next_tile_red = 0; /* 次に描く牌が赤5なら事前に立てる */
 
+/* ドラ光らせ (v1.28.16、モックv1の弱め: 金の縁+少し明るく、静止)。
+ * 実際のドラ牌 (表示牌の次牌、カンドラ分も) と赤ドラが、手牌・
+ * ツモ牌・河・副露・結果画面で光る。裏ドラは見えないので光らせ
+ * ない。ドラ表示牌そのものは g_next_tile_no_glow で外す (赤い
+ * 表示牌や、たまたまドラと一致する表示牌を光らせないため)。
+ * 対象は描画前に main ループで g_ui に応じて積み、対局系画面
+ * 以外では空にする。選択中の浮き上がりとは重ならないよう縁だけ。 */
+static int g_dora_glow_active = 0;
+static unsigned char g_dora_glow_tile[34];
+static int g_next_tile_no_glow = 0; /* 次に描く牌を光らせない */
+static void dora_glow_clear(void)
+{
+    g_dora_glow_active = 0;
+    memset(g_dora_glow_tile, 0, sizeof(g_dora_glow_tile));
+}
+static void dora_glow_add_tile(int tile)
+{
+    if (tile < 0 || tile >= 34) return;
+    g_dora_glow_active = 1;
+    g_dora_glow_tile[tile] = 1;
+}
+/* 表示牌 (34種) から実際のドラ牌を積む */
+static void dora_glow_add_indicator(int ind)
+{
+    if (ind < 0 || ind >= 34) return;
+    if (ind < 27) dora_glow_add_tile(ind / 9 * 9 + (ind % 9 + 1) % 9);
+    else if (ind < 31) dora_glow_add_tile(27 + (ind - 27 + 1) % 4);
+    else dora_glow_add_tile(31 + (ind - 31 + 1) % 3);
+}
+static int dora_glow_is_tile(int tile, int red, int face_up)
+{
+    int no_glow = g_next_tile_no_glow;
+    g_next_tile_no_glow = 0;
+    if (!g_dora_glow_active || no_glow || !face_up) return 0;
+    if (red) return 1; /* 赤ドラも同じ光り方 */
+    return tile >= 0 && tile < 34 && g_dora_glow_tile[tile];
+}
+static void draw_dora_glow_edge(float cx, float cy, float w, float h,
+                                float angle)
+{
+    static const float sx[4] = { -1, 1, 1, -1 };
+    static const float sy[4] = { -1, -1, 1, 1 };
+    float hw = w / 2.0f + 0.5f, hh = h / 2.0f + 0.5f;
+    float c = cosf(angle), sn = sinf(angle);
+    float px[4], py[4];
+    int i;
+    for (i = 0; i < 4; i++) {
+        px[i] = cx + sx[i] * hw * c - sy[i] * hh * sn;
+        py[i] = cy + sx[i] * hw * sn + sy[i] * hh * c;
+    }
+    for (i = 0; i < 4; i++)
+        C2D_DrawLine(px[i], py[i], COL_ACCENT,
+                     px[(i + 1) % 4], py[(i + 1) % 4], COL_ACCENT,
+                     2.0f, 0.5f);
+}
+
 static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
                           int face_up, float angle,
                           u32 tint_color, float tint_blend)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
     int red = g_next_tile_red;
+    int glow;
     g_next_tile_red = 0;
+    glow = dora_glow_is_tile(
+        rank0 < 9 ? (int)suit * 9 + rank0 : 27 + (rank0 - 9),
+        red, face_up && rank0 >= 0 && rank0 < MJ_RANKS);
     /* 範囲外の rank/suit は裏面として描く (シート外添字を渡さない) */
     if (face_up && (rank0 < 0 || rank0 >= MJ_RANKS ||
                     (int)suit < 0 || (int)suit > 2))
         face_up = 0;
+    if (glow)
+        draw_dora_glow_edge(x + w / 2.0f, y + h / 2.0f, w, h, angle);
     if (!g_tiles) {
         draw_tile_fallback(x, y, w, h, rank0, suit, face_up);
         return;
@@ -730,10 +792,14 @@ static void draw_tile_tex(float x, float y, float w, int rank0, MjSuit suit,
         C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
         C2D_ImageTint tint;
         float scale = w / TILE_IMG_W;
-        /* 装備中の牌デザインで色味を替える (選択等のtintが優先) */
+        /* 装備中の牌デザインで色味を替える (選択等のtintが優先)。
+         * ドラは装備が無い時だけ少し明るくする (縁は別に描く) */
         if (tint_blend <= 0.0f) {
             const GachaPrize *tp = gacha_equip_prize(GACHA_KIND_TILE);
-            if (tp) {
+            if (!tp && glow) {
+                tint_color = COL_ACCENT;
+                tint_blend = 0.14f;
+            } else if (tp) {
                 tint_color = g_gacha.equip[GACHA_KIND_TILE] == 1
                     ? gacha_rainbow_color(x, y)
                     : gacha_rgb_color(tp->rgb);
@@ -1075,15 +1141,15 @@ static void play_practice_grade_se(int grade)
  * 種類別に分けず、合わせた数だけを "ドラ、3" と読む ("枚" は付けない)。
  * 自作役など対応クリップが無い名前は無音。 */
 /* CPUごとの声: 自分 (actor 0) は装備ボイス、CPUは席ごとに違う声を
- * 割り当てる。自分の声と重ならない順に、ずんだもん・四国めたん・
- * 春日部つむぎ・あまい・ひくい・はやくち…の順で配る。
+ * 割り当てる。自分の声と重ならない順に、つくよみちゃん・ずんだもん・
+ * 四国めたん・春日部つむぎ…の順で配る。
  * 2人対局のCPUは actor 1、観戦の自分側CPUは actor 2 として扱う。 */
 static int actor_voice_id(int actor)
 {
-    static const int pool[9] = { 6, 7, 8, 2, 4, 5, 1, 3, 0 };
+    static const int pool[10] = { 9, 6, 7, 8, 2, 4, 5, 1, 3, 0 };
     int i, n = 0;
     if (actor <= 0) return g_voice_id;
-    for (i = 0; i < 9; i++) {
+    for (i = 0; i < 10; i++) {
         if (pool[i] == g_voice_id) continue;
         n++;
         if (n == actor) return pool[i];
@@ -5576,6 +5642,7 @@ static void draw_game_top(void)
         for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
             g_next_tile_red = mjg_dora_indicator_is_red(g, i);
+            g_next_tile_no_glow = 1;
             draw_tile_tex(6 + i * RIVER_PITCH, 42, RIVER_TILE_W, g->dora_indicators[i], g->suit,
                           1, 0.0f, COL_WHITE, 0.0f);
         }
@@ -6923,6 +6990,7 @@ static void draw_result_dora(float x, float y, int show_ura)
     /* ドラ表示は河と同寸・同ピッチに統一する */
     for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
+        g_next_tile_no_glow = 1;
         draw_tile_tex(cx, y, RIVER_TILE_W, g->dora_indicators[i], g->suit, 1, 0.0f,
                       COL_WHITE, 0.0f);
         cx += RIVER_PITCH;
@@ -6933,6 +7001,7 @@ static void draw_result_dora(float x, float y, int show_ura)
         cx += 78;
         for (i = 0; i < clamp_count(g->dora_indicator_count,
                                     MJG_MAX_DORA_INDICATORS); i++) {
+            g_next_tile_no_glow = 1;
             draw_tile_tex(cx, y, RIVER_TILE_W, g->ura_indicators[i], g->suit, 1,
                           0.0f, COL_WHITE, 0.0f);
             cx += RIVER_PITCH;
@@ -8425,6 +8494,9 @@ static void draw_sim_tile(float x, float y, float w, int tile, int red,
                           int dim, int highlight, int face_up)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
+    int glow = dora_glow_is_tile(tile, red, face_up);
+    if (glow && !dim)
+        draw_dora_glow_edge(x + w / 2.0f, y + h / 2.0f, w, h, 0.0f);
     if (!g_tiles) {
         C2D_DrawRectSolid(x, y, 0.5f, w, h,
                           dim ? COL_BTN_OFF : COL_TILE_FACE);
@@ -8454,6 +8526,8 @@ static void draw_sim_tile(float x, float y, float w, int tile, int red,
                     g_gacha.equip[GACHA_KIND_TILE] == 1
                         ? gacha_rainbow_color(x, y)
                         : gacha_rgb_color(tp->rgb), 0.32f);
+            else if (glow)
+                C2D_PlainImageTint(&tint, COL_ACCENT, 0.14f);
             else
                 C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
         }
@@ -11350,7 +11424,7 @@ static void update_solo(u32 down, int touch_down, int tx, int ty)
 
 /* ---------- 雀玉ガチャ画面 (v1.28.0) ---------- */
 /* モックv2準拠: ピックアップ・天井2段 (100連SSR確定/300連UR交換)・
- * 景品一覧106個 (レアリティ順)・コレクション着せ替え・ゲームコイン交換。
+ * 景品一覧150個 (レアリティ順)・コレクション着せ替え・ゲームコイン交換。
  * 結果は引いた瞬間に保存してから演出する。 */
 typedef enum {
     GACHA_PAGE_MAIN = 0, GACHA_PAGE_LIST, GACHA_PAGE_COLLECTION,
@@ -11464,7 +11538,7 @@ static void gacha_draw_rows(const char *const *labels, int n, int sel)
 
 static const char *const g_gacha_main_labels[8] = {
     "1回引く (100玉)", "10連引く (1,000玉・SR以上確定)",
-    "景品一覧 (106個)", "コレクション・着せ替え", "玉の集め方",
+    "景品一覧 (150個)", "コレクション・着せ替え", "玉の集め方",
     "ゲームコイン交換", "UR交換 (300連)", "戻る"
 };
 
@@ -12554,13 +12628,15 @@ static void draw_hidden_top(void)
                          "フォント: Yuji Syuku / Shippori Mincho");
         draw_text_center(200, 158, 0.5f, COL_DIM_TEXT,
                          "BGM: 本人提供");
-        draw_text_center(200, 176, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 172, 0.42f, COL_DIM_TEXT,
                          "役読み上げ: HTS Voice Mei (CC BY 3.0) / Open JTalk");
-        draw_text_center(200, 192, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 186, 0.42f, COL_DIM_TEXT,
                          "VOICEVOX:ずんだもん / VOICEVOX:四国めたん");
-        draw_text_center(200, 208, 0.42f, COL_DIM_TEXT,
-                         "VOICEVOX:春日部つむぎ");
-        draw_text_center(200, 224, 0.42f, COL_DIM_TEXT,
+        draw_text_center(200, 200, 0.42f, COL_DIM_TEXT,
+                         "VOICEVOX:春日部つむぎ / COEIROINK:つくよみちゃん");
+        draw_text_center(200, 214, 0.42f, COL_DIM_TEXT,
+                         "フリー素材キャラクターつくよみちゃん (c) Rei Yumesaki");
+        draw_text_center(200, 228, 0.42f, COL_DIM_TEXT,
                          "判定音: OtoLogic (CC BY 4.0)");
         return;
     }
@@ -12918,6 +12994,7 @@ static void draw_ho17_top(void)
                   "場風：東 自風：西 先手：%s",
                   g_ho17.first == 0 ? "あなた" : "CPU");
         draw_text(24, 48, 0.55f, COL_WHITE, "ドラ表示");
+        g_next_tile_no_glow = 1;
         nani_draw_tile(110, 42, 24, g_ho17.dora_ind, 0, COL_WHITE, 0.0f);
         draw_text(150, 48, 0.55f, COL_WHITE, "選択 %d / 13枚", n);
         if (g_ho17_score_diff != 0)
@@ -13067,6 +13144,7 @@ static void draw_ho17_top(void)
         draw_plate(150, 122, 100, 40, 1);
         draw_head_center(200, 128, 0.7f, COL_ACCENT, "%d / 17歩", step);
         draw_text(24, 128, 0.5f, COL_WHITE, "ドラ");
+        g_next_tile_no_glow = 1;
         nani_draw_tile(62, 122, 22, g_ho17.dora_ind, 0, COL_WHITE, 0.0f);
         draw_text(292, 128, 0.5f,
                   g_ho17.turn == 0 ? COL_PLATE_TEAL : COL_DIM_TEXT,
@@ -13948,11 +14026,15 @@ static void draw_multi_tile_rot(float cx, float cy, float w, int tile,
                                 int dim, int highlight)
 {
     float h = w * TILE_IMG_H / TILE_IMG_W;
+    int glow;
     if (!g_tiles) {
         draw_sim_tile(cx - w / 2.0f, cy - h / 2.0f, w, tile, red,
                       dim, highlight, face_up);
         return;
     }
+    glow = dora_glow_is_tile(tile, red, face_up);
+    if (glow && !dim)
+        draw_dora_glow_edge(cx, cy, w, h, angle);
     {
         int idx = sim_tile_sprite_index(tile, red, face_up);
         C2D_Image img = C2D_SpriteSheetGetImage(g_tiles, idx);
@@ -13971,6 +14053,8 @@ static void draw_multi_tile_rot(float cx, float cy, float w, int tile,
                     g_gacha.equip[GACHA_KIND_TILE] == 1
                         ? gacha_rainbow_color(cx, cy)
                         : gacha_rgb_color(tp->rgb), 0.32f);
+            else if (glow)
+                C2D_PlainImageTint(&tint, COL_ACCENT, 0.14f);
             else
                 C2D_PlainImageTint(&tint, COL_WHITE, 0.0f);
         }
@@ -14225,9 +14309,11 @@ static void draw_multi_top(void)
     /* ドラ表示牌 (左上、2人対局と同じ) */
     if (g_multi.rules.dora_display > 0) {
         draw_text(6, 24, 0.5f, COL_ACCENT, "ドラ");
-        for (i = 0; i < g_multi.dora_count && i < 5; i++)
+        for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+            g_next_tile_no_glow = 1;
             draw_sim_tile(6 + i * RIVER_PITCH, 42, RIVER_TILE_W,
                           g_multi.dora_ind[i], 0, 0, 0, 1);
+        }
     } else {
         draw_text(6, 24, 0.5f, COL_DIM_TEXT, "ドラなし");
     }
@@ -14956,6 +15042,7 @@ static void draw_multi_result_top(void)
             draw_text(cx, 46, 0.45f, COL_DIM_TEXT, "ドラ表示");
             cx += 62;
             for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+                g_next_tile_no_glow = 1;
                 draw_sim_tile(cx, 44, RIVER_TILE_W,
                               g_multi.dora_ind[i], 0, 0, 0, 1);
                 cx += RIVER_PITCH;
@@ -14965,6 +15052,7 @@ static void draw_multi_result_top(void)
                 draw_text(cx, 46, 0.45f, COL_DIM_TEXT, "裏ドラ表示");
                 cx += 78;
                 for (i = 0; i < g_multi.dora_count && i < 5; i++) {
+                    g_next_tile_no_glow = 1;
                     draw_sim_tile(cx, 44, RIVER_TILE_W,
                                   g_multi.ura_ind[i], 0, 0, 0, 1);
                     cx += RIVER_PITCH;
@@ -15623,9 +15711,11 @@ static void draw_replay_view_top(void)
     draw_text_fit(20, 36, 360, 0.48f, COL_WHITE, buf);
     /* ドラ表示 */
     draw_text(20, 56, 0.45f, COL_DIM_TEXT, "ドラ表示");
-    for (i = 0; i < st->dora_indicator_count; i++)
+    for (i = 0; i < st->dora_indicator_count; i++) {
+        g_next_tile_no_glow = 1;
         draw_tile_tex(84 + i * 17, 52, 15, st->dora_indicators[i],
                       suit, 1, 0.0f, COL_WHITE, 0.0f);
+    }
     if (st->riichi[1])
         draw_text(300, 56, 0.5f, COL_ACCENT, "%s",
                   st->open_riichi[1] ? "CPUオープンリーチ"
@@ -16706,6 +16796,44 @@ int main(int argc, char *argv[])
                 g_ui != UI_MATCH_END)
                 replay_save_current(0);
             prev_ui = g_ui;
+        }
+
+        /* ドラ光らせ対象を画面ごとに積む (対局・結果・17歩・牌譜。
+         * 裏ドラは積まないので光らない) */
+        dora_glow_clear();
+        if ((g_ui == UI_GAME || g_ui == UI_RESULT) &&
+            g_game.dora_display > 0) {
+            int i;
+            for (i = 0; i < clamp_count(g_game.dora_indicator_count,
+                                        MJG_MAX_DORA_INDICATORS); i++) {
+                int rank = mjg_dora_rank(g_game.dora_indicators[i]);
+                dora_glow_add_tile(rank < 9
+                                       ? (int)g_game.suit * 9 + rank
+                                       : 27 + (rank - 9));
+            }
+        } else if ((g_ui == UI_MULTI || g_ui == UI_MULTI_RESULT) &&
+                   g_multi.rules.dora_display > 0) {
+            int i;
+            for (i = 0; i < g_multi.dora_count && i < 5; i++)
+                dora_glow_add_indicator(g_multi.dora_ind[i]);
+            /* 3人の北抜きドラ (北そのもの) も光らせる */
+            if (g_multi.players == 3 && g_multi.rules.kita)
+                dora_glow_add_tile(30);
+        } else if (g_ui == UI_HO17) {
+            dora_glow_add_indicator(g_ho17.dora_ind);
+        } else if (g_ui == UI_REPLAY_VIEW &&
+                   g_replay_view.step_count > 0) {
+            const MjReplayStep *st =
+                &g_replay_view.steps[clamp_count(
+                    g_replay_step, g_replay_view.step_count - 1)];
+            int i;
+            for (i = 0; i < st->dora_indicator_count &&
+                        i < MJG_MAX_DORA_INDICATORS; i++) {
+                int rank = mjg_dora_rank(st->dora_indicators[i]);
+                dora_glow_add_tile(rank < 9
+                                       ? g_replay_view.suit * 9 + rank
+                                       : 27 + (rank - 9));
+            }
         }
 
         /* 描画 */

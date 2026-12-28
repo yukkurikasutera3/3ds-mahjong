@@ -144,14 +144,26 @@ def main():
         d = os.path.join(ROOT, "voice", "voicevox_clips", slug)
         row = []
         for ci in range(len(clips)):
-            if ci < 147:
-                path = os.path.join(d, f"{ci:03d}.mp3")
-            else:
+            if 147 <= ci < 187:
+                # 「○枚」クリップは num01..num40 として生成済み
                 path = os.path.join(d, f"num{ci - 146:02d}.mp3")
+            else:
+                path = os.path.join(d, f"{ci:03d}.mp3")
             with open(path, "rb") as f:
                 row.append(f.read())
         mp3s.append(row)
         print(f"voicevox {slug}: {len(row)} clips "
+              f"MP3合計={sum(len(b) for b in row)}byte")
+
+    # COEIROINKボイス (つくよみちゃんれいせいのみ、全231件生成済み)
+    for slug in ["tsukuyomi"]:
+        d = os.path.join(ROOT, "voice", "coeiroink_clips", slug)
+        row = []
+        for ci in range(len(clips)):
+            with open(os.path.join(d, f"{ci:03d}.mp3"), "rb") as f:
+                row.append(f.read())
+        mp3s.append(row)
+        print(f"coeiroink {slug}: {len(row)} clips "
               f"MP3合計={sum(len(b) for b in row)}byte")
 
     # パック

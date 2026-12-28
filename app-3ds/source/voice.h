@@ -9,9 +9,11 @@
  * のみで、他はガチャで出るまで選択できない。
  * VOICEVOXボイス (ずんだもん/四国めたん/春日部つむぎ) は各規約に
  * 従いクレジット「VOICEVOX:キャラクター名」を明記する。
+ * つくよみちゃん (COEIROINK、れいせいのみ) は
+ * クレジット「COEIROINK:つくよみちゃん」必須 (商用可)。
  * クレジット: HTS Voice "Mei" (c) Nagoya Institute of Technology /
  * MMDAgent Project Team, CC BY 3.0 / Open JTalk (修正BSD)。 */
-#define VOICE_COUNT 9
+#define VOICE_COUNT 10
 
 typedef struct {
     const char *name;    /* 表示名 */

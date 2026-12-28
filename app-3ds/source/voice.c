@@ -27,6 +27,7 @@ const VoiceDef g_voice_defs[VOICE_COUNT] = {
     { "ずんだもん", "UR",  "VOICEVOX:ずんだもん" },
     { "四国めたん", "SSR", "VOICEVOX:四国めたん" },
     { "春日部つむぎ", "SSR", "VOICEVOX:春日部つむぎ" },
+    { "つくよみちゃん", "UR", "COEIROINK:つくよみちゃん" },
 };
 
 static unsigned char *g_pack = NULL;   /* voice.bin 全体 */

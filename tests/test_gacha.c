@@ -13,35 +13,35 @@ int main(void)
     GachaResult r[10];
     int i, kind_count[GACHA_KIND_COUNT] = {0};
 
-    /* 景品128個の内訳 (先頭44個はモックv2、v1.28.2で84個追加) */
-    CHECK(GACHA_PRIZE_COUNT == 128);
-    /* CPU22個は景品から除外 (現行106個) */
-    CHECK(GACHA_ACTIVE_PRIZE_COUNT == 106);
-    CHECK(gacha_rarity_count(GACHA_RARITY_UR) == 10);
-    CHECK(gacha_rarity_count(GACHA_RARITY_SSR) == 17);
-    CHECK(gacha_rarity_count(GACHA_RARITY_SR) == 23);
-    CHECK(gacha_rarity_count(GACHA_RARITY_R) == 30);
-    CHECK(gacha_rarity_count(GACHA_RARITY_N) == 26);
+    /* 景品172個の内訳 (v1.28.2で84個、v1.28.16で44個追加) */
+    CHECK(GACHA_PRIZE_COUNT == 172);
+    /* CPU22個は景品から除外 (現行150個) */
+    CHECK(GACHA_ACTIVE_PRIZE_COUNT == 150);
+    CHECK(gacha_rarity_count(GACHA_RARITY_UR) == 14);
+    CHECK(gacha_rarity_count(GACHA_RARITY_SSR) == 24);
+    CHECK(gacha_rarity_count(GACHA_RARITY_SR) == 33);
+    CHECK(gacha_rarity_count(GACHA_RARITY_R) == 42);
+    CHECK(gacha_rarity_count(GACHA_RARITY_N) == 37);
     for (i = 0; i < GACHA_PRIZE_COUNT; i++)
         kind_count[g_gacha_prizes[i].kind]++;
-    CHECK(kind_count[GACHA_KIND_VOICE] == 8);
-    CHECK(kind_count[GACHA_KIND_TILE] == 27);
-    CHECK(kind_count[GACHA_KIND_BUTTON] == 19);
-    CHECK(kind_count[GACHA_KIND_TITLE] == 26);
+    CHECK(kind_count[GACHA_KIND_VOICE] == 9);
+    CHECK(kind_count[GACHA_KIND_TILE] == 37);
+    CHECK(kind_count[GACHA_KIND_BUTTON] == 29);
+    CHECK(kind_count[GACHA_KIND_TITLE] == 38);
     CHECK(kind_count[GACHA_KIND_CPU] == 22);
-    CHECK(kind_count[GACHA_KIND_FELT] == 26);
+    CHECK(kind_count[GACHA_KIND_FELT] == 37);
     /* ボイス景品の声IDが重複しない */
     {
         int seen = 0;
         for (i = 0; i < GACHA_PRIZE_COUNT; i++) {
             const GachaPrize *p = &g_gacha_prizes[i];
             if (p->kind == GACHA_KIND_VOICE) {
-                CHECK(p->voice_id >= 1 && p->voice_id <= 8);
+                CHECK(p->voice_id >= 1 && p->voice_id <= 9);
                 CHECK(!(seen & (1 << p->voice_id)));
                 seen |= 1 << p->voice_id;
             }
         }
-        CHECK(seen == 0x1FE);
+        CHECK(seen == 0x3FE);
     }
 
     /* 初期装備は全種類デフォルト (CPU・ボイス含む) */
@@ -52,7 +52,7 @@ int main(void)
     CHECK(s.cpu_seat[0] == -1 && s.cpu_seat[1] == -1 &&
           s.cpu_seat[2] == -1);
     CHECK(s.voice_owned == 1); /* デフォルトボイスのみ所持 */
-    CHECK(s.owned[0] == 0 && s.owned[1] == 0);
+    CHECK(s.owned[0] == 0 && s.owned[1] == 0 && s.owned[2] == 0);
 
     /* 残高不足では引けない */
     gacha_init(&s, 12345);
@@ -135,7 +135,8 @@ int main(void)
     gacha_init(&s, 31337);
     s.owned[0] = ~0ULL;
     s.owned[1] = ~0ULL;
-    s.voice_owned = 0x1FF;
+    s.owned[2] = ~0ULL;
+    s.voice_owned = 0x3FF;
     gacha_add(&s, GACHA_TEN_COST);
     {
         int refund = 0;
@@ -192,7 +193,8 @@ int main(void)
         s.pickup_id = 3;
         s.owned[0] = (1ULL << 35) | (1ULL << 12) | (1ULL << 43);
         s.owned[1] = (1ULL << (127 - 64)) | (1ULL << (100 - 64));
-        s.voice_owned = 1 | (1 << 6);
+        s.owned[2] = 1ULL << (171 - 128);
+        s.voice_owned = 1 | (1 << 6) | (1 << 9);
         s.equip[GACHA_KIND_TILE] = 35;
         s.equip[GACHA_KIND_FELT] = 43;
         s.cpu_per_seat = 1;
@@ -204,8 +206,10 @@ int main(void)
         CHECK(t.jantama == 12345 && t.pity == 37);
         CHECK(t.exchange_pulls == 188 && t.total_pulls == 488);
         CHECK(t.pickup_id == 3 && t.owned[0] == s.owned[0] &&
-              t.owned[1] == s.owned[1]);
+              t.owned[1] == s.owned[1] && t.owned[2] == s.owned[2]);
         CHECK(gacha_is_owned(&t, 127) && gacha_is_owned(&t, 100));
+        CHECK(gacha_is_owned(&t, 171));
+        CHECK(gacha_is_owned(&t, 128)); /* つくよみちゃん */
         CHECK(t.voice_owned == s.voice_owned);
         CHECK(t.equip[GACHA_KIND_TILE] == 35);
         CHECK(t.equip[GACHA_KIND_FELT] == 43);
@@ -251,7 +255,7 @@ int main(void)
         for (i = 0; i < n; i++)
             CHECK(g_gacha_prizes[ids[i]].kind != GACHA_KIND_CPU);
         n = gacha_sorted_ids(ids, GACHA_PRIZE_COUNT, GACHA_KIND_TILE);
-        CHECK(n == 27);
+        CHECK(n == 37);
         for (i = 1; i < n; i++)
             CHECK(g_gacha_prizes[ids[i - 1]].rarity >=
                   g_gacha_prizes[ids[i]].rarity);
@@ -278,7 +282,7 @@ int main(void)
     {
         GachaState t;
         char buf[512];
-        uint64_t cpu_bits[2] = {0, 0};
+        uint64_t cpu_bits[3] = {0, 0, 0};
         for (i = 0; i < GACHA_PRIZE_COUNT; i++)
             if (g_gacha_prizes[i].kind == GACHA_KIND_CPU)
                 cpu_bits[i >> 6] |= 1ULL << (i & 63);
@@ -291,7 +295,7 @@ int main(void)
         gacha_parse(&t, buf);
         CHECK(t.cpu_comp_paid == 3640);
         CHECK(t.jantama == 100 + 3640);
-        CHECK(t.owned[0] == 0 && t.owned[1] == 0);
+        CHECK(t.owned[0] == 0 && t.owned[1] == 0 && t.owned[2] == 0);
         CHECK(t.equip[GACHA_KIND_CPU] == -1 && t.cpu_per_seat == 0);
         CHECK(t.cpu_seat[0] == -1 && t.pickup_id == 0);
         CHECK(gacha_owned_count(&t) == 0);
