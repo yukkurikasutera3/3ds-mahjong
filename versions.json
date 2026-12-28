@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "1.28.15",
+      "version_code": 12815,
+      "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.15/mahjong-3ds.cia",
+      "cia_size": 15696832,
+      "cia_sha256": "5879a7e88735abc394e4c24472495e33e7c5ba1725b6e45303958993d5545959",
+      "blocked": false,
+      "reason": "",
+      "note": "北抜きドラ表示・役満裏ドラ判定修正"
+    },
+    {
       "version": "1.28.14",
       "version_code": 12814,
       "cia_url": "https://github.com/yukkurikasutera3/3ds-mahjong/releases/download/v1.28.14/mahjong-3ds.cia",
